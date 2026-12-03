@@ -13,9 +13,9 @@ use tauri::AppHandle;
 
 use super::{Command, FEATURE, Phase, Shared, loopback::Loopback, text};
 use crate::{
-    features::{
+    common::{
         audio,
-        dictation::{self, Recognizer, SpeechModels, chunk},
+        speech::{self, Recognizer, SpeechModels, chunk},
     },
     shell::{
         providers::{self, Engine},
@@ -98,7 +98,7 @@ impl Listener {
         if shared.phase.get() == Phase::Finishing {
             return;
         }
-        let Some(models) = dictation::speech_models(app) else { return };
+        let Some(models) = speech::models(app) else { return };
         let engine = match providers::chosen(&settings::current(app), FEATURE) {
             Ok(engine) => engine,
             Err(message) => return shared.publish(app, Phase::Error { message }),

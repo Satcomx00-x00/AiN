@@ -5,7 +5,7 @@
 //!
 //! A worker thread owns the speakers. Each reading gets a thread that writes the speech a sentence
 //! at a time, so it starts after the first sentence rather than once the whole text is written.
-//! The selection comes from `features/selection.rs`, the model and its download from `features/models.rs`.
+//! The selection comes from `common/selection.rs`, the model and its download from `common/models.rs`.
 
 mod engine;
 mod model;
@@ -20,7 +20,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::{
+use crate::common::{
     live::Live,
     lock,
     models::{ModelInfo, ModelStore},
@@ -183,10 +183,10 @@ fn on_shortcut(app: &AppHandle, action: &popup::Action) {
 }
 
 fn spawn(app: AppHandle, shared: Arc<Shared>) -> std::io::Result<Worker<Request>> {
-    super::worker::spawn(
+    crate::common::worker::spawn(
         "tts",
         TICK,
-        || engine::Speaker::new(super::selection::selected),
+        || engine::Speaker::new(crate::common::selection::selected),
         move |speaker, request| speaker.step(&app, &shared, request),
     )
 }

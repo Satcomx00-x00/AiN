@@ -7,11 +7,9 @@
 //! A worker thread owns the microphone stream. While listening it feeds 16 kHz audio to a
 //! decoder thread in 30 s chunks, so long dictations are mostly transcribed by the time they end.
 //! The text is then typed at the cursor, or pasted (by default on Linux, the "typing" option), or
-//! put on the clipboard when the system won't let us type (`features/delivery`).
+//! put on the clipboard when the system won't let us type (`common/delivery`).
 
-pub(super) mod chunk;
 mod engine;
-mod model;
 
 use std::{
     sync::{Arc, atomic::AtomicU64},
@@ -24,12 +22,13 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::{
+use crate::common::{
     delivery::{Delivery, deliver},
     live::Live,
     lock,
     microphone::{self, Microphone},
     models::{ModelInfo, ModelStore},
+    speech::{self, SpeechModels, model},
     worker::Worker,
 };
 use crate::{
@@ -93,16 +92,6 @@ pub enum Command {
     Cancel,
 }
 
-/// The speech models, shared with the features that also turn speech into text (transcript).
-pub(super) type SpeechModels = ModelStore<model::Model, sherpa_onnx::OfflineRecognizer>;
-
-pub(super) use engine::Recognizer;
-
-/// Dictation's speech models: what the other speech features run on, on this machine.
-pub(super) fn speech_models(app: &AppHandle) -> Option<Arc<SpeechModels>> {
-    app.try_state::<Dictation>().map(|d| Arc::clone(&d.shared.models))
-}
-
 /// Shared between the commands, the worker and the decoder threads.
 struct Shared {
     phase: Live<Phase>,
@@ -127,7 +116,7 @@ struct Dictation {
 
 /// Whether the text is pasted rather than typed key by key (the "typing" option).
 pub fn pastes(settings: &Value) -> bool {
-    super::delivery::pastes(settings, FEATURE)
+    crate::common::delivery::pastes(settings, FEATURE)
 }
 
 #[tauri::command]
@@ -205,7 +194,7 @@ fn on_shortcut(app: &AppHandle, action: &popup::Action) {
 }
 
 fn spawn(app: AppHandle, shared: Arc<Shared>) -> std::io::Result<Worker<Command>> {
-    super::worker::spawn("dictation", TICK, engine::Mic::default, move |mic, command| mic.step(&app, &shared, command))
+    crate::common::worker::spawn("dictation", TICK, engine::Mic::default, move |mic, command| mic.step(&app, &shared, command))
 }
 
 crate::ipc::dictation!();
@@ -214,8 +203,10 @@ pub fn init() -> TauriPlugin<Wry> {
     ipc().plugin(|app| {
         let default_dir = crate::config::data_dir(app)?.join("models");
         let emit = |app: &AppHandle, info| drop(ModelChanged(info).emit(app));
-        let models = Arc::new(ModelStore::new(FEATURE, model::MODELS, &settings::current(app), default_dir, emit, engine::load));
+        let models = Arc::new(ModelStore::new(FEATURE, model::MODELS, &settings::current(app), default_dir, emit, speech::load));
         models.preload();
+        // The other speech features (transcript) run on the same store: `speech::models`.
+        app.manage(Arc::clone(&models));
         let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), models, session: AtomicU64::new(0) });
         let worker = spawn(app.clone(), Arc::clone(&shared))?;
         let (handle, followed) = (app.clone(), Arc::clone(&shared));

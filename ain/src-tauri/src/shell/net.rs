@@ -8,7 +8,7 @@
 //!
 //! The models source (`general.modelsSource`, or `AIN_MODELS_SOURCE`) is a folder or an URL laid
 //! out like AiN's models folder: machines without internet get their models from it (see
-//! `features::download`).
+//! `common::download`).
 
 use std::sync::{
     Arc, RwLock,

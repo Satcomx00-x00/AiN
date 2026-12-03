@@ -21,7 +21,7 @@ use std::{
 use serde::Serialize;
 use specta::Type;
 
-use super::super::{download, live::Live, lock};
+use crate::common::{download, live::Live, lock};
 use crate::{config, platform};
 
 /// NVIDIA's package, bundled with the app as a wheel (made by `scripts/personaplex-wheel.py`), so

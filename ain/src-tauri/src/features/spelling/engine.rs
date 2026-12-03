@@ -7,7 +7,7 @@ use tauri::AppHandle;
 
 use super::{Correction, Corrector, FEATURE, MAX_CHARS, Phase, Shared, speller};
 use crate::{
-    features::delivery::{self, Delivery},
+    common::delivery::{self, Delivery},
     shell::{
         providers::{self, Engine},
         settings,

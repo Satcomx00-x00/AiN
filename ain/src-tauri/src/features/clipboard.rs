@@ -24,7 +24,10 @@ use tauri::{
     plugin::TauriPlugin,
 };
 
-use crate::{Error, Res};
+use crate::{
+    Error, Res,
+    common::delivery::{ClipboardPort, TextClipboard},
+};
 
 pub const CAPACITY: usize = 25;
 /// Images kept at most, the oldest leaving first: a few screenshots would otherwise hold hundreds of MB.
@@ -275,6 +278,12 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+impl TextClipboard for Clipboard {
+    fn copy_text(&self, text: String) -> Result<(), String> {
+        self.copy(text).map_err(|e| e.to_string())
+    }
+}
+
 impl Clipboard {
     /// Backed by the OS clipboard; copying fails gracefully if it can't be opened.
     pub fn system() -> Self {
@@ -469,6 +478,7 @@ pub fn init() -> TauriPlugin<Wry> {
     ipc().plugin(|app| {
         let clipboard = Arc::new(Clipboard::system());
         watch(Arc::clone(&clipboard))?;
+        app.manage(ClipboardPort(Arc::clone(&clipboard) as Arc<dyn TextClipboard>));
         app.manage(clipboard);
         Ok(())
     })

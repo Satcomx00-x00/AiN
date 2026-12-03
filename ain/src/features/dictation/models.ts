@@ -1,4 +1,4 @@
-/** The speech models on offer; the ids and order match `MODELS` in src-tauri/src/features/dictation/model.rs. */
+/** The speech models on offer; the ids and order match `MODELS` in src-tauri/src/common/speech/model.rs. */
 export interface SpeechModel {
   readonly id: string;
   readonly name: string;

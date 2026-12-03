@@ -18,7 +18,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::{live::Live, worker::Worker};
+use crate::common::{live::Live, worker::Worker};
 use crate::{Error, Res};
 
 const POLL: Duration = Duration::from_secs(1);
@@ -137,7 +137,7 @@ fn control(media: State<'_, Media>, action: Control) -> Res<()> {
 
 fn spawn(app: AppHandle, shared: Arc<Shared>) -> std::io::Result<Worker<Control>> {
     let mut polls = 0u32;
-    super::worker::spawn("media", POLL, open, move |backend, command| {
+    crate::common::worker::spawn("media", POLL, open, move |backend, command| {
         polls = polls.wrapping_add(1);
         if let Some(track) = shared.poll(backend, open, polls, command) {
             let _ = TrackChanged(track).emit(&app);

@@ -13,7 +13,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::live::Live;
+use crate::common::live::Live;
 
 const POLL: Duration = Duration::from_secs(1);
 
@@ -50,7 +50,7 @@ fn state(privacy: State<'_, Privacy>) -> Option<Usage> {
 }
 
 fn spawn(app: AppHandle, live: Arc<Live<Option<Usage>>>) -> std::io::Result<()> {
-    super::worker::spawn::<_, ()>(
+    crate::common::worker::spawn::<_, ()>(
         "privacy",
         POLL,
         || (),

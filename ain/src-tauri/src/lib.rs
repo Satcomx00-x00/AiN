@@ -1,6 +1,7 @@
 #[macro_use]
 mod manifest;
 
+mod common;
 mod config;
 mod error;
 mod features;

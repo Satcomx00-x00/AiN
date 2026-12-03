@@ -28,7 +28,8 @@ use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
 use self::local::{Launch, Local, LocalInfo, Place};
-use super::{dictation, download, live::Live, lock, microphone, speakers, worker::Worker};
+use super::dictation;
+use crate::common::{download, live::Live, lock, microphone, speakers, worker::Worker};
 use crate::{
     Res, platform,
     shell::{
@@ -399,7 +400,8 @@ pub fn init() -> TauriPlugin<Wry> {
                 Arc::new(Local::new(&place(&settings::current(app), &models), wheel, move |info| drop(LocalChanged(info).emit(&handle))));
             let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), session: AtomicU64::new(0), local, models });
             let (handle, stepped) = (app.clone(), Arc::clone(&shared));
-            let worker = super::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
+            let worker =
+                crate::common::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
             app.manage(Persona { shared, worker, stop_test: Arc::new(AtomicBool::new(false)) });
             let handle = app.clone();
             popup::Action::listen_any(app, move |event| on_shortcut(&handle, &event.payload));

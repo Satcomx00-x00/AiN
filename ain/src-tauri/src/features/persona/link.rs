@@ -21,7 +21,7 @@ use super::{
     Phase,
     codec::{self, Decoder, Encoder},
 };
-use crate::features::{audio, lock, microphone::Captured, speakers::Queue};
+use crate::common::{audio, lock, microphone::Captured, speakers::Queue};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The server loads the voice and reads the persona before it answers.

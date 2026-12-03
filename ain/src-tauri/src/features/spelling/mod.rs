@@ -6,7 +6,7 @@
 //! (`shell::providers`), its chat model corrects, the dictionaries still taking over on failure.
 //!
 //! A worker thread runs each correction, one at a time: the selection comes from
-//! `features/selection.rs`, the corrected text is typed over it (`features/delivery`).
+//! `common/selection.rs`, the corrected text is typed over it (`common/delivery`).
 
 mod dictionaries;
 mod engine;
@@ -20,7 +20,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, async_runtime::spawn_blocking, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::{
+use crate::common::{
     delivery::Delivery,
     live::Live,
     models::{ModelInfo, ModelStore},
@@ -197,13 +197,13 @@ fn on_shortcut(app: &AppHandle, action: &popup::Action) {
 }
 
 fn spawn(app: AppHandle, shared: Arc<Shared>) -> std::io::Result<Worker<Request>> {
-    super::worker::spawn(
+    crate::common::worker::spawn(
         "spelling",
         TICK,
         || (),
         move |(), request| match request {
             Some(Request::Fix) => {
-                let phase = engine::fix(&app, &shared, super::selection::raw);
+                let phase = engine::fix(&app, &shared, crate::common::selection::raw);
                 shared.publish(&app, phase);
             }
             None => {
