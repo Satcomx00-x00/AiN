@@ -245,6 +245,9 @@ jobs:
             os: windows-2025
             target: x86_64-pc-windows-msvc
             min_lines: 48
+            # Rust 1.100 puts test binaries under build/<pkg>/<hash>/out, where cargo-llvm-cov finds
+            # no coverage data on Windows (Linux is fine). Unpin once a release handles it.
+            toolchain: "1.99.1"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -259,6 +262,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
         with:
+          toolchain: ${{ matrix.toolchain || 'stable' }}
           targets: ${{ matrix.target }}
           components: clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
