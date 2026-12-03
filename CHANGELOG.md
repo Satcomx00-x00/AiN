@@ -3,6 +3,42 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.20.1](https://github.com/Satcomx00-x00/AiN/compare/v0.20.0..v0.20.1) - 2026-12-03
+
+### Bug fixes
+
+- **linux:** Keep the island interactive when it unfolds ([e4f7a74](https://github.com/Satcomx00-x00/AiN/commit/e4f7a748e3071faf9a553be90c547c5168f105e3))
+- **island:** Give the pointer an input margin and make folds interruptible ([1df3e23](https://github.com/Satcomx00-x00/AiN/commit/1df3e238a0989fb4a6d4a9db0e69d5518393df4e))
+
+### Miscellaneous
+
+- Add agent navigation and close three check gaps ([#57](https://github.com/Satcomx00-x00/AiN/pull/57)) ([5447b71](https://github.com/Satcomx00-x00/AiN/commit/5447b71b66b961ed67b70cfd0143ed86ee034b89))
+
+### Refactoring
+
+- Enforce module boundaries and split shared backend blocks (ADR-0001) ([#70](https://github.com/Satcomx00-x00/AiN/pull/70)) ([0e37d4d](https://github.com/Satcomx00-x00/AiN/commit/0e37d4d29da2ad811ffdb409a0748100bcf98047))
+
+### Tests
+
+- **vmtest:** Run a desktop in place, with stability and shortcut suites ([2153fb3](https://github.com/Satcomx00-x00/AiN/commit/2153fb3a737d364c1e07fb695cfaf6f3fe619843))
+- **vmtest:** Time out the test-settings generation ([747504d](https://github.com/Satcomx00-x00/AiN/commit/747504d2750397e5194e99a1edad9707f03ac86c))
+- **vmtest:** Keep a timestamped backup of a direct desktop ([5381042](https://github.com/Satcomx00-x00/AiN/commit/538104227a2d324802075569b201131d4098ccc7))
+- **vmtest:** Read the portal grants on the session bus ([d4b1984](https://github.com/Satcomx00-x00/AiN/commit/d4b1984b6ce18eb6c96acdd1878d7a058ef3f37b))
+- **vmtest:** Seed the GlobalShortcuts grant instead of answering the dialog ([e6bf9d3](https://github.com/Satcomx00-x00/AiN/commit/e6bf9d30ace7c15330ffbc58a4091afe1ca2307b))
+- **vmtest:** Open the island with a click when hover does not reach the web view ([24262e4](https://github.com/Satcomx00-x00/AiN/commit/24262e4b3b6f760ef76b275ca52c28a549f4b350))
+- **vmtest:** Faster opens, clean editor state, longer conversations ([8a5560d](https://github.com/Satcomx00-x00/AiN/commit/8a5560db28b6efa655b5ab14e3f2cb35eac305c8))
+- **vmtest:** Recalibrate the island zones for the input margin ([40b24b9](https://github.com/Satcomx00-x00/AiN/commit/40b24b9ee65f146b371c7ebde693f5e2db0d0191))
+- **vmtest:** Recognise the folded pill with its margin, and focus the app ([bc4899f](https://github.com/Satcomx00-x00/AiN/commit/bc4899fb19ac3d6f9bf660692cb03f6e922dea4c))
+- **vmtest:** Do not block on window activation ([c020d2c](https://github.com/Satcomx00-x00/AiN/commit/c020d2c076f7e07d58b30c966288dac33be43ba8))
+- **vmtest:** Press below the pill instead of asking xdotool ([696d583](https://github.com/Satcomx00-x00/AiN/commit/696d5839641d4652d480433bb08bfcd141149f99))
+- **vmtest:** Try the settings gear again when the first click is swallowed ([bf0a08b](https://github.com/Satcomx00-x00/AiN/commit/bf0a08bf202cd5a0e9a2cba73ca0b7356cebf08d))
+- **vmtest:** Retry the settings gear after restarts, too ([f34f9ab](https://github.com/Satcomx00-x00/AiN/commit/f34f9abefc148bc973018c558a19bf581b592c49))
+- **vmtest:** Focus before opening, retry the shortcut popup, start fresh for window rules ([f680a79](https://github.com/Satcomx00-x00/AiN/commit/f680a797c2a5ccb167bc512dd0dc618c2ad960fa))
+- **vmtest:** Ignore the notification surface, focus before shortcuts, restart a dead frame helper ([9e9781c](https://github.com/Satcomx00-x00/AiN/commit/9e9781c7e99e4fb5f6d960c82d3c5897ece4baf5))
+
+### Reverts
+
+- **linux:** Queued window placement ([899bbc9](https://github.com/Satcomx00-x00/AiN/commit/899bbc90ab7d5f8a948ddc410b6c5cefdf8a93c7))
 ## [0.20.0](https://github.com/Satcomx00-x00/AiN/compare/v0.19.0..v0.20.0) - 2026-11-08
 
 ### Features
