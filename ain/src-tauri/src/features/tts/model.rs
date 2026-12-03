@@ -11,8 +11,8 @@ use std::{
 
 use bzip2::read::BzDecoder;
 
-use crate::features::download::{DownloadError, Status, remove};
-use crate::features::{download, models::Downloadable};
+use crate::common::download::{DownloadError, Status, remove};
+use crate::common::{download, models::Downloadable};
 
 /// Every model reads its phonemes through espeak-ng, from this folder of its own.
 const ESPEAK: &str = "espeak-ng-data";
@@ -279,7 +279,7 @@ mod tests {
     use super::*;
 
     fn find(id: Option<&str>) -> &'static Model {
-        crate::features::models::find(MODELS, id)
+        crate::common::models::find(MODELS, id)
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {

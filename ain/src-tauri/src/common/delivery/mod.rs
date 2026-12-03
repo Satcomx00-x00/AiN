@@ -14,7 +14,6 @@ use serde_json::Value;
 use specta::Type;
 use tauri::{AppHandle, Manager};
 
-use super::clipboard::Clipboard;
 use crate::shell::settings;
 
 /// How the text reached the user.
@@ -43,9 +42,18 @@ fn type_text(text: &str) -> bool {
     }
 }
 
+/// Where delivered text is copied: a port, so delivery knows no feature. The clipboard feature
+/// implements it (keeping the text in its history too) and registers it with `ClipboardPort`.
+pub trait TextClipboard: Send + Sync {
+    fn copy_text(&self, text: String) -> Result<(), String>;
+}
+
+/// The app's `TextClipboard`, kept in Tauri's state.
+pub struct ClipboardPort(pub Arc<dyn TextClipboard>);
+
 /// Puts `text` on the clipboard (and in its history); false when it can't be.
 pub fn copy(app: &AppHandle, text: &str) -> bool {
-    match app.try_state::<Arc<Clipboard>>().map(|c| c.copy(text.to_string())) {
+    match app.try_state::<ClipboardPort>().map(|c| c.0.copy_text(text.to_string())) {
         Some(Ok(())) => true,
         Some(Err(e)) => {
             eprintln!("island: couldn't copy the text: {e}");
@@ -76,21 +84,13 @@ pub fn deliver(app: &AppHandle, text: &str, paste: bool) -> Delivery {
 
 /// Presses the paste key in the focused app (on GNOME's Wayland, only ydotool can).
 fn paste_copied() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        // Lets the compositor see the new clipboard before the target app asks for it.
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        let pasted = crate::platform::linux::keys::paste(None);
-        if !pasted {
-            eprintln!("island: couldn't press Ctrl+V (install ydotool, with ydotoold running, or wtype on Wayland; xdotool on X11)");
-        }
-        pasted
+    // Lets the system see the new clipboard before the target app asks for it.
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let pasted = crate::platform::paste();
+    if !pasted && cfg!(target_os = "linux") {
+        eprintln!("island: couldn't press Ctrl+V (install ydotool, with ydotoold running, or wtype on Wayland; xdotool on X11)");
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        crate::shell::popup::paste_now();
-        true
-    }
+    pasted
 }
 
 #[cfg(test)]

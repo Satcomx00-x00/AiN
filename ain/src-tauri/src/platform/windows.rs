@@ -94,7 +94,7 @@ pub mod keys {
         System::DataExchange::GetClipboardSequenceNumber,
         UI::Input::KeyboardAndMouse::{
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_C,
-            VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+            VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
         },
     };
 
@@ -137,6 +137,13 @@ pub mod keys {
         let up = KEYEVENTF_KEYUP;
         let none = KEYBD_EVENT_FLAGS(0);
         send(&[input(VK_CONTROL, 0, none), input(VK_C, 0, none), input(VK_C, 0, up), input(VK_CONTROL, 0, up)])
+    }
+
+    /// Presses Ctrl+V in whichever app has the focus.
+    pub fn paste() -> bool {
+        let up = KEYEVENTF_KEYUP;
+        let none = KEYBD_EVENT_FLAGS(0);
+        send(&[input(VK_CONTROL, 0, none), input(VK_V, 0, none), input(VK_V, 0, up), input(VK_CONTROL, 0, up)])
     }
 
     /// Changes with every new clipboard content.

@@ -910,6 +910,21 @@ describe("opening and closing", () => {
     expect(el.dataset.animating).toBeUndefined();
   });
 
+  it("keeps the compositor hint for a fold that starts while the island still opens", async () => {
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ transitionDuration: "0.5s" } as CSSStyleDeclaration);
+    const { el } = await startSpy();
+    vi.useFakeTimers();
+    el.dispatchEvent(new MouseEvent("click"));
+    await vi.advanceTimersByTimeAsync(300);
+    window.dispatchEvent(new Event("blur"));
+    // The opening's timer fires mid-fold: the fold still animates.
+    await vi.advanceTimersByTimeAsync(450);
+    expect(el.dataset.open).toBe("false");
+    expect(el.dataset.animating).toBe("true");
+    await vi.advanceTimersByTimeAsync(700);
+    expect(el.dataset.animating).toBeUndefined();
+  });
+
   it("resizes the open island when the settings change", async () => {
     const { el, handle, placed } = await startSpy();
     await open(el);

@@ -1,6 +1,6 @@
 import { button, h, icon } from "../../sdk/dom";
 import { definePlugin } from "../../sdk/plugin";
-import { ago } from "../clipboard/format";
+import { ago } from "../../sdk/time";
 import type { Notification, NotificationsPort } from "./service";
 
 export const BELL = `<path d="M4.25 11V7.5a3.75 3.75 0 0 1 7.5 0V11l1 1.25h-9.5z"/><path d="M6.75 13.75a1.25 1.25 0 0 0 2.5 0"/>`;

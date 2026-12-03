@@ -12,6 +12,17 @@ pub fn init_thread() {
     windows::init_com();
 }
 
+/// Presses the paste shortcut in whichever app has the focus; false when it couldn't (on Linux
+/// that needs the Remote Desktop portal, `wtype`, `ydotool` or `xdotool`).
+pub fn paste() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::keys::paste(None);
+    #[cfg(windows)]
+    return windows::keys::paste();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    false
+}
+
 /// Shows `path` in the system's file manager.
 pub fn reveal(path: &std::path::Path) -> std::io::Result<()> {
     open(path.as_os_str())

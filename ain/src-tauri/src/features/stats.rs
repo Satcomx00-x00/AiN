@@ -13,7 +13,7 @@ use specta::Type;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, Networks, RefreshKind, System};
 use tauri::{Manager, State, Wry, plugin::TauriPlugin};
 
-use super::live::Live;
+use crate::common::live::Live;
 
 pub const INTERVAL: Duration = Duration::from_secs(1);
 

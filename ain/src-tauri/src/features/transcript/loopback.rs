@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 
-use crate::features::{lock, microphone::Captured};
+use crate::common::{lock, microphone::Captured};
 
 /// The system's sound, recorded as mono samples at `rate` until dropped.
 pub struct Loopback {
@@ -20,7 +20,7 @@ impl Loopback {
         let captured: Captured = Arc::new(Mutex::new(Vec::new()));
         let device = host()?.default_output_device().ok_or("No speakers or headphones found")?;
         let supported = device.default_output_config().map_err(|e| e.to_string())?;
-        let (stream, rate) = crate::features::microphone::record(&device, &supported, Arc::clone(&captured))
+        let (stream, rate) = crate::common::microphone::record(&device, &supported, Arc::clone(&captured))
             .map_err(|e| format!("The system's sound can't be recorded: {e}"))?;
         Ok(Self { captured, rate, _stream: stream })
     }

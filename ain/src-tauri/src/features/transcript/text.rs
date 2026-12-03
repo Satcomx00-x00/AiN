@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::features::audio;
+use crate::common::audio;
 
 /// The oldest lines go past this many, so a call left running for hours stays light.
 pub const MAX_LINES: usize = 2000;

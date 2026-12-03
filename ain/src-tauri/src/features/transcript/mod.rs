@@ -20,7 +20,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::{live::Live, worker::Worker};
+use crate::common::{live::Live, worker::Worker};
 use crate::{
     Res,
     shell::popup::{self, ActionKind},
@@ -132,7 +132,7 @@ pub fn init() -> TauriPlugin<Wry> {
     ipc().plugin(|app| {
         let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), lines: Live::new(Vec::new()), session: AtomicU64::new(0) });
         let (handle, owned) = (app.clone(), Arc::clone(&shared));
-        let worker = super::worker::spawn("transcript", TICK, engine::Listener::default, move |listener, command| {
+        let worker = crate::common::worker::spawn("transcript", TICK, engine::Listener::default, move |listener, command| {
             listener.step(&handle, &owned, command)
         })?;
         app.manage(Transcript { shared, worker });

@@ -16,7 +16,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
-use super::{live::Live, worker::Worker};
+use crate::common::{live::Live, worker::Worker};
 use crate::{Error, Res};
 
 /// Fast enough that the collapsed pill reacts to volume keys right away.
@@ -188,7 +188,7 @@ fn set_muted(volume: State<'_, Volume>, source: Option<String>, muted: bool) -> 
 
 fn spawn(app: AppHandle, shared: Arc<Shared>) -> std::io::Result<Worker<Command>> {
     let mut polls = 0u32;
-    super::worker::spawn("volume", POLL, open, move |backend, command: Option<Command>| {
+    crate::common::worker::spawn("volume", POLL, open, move |backend, command: Option<Command>| {
         polls = polls.wrapping_add(1);
         let changes = shared.poll(backend, open, polls, command);
         if let Some(output) = changes.output {

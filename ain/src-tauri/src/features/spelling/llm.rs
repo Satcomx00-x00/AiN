@@ -20,7 +20,7 @@ use llama_cpp_2::{
     sampling::LlamaSampler,
 };
 
-use crate::features::{
+use crate::common::{
     download::{self, DownloadError, Status},
     models::Downloadable,
 };

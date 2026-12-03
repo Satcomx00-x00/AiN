@@ -16,18 +16,6 @@ pub mod tts;
 pub mod volume;
 pub mod zones;
 
-mod audio;
-mod delivery;
-mod download;
-mod live;
-mod microphone;
-mod models;
-mod selection;
-mod speakers;
-mod worker;
-
-use std::sync::{Mutex, MutexGuard};
-
 use tauri::{Builder, Wry};
 
 pub fn register(app: Builder<Wry>) -> Builder<Wry> {
@@ -43,9 +31,4 @@ pub fn register(app: Builder<Wry>) -> Builder<Wry> {
         .plugin(transcript::init())
         .plugin(persona::init())
         .plugin(spelling::init())
-}
-
-/// A poisoned lock still holds usable audio or state: carry on with it.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }

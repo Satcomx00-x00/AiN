@@ -112,5 +112,5 @@ These need the Proxmox host and its VMs, so they run on demand, not in CI.
 - Test plugins through their ports with fakes (see `features/tts/tts.test.ts`), and whole flows
   through `integration/harness.ts`.
 - Keep OS code thin and behind a small function or trait, and test the logic around it on every
-  OS (see `features/models.rs`, `tts/selection.rs`).
+  OS (see `common/models.rs`, `tts/selection.rs`).
 - Don't silence coverage with ignore comments: test the line, or remove it.

@@ -5,9 +5,9 @@
 use std::{path::Path, sync::atomic::AtomicBool};
 
 #[cfg(test)]
-use crate::features::download::remove;
-pub use crate::features::download::{DownloadError, Status};
-use crate::features::{
+use crate::common::download::remove;
+pub use crate::common::download::{DownloadError, Status};
+use crate::common::{
     download::{self, Pinned as ModelFile, pinned as file},
     models::Downloadable,
 };
@@ -190,7 +190,7 @@ mod tests {
     use super::*;
 
     fn find(id: Option<&str>) -> &'static Model {
-        crate::features::models::find(MODELS, id)
+        crate::common::models::find(MODELS, id)
     }
 
     #[test]
@@ -234,7 +234,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("tokens.txt"), "partial").unwrap();
         assert!(!model.installed(&dir));
-        assert!(crate::features::models::installed_in(MODELS, &base).is_empty());
+        assert!(crate::common::models::installed_in(MODELS, &base).is_empty());
         remove(&base).unwrap();
         remove(&base).unwrap();
     }

@@ -15,7 +15,7 @@ use tauri::AppHandle;
 
 use super::{FEATURE, KEEP_WARM, Phase, Request, Shared, lock, model::Model};
 use crate::{
-    features::{audio, speakers},
+    common::{audio, speakers},
     shell::{
         providers::{self, Engine},
         settings,

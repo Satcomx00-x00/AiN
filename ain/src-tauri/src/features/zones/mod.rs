@@ -62,12 +62,12 @@ use self::{
     drag::{Activation, Effect, Tracker},
     layout::{Frac, MAX_ZONES, Rect, Template},
 };
-use super::{
-    live::Live,
-    worker::{self, Worker},
-};
 use crate::{
     Res,
+    common::{
+        live::Live,
+        worker::{self, Worker},
+    },
     shell::{
         popup::{self, ActionKind},
         settings::{self, SettingsChanged},
