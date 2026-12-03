@@ -1,16 +1,28 @@
 # Architecture
 
 AiN is a Tauri app: a Rust backend talks to the OS, and a TypeScript frontend draws the island
-and its windows. Both sides are split the same way:
+and its windows. The architecture decisions, and the rules below, are recorded in
+[ADR-0001](adr/0001-adopt-architecture-picks.md). Both sides are split the same way:
 
 | | Frontend (`ain/src`) | Backend (`ain/src-tauri/src`) |
 | --- | --- | --- |
 | **shell**: the app itself | `shell/`: island host, layout, settings, shortcuts, the windows' entry points | `shell/`: island window, popup and capture overlay, settings file, tray, plugins folder |
 | **features**: what the island shows | `features/<id>/`: one folder each, with its generated `bindings.ts` | `features/<id>`: one module each, with one backend per OS |
 | **sdk**: the plugin API | `sdk/`: `definePlugin`, options, DOM and chart helpers | none |
+| **common**: what features share | the SDK's helpers | `common/`: audio devices, model downloads (`models`, `download`), workers, live state, the selection, text delivery, the speech stage (`speech`) |
 
 The shell knows no feature: it hosts whatever plugins it is given. Features build on the SDK and on
-their own backend.
+their own backend. The rules between them, checked by `bun run boundaries` (CI and prek) on the
+frontend:
+
+- a feature reaches another only through its `index.ts` or `service.ts`;
+- the SDK imports neither the shell nor a feature: it is the plugin contract;
+- only the windows' entry points (`shell/windows/*`) wire features into the shell;
+- no runtime import cycles.
+
+On the backend, `common` knows no feature (delivery copies through the `TextClipboard` port the
+clipboard feature registers), and features reach the OS through `platform`, never through a shell
+window.
 
 ## The contract between the two sides
 
@@ -95,7 +107,7 @@ Every AI feature then picks its engine in its card: its own model on this comput
 or a provider and that provider's model (and voice). The backend's `shell::providers` reads the
 choice (`chosen(settings, feature)`) and speaks the provider's API (`/audio/transcriptions`,
 `/audio/speech` in WAV, `/chat/completions`, `/models` for Settings' "Test connection"); dictation
-sends each 30 s chunk, read aloud a few sentences at a time, spelling the selected text. Transcript runs on dictation's speech model (`dictation::speech_models`), or its own provider choice, and sends 8 s chunks, skipping silent ones. Spelling's own
+sends each 30 s chunk, read aloud a few sentences at a time, spelling the selected text. Transcript runs on dictation's speech model (`common::speech::models`: one source → chunker → recognizer pipeline shared with dictation), or its own provider choice, and sends 8 s chunks, skipping silent ones. Spelling's own
 engine is a language model (llama.cpp, linked statically) with Hunspell dictionaries as its fallback,
 which also step in when a provider fails. Apart from the AI models, downloaded on request, everything
 ships inside the app: the dictionaries are compiled in from `src-tauri/dictionaries/`. A new AI feature adds `engineOptions()` to its options, draws
