@@ -22,6 +22,18 @@ include_deleted = true
 groups = ["frontend"]
 
 [[repos.hooks]]
+# Module boundaries (ADR-0001): features meet only through index.ts/service.ts, the SDK is a leaf,
+# the shell knows no feature. Needs `bun install --cwd tools/boundaries`.
+id = "boundaries"
+name = "module boundaries"
+language = "system"
+entry = "node tools/boundaries/check-boundaries.mjs"
+pass_filenames = false
+files = { glob = ["src/**/*.ts", ".dependency-cruiser.cjs"] }
+include_deleted = true
+groups = ["frontend"]
+
+[[repos.hooks]]
 # Only the tests that depend on what changed: Vitest follows the import graph from the given files.
 id = "vitest-related"
 name = "vitest (related tests)"

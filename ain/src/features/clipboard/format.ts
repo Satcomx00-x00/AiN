@@ -20,14 +20,7 @@ export const preview = (text: string, max = 80): string => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
 
-export const ago = (ms: number): string => {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < 10) return "now";
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86_400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86_400)}d`;
-};
+export { ago } from "../../sdk/time";
 
 const KIND_ICON: Record<Exclude<Kind, "color">, string> = {
   url: `<path d="M6.75 9.25l2.5-2.5M7.25 4.75l.9-.9a2.5 2.5 0 0 1 3.5 3.5l-.9.9M8.75 11.25l-.9.9a2.5 2.5 0 0 1-3.5-3.5l.9-.9"/>`,
