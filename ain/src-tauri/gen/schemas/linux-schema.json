@@ -327,6 +327,84 @@
           "markdownDescription": "Denies the restore command without any pre-configured scope."
         },
         {
+          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-harnesses`\n- `allow-ask`\n- `allow-cancel`\n- `allow-answer`\n- `allow-reset`",
+          "type": "string",
+          "const": "cockpit:default",
+          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-harnesses`\n- `allow-ask`\n- `allow-cancel`\n- `allow-answer`\n- `allow-reset`"
+        },
+        {
+          "description": "Enables the answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-answer",
+          "markdownDescription": "Enables the answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ask command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-ask",
+          "markdownDescription": "Enables the ask command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-cancel",
+          "markdownDescription": "Enables the cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the harnesses command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-harnesses",
+          "markdownDescription": "Enables the harnesses command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reset command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-reset",
+          "markdownDescription": "Enables the reset command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the state command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-state",
+          "markdownDescription": "Enables the state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the answer command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-answer",
+          "markdownDescription": "Denies the answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ask command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-ask",
+          "markdownDescription": "Denies the ask command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-cancel",
+          "markdownDescription": "Denies the cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the harnesses command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-harnesses",
+          "markdownDescription": "Denies the harnesses command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reset command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-reset",
+          "markdownDescription": "Denies the reset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the state command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-state",
+          "markdownDescription": "Denies the state command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

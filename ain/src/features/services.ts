@@ -1,4 +1,5 @@
 import { type ClipboardPort, tauriClipboard } from "./clipboard/service";
+import { type CockpitPort, tauriCockpit } from "./cockpit/service";
 import { type DictationPort, tauriDictation } from "./dictation/service";
 import { type MediaPort, tauriMedia } from "./media/service";
 import { type NotificationsPort, centerPort } from "./notifications/service";
@@ -36,6 +37,8 @@ export interface Services {
   readonly transcript: TranscriptPort;
   readonly persona: PersonaPort;
   readonly spelling: SpellingPort;
+  /** An agent harness driven over ACP: prompts, the conversation, and answers to its permission requests. */
+  readonly cockpit: CockpitPort;
   /** Signing in to online accounts; each plugin gets its own, bound to its id. */
   readonly oauth: PerPlugin<OAuthPort>;
   /** The AI providers set up in Settings, which AI features may run on instead of their own model. */
@@ -63,6 +66,7 @@ export const tauriServices: Services = {
   transcript: tauriTranscript,
   persona: tauriPersona,
   spelling: tauriSpelling,
+  cockpit: tauriCockpit,
   oauth: tauriOAuth,
   providers: settingsProviders(tauriSettings.watch),
   notifications: centerPort(notificationCenter),

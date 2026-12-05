@@ -16,6 +16,7 @@
     "dictation:default",
     "tts:default",
     "transcript:default",
+    "cockpit:default",
     "persona:default",
     "spelling:default",
     "settings:allow-get",

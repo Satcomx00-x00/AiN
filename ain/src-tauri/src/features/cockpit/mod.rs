@@ -1,0 +1,242 @@
+//! Cockpit: ask an agent harness the user already runs (Claude Code, Codex, OpenCode, Gemini CLI)
+//! to do things, over the Agent Client Protocol (ADR-0002). AiN starts the harness in ACP mode,
+//! opens a session in its own folder, streams the conversation to the island and answers the
+//! harness's permission requests: reading runs alone, changes wait for the user's yes (`policy`).
+//!
+//! One task owns the harness: it waits for a prompt, starts the harness and its session
+//! (`session::run`), and starts over once the session idles (10 minutes), is reset, or fails.
+
+mod harness;
+mod model;
+mod policy;
+mod session;
+mod transcript;
+
+use std::{ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
+
+use agent_client_protocol::{AcpAgent, AcpAgentConfig};
+use serde::Serialize;
+use serde_json::Value;
+use specta::Type;
+use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
+use tauri_specta::Event;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+use self::{
+    harness::Harness,
+    model::{Phase, View},
+    policy::Policy,
+    session::{Config, End, Input, Inputs, Shared, Sink},
+};
+use crate::{
+    Res,
+    shell::settings::{self, SettingsChanged},
+};
+
+const FEATURE: &str = "cockpit";
+/// A tool call nobody answers is refused after this (ADR-0002 §4).
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// The session starts afresh after this long with no prompt (ADR-0002 §5).
+const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// The whole view, sent on every change.
+#[derive(Debug, Clone, Serialize, Type, Event)]
+pub struct ViewChanged(pub View);
+
+struct Emit(AppHandle);
+
+impl Sink for Emit {
+    fn show(&self, view: View) {
+        let _ = ViewChanged(view).emit(&self.0);
+    }
+}
+
+struct Cockpit {
+    shared: Arc<Shared>,
+    inputs: mpsc::UnboundedSender<Input>,
+}
+
+impl Cockpit {
+    fn send(&self, input: Input) -> Res<()> {
+        self.inputs.send(input).map_err(|_| crate::Error::WorkerGone)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+fn state(cockpit: State<'_, Cockpit>) -> View {
+    cockpit.shared.view()
+}
+
+/// Every harness AiN can drive, and whether it is installed.
+#[tauri::command]
+#[specta::specta]
+fn harnesses() -> Vec<Harness> {
+    detect()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn ask(cockpit: State<'_, Cockpit>, text: String) -> Res<()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(());
+    }
+    cockpit.send(Input::Prompt(text.to_owned()))
+}
+
+#[tauri::command]
+#[specta::specta]
+fn cancel(cockpit: State<'_, Cockpit>) -> Res<()> {
+    cockpit.send(Input::Cancel)
+}
+
+/// Answers the tool call waiting under `id`.
+#[tauri::command]
+#[specta::specta]
+fn answer(cockpit: State<'_, Cockpit>, id: u32, allow: bool) -> Res<()> {
+    cockpit.send(Input::Answer { id, allow })
+}
+
+/// Forgets the conversation and stops the harness.
+#[tauri::command]
+#[specta::specta]
+fn reset(cockpit: State<'_, Cockpit>) -> Res<()> {
+    cockpit.send(Input::Reset)
+}
+
+crate::ipc::cockpit!();
+
+fn detect() -> Vec<Harness> {
+    let exts = harness::executable_extensions();
+    let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+    harness::detect(std::env::var_os("PATH").as_deref(), &exts)
+}
+
+/// The cockpit's options, as Settings saved them.
+#[derive(Debug, Clone, PartialEq)]
+struct Options {
+    harness: Option<String>,
+    folder: Option<PathBuf>,
+    policy: Policy,
+}
+
+impl Options {
+    fn read(settings: &Value) -> Self {
+        let text =
+            |key| settings::option(settings, FEATURE, key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        let auto_read = settings::option(settings, FEATURE, "autoRead").and_then(Value::as_bool).unwrap_or(true);
+        let policy = match settings::option(settings, FEATURE, "keywords").and_then(Value::as_array) {
+            Some(words) => Policy::new(auto_read, words.iter().filter_map(Value::as_str)),
+            None => Policy { auto_read, ..Policy::default() },
+        };
+        Self { harness: text("harness"), folder: text("folder").map(PathBuf::from), policy }
+    }
+
+    /// Where the harness works: the folder chosen, else `~/AiN/cockpit` (ADR-0002 §1).
+    fn folder(&self) -> PathBuf {
+        self.folder.clone().unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("AiN").join("cockpit"))
+    }
+}
+
+/// Waits for a prompt, then runs a session for it; again until the app quits.
+async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs) {
+    loop {
+        let first = loop {
+            match inputs.lock().await.recv().await {
+                None => return,
+                Some(Input::Prompt(text)) => break text,
+                Some(Input::Reset) => shared.update(|s| {
+                    s.clear();
+                    s.phase(Phase::Idle);
+                    s.harness(None);
+                }),
+                Some(Input::Cancel | Input::Answer { .. }) => {}
+            }
+        };
+        let options = Options::read(&settings::current(&app));
+        let found = detect();
+        let preset = harness::chosen(options.harness.as_deref(), &found);
+        let exts = harness::executable_extensions();
+        let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+        let path: Option<OsString> = std::env::var_os("PATH");
+        let Some(program) = harness::find(preset.program, path.as_deref(), &exts) else {
+            shared.update(|s| s.phase(Phase::Missing { harness: preset.label.into(), install: preset.install.into() }));
+            continue;
+        };
+        let cwd = options.folder();
+        if let Err(e) = std::fs::create_dir_all(&cwd) {
+            shared.update(|s| s.phase(Phase::Failed { message: format!("Can't create {}: {e}", cwd.display()) }));
+            continue;
+        }
+        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(preset.args.iter().copied()));
+        let config = Config { harness: preset.id.into(), cwd, policy: options.policy, answer_within: ANSWER_WITHIN, idle: IDLE };
+        match session::run(agent, config, first, Arc::clone(&inputs), Arc::clone(&shared)).await {
+            Ok(End::Closed) => return,
+            Ok(End::Idle | End::Reset) => shared.update(|s| {
+                s.clear();
+                s.phase(Phase::Idle);
+                s.harness(None);
+            }),
+            Err(e) => shared.update(|s| {
+                s.phase(Phase::Failed { message: format!("{} stopped: {e}", preset.label) });
+                s.harness(None);
+            }),
+        }
+    }
+}
+
+pub fn init() -> TauriPlugin<Wry> {
+    ipc().plugin(|app| {
+        let shared = Shared::new(Arc::new(Emit(app.clone())));
+        let (tx, rx) = mpsc::unbounded_channel();
+        app.manage(Cockpit { shared: Arc::clone(&shared), inputs: tx });
+        tauri::async_runtime::spawn(drive(app.clone(), shared, Arc::new(AsyncMutex::new(rx))));
+        // Another harness, folder or policy: the next prompt starts a fresh session with it.
+        let (handle, last) = (app.clone(), std::sync::Mutex::new(Options::read(&settings::current(app))));
+        SettingsChanged::listen_any(app, move |event| {
+            let next = Options::read(&event.payload.0.0);
+            let mut last = crate::common::lock(&last);
+            if *last != next {
+                *last = next;
+                let _ = handle.state::<Cockpit>().send(Input::Reset);
+            }
+        });
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn reads_its_options() {
+        let settings =
+            json!({ "options": { "cockpit": { "harness": "codex", "folder": " ", "autoRead": false, "keywords": ["Archive"] } } });
+        let options = Options::read(&settings);
+        assert_eq!(options.harness.as_deref(), Some("codex"));
+        assert_eq!(options.folder, None);
+        assert_eq!(options.policy, Policy::new(false, ["archive"]));
+        assert!(options.folder().ends_with("AiN/cockpit"));
+    }
+
+    #[test]
+    fn defaults_without_settings() {
+        let options = Options::read(&Value::Null);
+        assert_eq!((options.harness, options.policy), (None, Policy::default()));
+    }
+
+    #[test]
+    fn views_serialize_for_the_page() {
+        let json =
+            serde_json::to_value(View { phase: Phase::Missing { harness: "Codex".into(), install: "npm i".into() }, ..View::default() })
+                .unwrap();
+        assert_eq!(
+            json,
+            json!({ "phase": { "phase": "missing", "harness": "Codex", "install": "npm i" }, "entries": [], "harness": null })
+        );
+    }
+}

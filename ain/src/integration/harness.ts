@@ -14,6 +14,7 @@ import { memoryClipboard } from "../features/clipboard/service";
 import type { ModelInfo, Phase } from "../features/dictation/service";
 import type { Control, Track } from "../features/media/service";
 import { idlePalette } from "../features/palette/service";
+import { idleCockpit } from "../features/cockpit/service";
 import { idleZones } from "../features/zones/service";
 import type { Usage } from "../features/privacy/service";
 import type { Stats } from "../features/stats/service";
@@ -119,6 +120,7 @@ export function system() {
     privacy: { watch: usage.watch },
     capture: { latest: async () => null, problem: async () => null, save: async () => "" },
     palette: idlePalette,
+    cockpit: idleCockpit,
     zones: idleZones,
     dictation: {
       watch: phase.watch,

@@ -57,6 +57,9 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 opus = "0.4"
 # PKCE verifiers and sign-in states for plugins signing in to online accounts.
 getrandom = "0.4"
+# The cockpit drives agent harnesses (Claude Code, Codex, OpenCode…) over the Agent Client Protocol (ADR-0002).
+agent-client-protocol = { version = "5.6.1", features = ["process"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }

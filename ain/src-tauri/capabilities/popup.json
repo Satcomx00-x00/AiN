@@ -11,6 +11,7 @@
     "popup:allow-paste",
     "popup:allow-open",
     "palette:default",
+    "cockpit:default",
     "settings:allow-open",
     "settings:allow-quit"
   ]
