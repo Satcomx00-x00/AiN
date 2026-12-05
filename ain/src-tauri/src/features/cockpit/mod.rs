@@ -7,6 +7,8 @@
 //! (`session::run`), and starts over once the session idles (10 minutes), is reset, or fails.
 
 mod harness;
+#[cfg(test)]
+mod live;
 mod model;
 mod policy;
 mod session;
@@ -34,6 +36,8 @@ use crate::{
 };
 
 const FEATURE: &str = "cockpit";
+/// A harness that hasn't opened its session by then has failed (a cold Claude Code takes ~10 s).
+const START_WITHIN: Duration = Duration::from_secs(60);
 /// A tool call nobody answers is refused after this (ADR-0002 §4).
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// The session starts afresh after this long with no prompt (ADR-0002 §5).
@@ -169,8 +173,16 @@ async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs) {
             shared.update(|s| s.phase(Phase::Failed { message: format!("Can't create {}: {e}", cwd.display()) }));
             continue;
         }
-        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(preset.args.iter().copied()));
-        let config = Config { harness: preset.id.into(), cwd, policy: options.policy, answer_within: ANSWER_WITHIN, idle: IDLE };
+        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(preset.args.iter().copied()).envs(preset.env.iter().copied()));
+        let config = Config {
+            harness: preset.id.into(),
+            cwd,
+            policy: options.policy,
+            ask_mode: preset.ask_mode.map(str::to_owned),
+            start_within: START_WITHIN,
+            answer_within: ANSWER_WITHIN,
+            idle: IDLE,
+        };
         match session::run(agent, config, first, Arc::clone(&inputs), Arc::clone(&shared)).await {
             Ok(End::Closed) => return,
             Ok(End::Idle | End::Reset) => shared.update(|s| {

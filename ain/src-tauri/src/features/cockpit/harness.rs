@@ -18,6 +18,13 @@ pub struct Preset {
     pub args: &'static [&'static str],
     /// The command that installs it (or its ACP adapter) globally.
     pub install: &'static str,
+    /// The session mode in which it asks before acting. A session that starts in another one
+    /// (Claude Code opens in the user's default, which may be `auto`) is switched to it, else the
+    /// harness acts without asking and the cockpit's policy never runs (ADR-0002 §4).
+    pub ask_mode: Option<&'static str>,
+    /// Set in its environment: OpenCode has no session modes and asks only when its config says
+    /// so, which it takes inline from `OPENCODE_CONFIG_CONTENT`, over the user's own.
+    pub env: &'static [(&'static str, &'static str)],
 }
 
 /// In the order the first run prefers them: Claude Code first (ADR-0002 §1).
@@ -28,10 +35,36 @@ pub const PRESETS: &[Preset] = &[
         program: "claude-agent-acp",
         args: &[],
         install: "npm install -g @agentclientprotocol/claude-agent-acp",
+        ask_mode: Some("default"),
+        env: &[],
     },
-    Preset { id: "codex", label: "Codex", program: "codex-acp", args: &[], install: "npm install -g @agentclientprotocol/codex-acp" },
-    Preset { id: "opencode", label: "OpenCode", program: "opencode", args: &["acp"], install: "npm install -g opencode-ai" },
-    Preset { id: "gemini", label: "Gemini CLI", program: "gemini", args: &["--acp"], install: "npm install -g @google/gemini-cli" },
+    Preset {
+        id: "codex",
+        label: "Codex",
+        program: "codex-acp",
+        args: &[],
+        install: "npm install -g @agentclientprotocol/codex-acp",
+        ask_mode: None,
+        env: &[],
+    },
+    Preset {
+        id: "opencode",
+        label: "OpenCode",
+        program: "opencode",
+        args: &["acp"],
+        install: "npm install -g opencode-ai",
+        ask_mode: None,
+        env: &[("OPENCODE_CONFIG_CONTENT", r#"{"permission":"ask"}"#)],
+    },
+    Preset {
+        id: "gemini",
+        label: "Gemini CLI",
+        program: "gemini",
+        args: &["--acp"],
+        install: "npm install -g @google/gemini-cli",
+        ask_mode: Some("default"),
+        env: &[],
+    },
 ];
 
 pub fn preset(id: &str) -> Option<&'static Preset> {
@@ -66,9 +99,11 @@ pub fn chosen(choice: Option<&str>, found: &[Harness]) -> &'static Preset {
     choice.and_then(preset).or_else(|| found.iter().find(|h| h.installed).and_then(|h| preset(&h.id))).unwrap_or(&PRESETS[0])
 }
 
-/// Where `program` is on `path`, trying each extension (npm installs `.cmd` shims on Windows).
+/// Where `program` is on `path`. With `exts` (Windows), only under a name Windows can start: npm
+/// puts an extensionless `sh` script for Git Bash next to each `.cmd` shim, and that one can't be.
 pub fn find(program: &str, path: Option<&OsStr>, exts: &[&str]) -> Option<PathBuf> {
-    let names: Vec<String> = std::iter::once(program.to_owned()).chain(exts.iter().map(|e| format!("{program}{e}"))).collect();
+    let names: Vec<String> =
+        if exts.is_empty() { vec![program.to_owned()] } else { exts.iter().map(|e| format!("{program}{e}")).collect() };
     std::env::split_paths(path?).flat_map(|dir| names.iter().map(move |n| dir.join(n))).find(|p| runnable(p))
 }
 
@@ -129,8 +164,9 @@ mod tests {
     }
 
     #[test]
-    fn tries_windows_extensions() {
+    fn tries_windows_extensions_and_skips_the_sh_script() {
         let dir = scratch("ext");
+        bin(&dir, "codex-acp");
         bin(&dir, "codex-acp.cmd");
         let path = std::env::join_paths([&dir]).unwrap();
         assert_eq!(find("codex-acp", Some(&path), &[".exe", ".cmd"]), Some(dir.join("codex-acp.cmd")));
@@ -147,6 +183,14 @@ mod tests {
             [("claude", false), ("codex", true), ("opencode", false), ("gemini", false)]
         );
         assert!(found[0].install.contains("claude-agent-acp"));
+    }
+
+    #[test]
+    fn makes_claude_code_and_opencode_ask() {
+        assert_eq!(preset("claude").unwrap().ask_mode, Some("default"));
+        let (name, config) = preset("opencode").unwrap().env[0];
+        assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(config).unwrap(), serde_json::json!({ "permission": "ask" }));
     }
 
     #[test]

@@ -132,8 +132,14 @@ src/features/cockpit/  service.ts port, island glance (phase, transcript, stream
   air-gapped build is unaffected, and AiN never downloads them at run time.
 - [-] ACP over stdio only covers local agents; remote ACP (HTTP/WebSocket) is still a draft.
 - [-] Permission prompts depend on the harness asking: an agent in a "bypass" mode can act
-  without asking. The cockpit forces the default/ask mode via `session/set_mode` when offered and
-  warns otherwise.
+  without asking. Tried on real installs (2026-12-05), neither Claude Code nor OpenCode asked
+  anything by default. Each preset now says how to make its harness ask:
+  - Claude Code opens in the user's default mode (`auto` here), so the cockpit switches it to
+    `default` via `session/set_mode`. A refused switch fails the session.
+  - OpenCode has no modes, so it starts with `OPENCODE_CONFIG_CONTENT={"permission":"ask"}`.
+
+  Codex has no such setting yet. The user's own allow-lists (Claude Code's `permissions.allow`)
+  still apply.
 - [Risk] Voice misrecognition on a destructive action: mitigated by (4) – the card shows the parsed
   arguments, and only a yes/no grammar can confirm.
 

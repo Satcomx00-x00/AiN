@@ -13,8 +13,8 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::schema::{
         CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
-        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-        SessionNotification, TextContent,
+        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionModeId,
+        SessionModeState, SessionNotification, SetSessionModeRequest, TextContent,
     },
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
@@ -50,6 +50,10 @@ pub struct Config {
     pub harness: String,
     pub cwd: PathBuf,
     pub policy: Policy,
+    /// The session mode in which the harness asks before acting (`harness::Preset::ask_mode`).
+    pub ask_mode: Option<String>,
+    /// The harness must answer `initialize` and `session/new` within this, or the session fails.
+    pub start_within: Duration,
     /// A tool call nobody answers is refused after this (ADR-0002: 30 s).
     pub answer_within: Duration,
     /// The session ends after this long with no prompt (ADR-0002: 10 min).
@@ -197,8 +201,22 @@ pub async fn run(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async move |cx: agent_client_protocol::v1::ConnectionTo<Agent>| {
-            cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
-            let session = cx.send_request(NewSessionRequest::new(config.cwd.clone())).block_task().await?.session_id;
+            let start = async {
+                cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
+                cx.send_request(NewSessionRequest::new(config.cwd.clone())).block_task().await
+            };
+            let created = tokio::time::timeout(config.start_within, start).await.map_err(|_| {
+                agent_client_protocol::Error::new(
+                    agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                    format!("no answer within {} s of starting", config.start_within.as_secs()),
+                )
+            })??;
+            let session = created.session_id;
+            // A harness left in a mode that acts without asking would bypass the policy: refused
+            // here, the session fails rather than run unguarded.
+            if let Some(mode) = switch_to(created.modes.as_ref(), config.ask_mode.as_deref()) {
+                cx.send_request(SetSessionModeRequest::new(session.clone(), mode)).block_task().await?;
+            }
             let mut inputs = inputs.lock().await;
             let mut next = Some(first);
             loop {
@@ -262,6 +280,13 @@ fn outcome(options: &[PermissionOption], allow: Option<bool>) -> RequestPermissi
     })
 }
 
+/// The mode to switch to: `ask`, when the harness offers it and is in another one.
+fn switch_to(modes: Option<&SessionModeState>, ask: Option<&str>) -> Option<SessionModeId> {
+    let (modes, ask) = (modes?, ask?);
+    let offered = modes.available_modes.iter().any(|m| &*m.id.0 == ask);
+    (offered && &*modes.current_mode_id.0 != ask).then(|| SessionModeId::new(ask))
+}
+
 fn kind_name(kind: agent_client_protocol::v1::schema::ToolKind) -> String {
     serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "other".into())
 }
@@ -273,8 +298,8 @@ fn now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::{
-        ContentChunk, InitializeResponse, NewSessionResponse, PermissionOptionId, PromptResponse, SessionUpdate, StopReason, ToolCall,
-        ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+        ContentChunk, InitializeResponse, NewSessionResponse, PermissionOptionId, PromptResponse, SessionMode, SessionUpdate,
+        SetSessionModeResponse, StopReason, ToolCall, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
     };
 
     use super::super::model::{Confirm, Entry};
@@ -296,10 +321,21 @@ mod tests {
     }
 
     type Outcomes = Arc<Mutex<Vec<RequestPermissionOutcome>>>;
+    type Modes = Arc<Mutex<Vec<String>>>;
+
+    /// What a harness offers: Claude Code's modes, opening in `auto`.
+    fn modes() -> SessionModeState {
+        SessionModeState::new("auto", vec![SessionMode::new("default", "Default"), SessionMode::new("auto", "Auto")])
+    }
 
     /// An agent that answers each prompt with "On it.", one tool call of `kind` named `name`
-    /// (asking first), and "Done.".
-    fn agent(kind: ToolKind, name: &'static str, outcomes: Outcomes) -> impl ConnectTo<agent_client_protocol::Client> + 'static {
+    /// (asking first), and "Done.". It opens sessions in `modes()` and records the modes set.
+    fn agent(
+        kind: ToolKind,
+        name: &'static str,
+        outcomes: Outcomes,
+        set: Modes,
+    ) -> impl ConnectTo<agent_client_protocol::Client> + 'static {
         agent_client_protocol::Agent
             .v1()
             .on_receive_request(
@@ -307,7 +343,14 @@ mod tests {
                 agent_client_protocol::on_receive_request!(),
             )
             .on_receive_request(
-                async |_: NewSessionRequest, responder, _cx| responder.respond(NewSessionResponse::new("s1")),
+                async |_: NewSessionRequest, responder, _cx| responder.respond(NewSessionResponse::new("s1").modes(modes())),
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |r: SetSessionModeRequest, responder, _cx| {
+                    set.lock().unwrap().push(r.mode_id.0.to_string());
+                    responder.respond(SetSessionModeResponse::new())
+                },
                 agent_client_protocol::on_receive_request!(),
             )
             .on_receive_notification(async |_: CancelNotification, _cx| Ok(()), agent_client_protocol::on_receive_notification!())
@@ -342,23 +385,32 @@ mod tests {
     }
 
     fn config(answer_within: Duration, idle: Duration) -> Config {
-        Config { harness: "fake".into(), cwd: std::env::temp_dir(), policy: Policy::default(), answer_within, idle }
+        Config {
+            harness: "fake".into(),
+            cwd: std::env::temp_dir(),
+            policy: Policy::default(),
+            ask_mode: Some("default".into()),
+            start_within: Duration::from_secs(5),
+            answer_within,
+            idle,
+        }
     }
 
     struct Rig {
         tx: mpsc::UnboundedSender<Input>,
         log: Arc<Log>,
         outcomes: Outcomes,
+        modes: Modes,
         run: tokio::task::JoinHandle<Result<End, agent_client_protocol::Error>>,
     }
 
     fn start(kind: ToolKind, name: &'static str, config: Config) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (log, outcomes) = (Arc::new(Log::default()), Outcomes::default());
+        let (log, outcomes, modes) = (Arc::new(Log::default()), Outcomes::default(), Modes::default());
         let shared = Shared::new(Arc::clone(&log) as Arc<dyn Sink>);
-        let agent = agent(kind, name, Arc::clone(&outcomes));
+        let agent = agent(kind, name, Arc::clone(&outcomes), Arc::clone(&modes));
         let run = tokio::spawn(run(agent, config, "add lunch".into(), Arc::new(AsyncMutex::new(rx)), shared));
-        Rig { tx, log, outcomes, run }
+        Rig { tx, log, outcomes, modes, run }
     }
 
     async fn until(log: &Log, what: impl Fn(&View) -> bool) -> View {
@@ -389,6 +441,7 @@ mod tests {
         let end = rig.run.await.unwrap().unwrap();
         assert_eq!(end, End::Idle);
         assert_eq!(*rig.outcomes.lock().unwrap(), [selected("yes")]);
+        assert_eq!(*rig.modes.lock().unwrap(), ["default"], "switched out of auto before the prompt");
         let view = rig.log.last();
         assert_eq!(view.harness.as_deref(), Some("fake"));
         assert_eq!(view.entries[0], Entry::User { text: "add lunch".into() });
@@ -434,6 +487,29 @@ mod tests {
         rig.tx.send(Input::Cancel).unwrap();
         assert_eq!(rig.run.await.unwrap().unwrap(), End::Idle);
         assert_eq!(*rig.outcomes.lock().unwrap(), [RequestPermissionOutcome::Cancelled]);
+    }
+
+    #[tokio::test]
+    async fn a_harness_that_never_answers_fails_instead_of_starting_forever() {
+        let silent = agent_client_protocol::Agent.v1().on_receive_request(
+            async |_: InitializeRequest, _responder, _cx| std::future::pending::<Result<(), agent_client_protocol::Error>>().await,
+            agent_client_protocol::on_receive_request!(),
+        );
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let config = Config { start_within: Duration::from_millis(50), ..config(Duration::from_secs(5), Duration::from_secs(5)) };
+        let shared = Shared::new(Arc::new(Log::default()));
+        let error = run(silent, config, "hi".into(), Arc::new(AsyncMutex::new(rx)), shared).await.unwrap_err();
+        assert!(error.message.contains("no answer within"), "{error:?}");
+    }
+
+    #[test]
+    fn switches_to_the_asking_mode_only_when_offered_and_not_in_it() {
+        let auto = modes();
+        assert_eq!(switch_to(Some(&auto), Some("default")), Some(SessionModeId::new("default")));
+        assert_eq!(switch_to(Some(&auto), Some("auto")), None);
+        assert_eq!(switch_to(Some(&auto), Some("plan")), None);
+        assert_eq!(switch_to(Some(&auto), None), None);
+        assert_eq!(switch_to(None, Some("default")), None);
     }
 
     #[test]
