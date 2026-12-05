@@ -82,6 +82,9 @@ Intelligent Terminal (June 2026).
 
    `allow_always` is offered only per tool name and stored per harness, revocable in Settings.
    Push-to-talk again while a turn runs → `session/cancel`.
+
+   Phase 2 settles two details. The talk shortcut is `Ctrl+Alt+J`. A spoken "non" also refuses a
+   click-only card, since refusing never acts; only its yes needs the click.
 5. **One session per harness, reused.** The cockpit keeps the harness process and its session warm
    (`session/resume` when supported), so "et décale-le d'une heure" keeps context. The session
    is **reset after 10 minutes idle**, like `persona`'s `IDLE`.
@@ -98,6 +101,7 @@ features/cockpit/                        (Rust slice; knows no other feature)
   policy.rs     PermissionPolicy: (ToolKind, tool name, keywords) → Auto | Voice | Click (pure)
   mcp.rs        McpServerSpec (stdio | http) → acp::McpServer, secrets resolved late
   voice.rs      yes/no grammar for confirmations (pure)
+  listen.rs     hold-to-talk: microphone → chunker → recognizer → prompt, or the card's answer
 src/features/cockpit/  service.ts port, island glance (phase, transcript, streaming reply),
                        confirmation card, settings page (harness, MCP list, policy)
 ```

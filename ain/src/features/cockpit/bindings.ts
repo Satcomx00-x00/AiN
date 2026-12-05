@@ -14,6 +14,8 @@ export const commands = {
 	cancel: () => __TAURI_INVOKE<null>("plugin:cockpit|cancel"),
 	/**  Answers the tool call waiting under `id`. */
 	answer: (id: number, allow: boolean) => __TAURI_INVOKE<null>("plugin:cockpit|answer", { id, allow }),
+	/**  Starts or stops listening, as the talk shortcut does (the tab's microphone button taps it). */
+	talk: (command: Command) => __TAURI_INVOKE<null>("plugin:cockpit|talk", { command }),
 	/**  Forgets the conversation and stops the harness. */
 	reset: () => __TAURI_INVOKE<null>("plugin:cockpit|reset"),
 };
@@ -35,6 +37,8 @@ export type Ask = {
 	/**  When it is refused unless answered, in ms since the Unix epoch. */
 	deadline: number | null,
 };
+
+export type Command = "start" | "stop" | "toggle";
 
 /**  How a tool call that needs a yes may be confirmed (ADR-0002 §4). */
 export type Confirm = 
@@ -80,10 +84,22 @@ export type View = {
 	entries: Entry[],
 	/**  The harness's id while one is running. */
 	harness: string | null,
+	voice: Voice,
 };
 
 /**  The whole view, sent on every change. */
 export type ViewChanged = View;
+
+/**  The talk shortcut (ADR-0002 §3), beside the session's phase: it may listen while a card waits. */
+export type Voice = { state: "off" } | 
+/**  The shortcut is held; `level` is the microphone's loudness, 0 to 1. */
+{ state: "listening"; level: number | null } | 
+/**  Turning what was said into text. */
+{ state: "transcribing" } | 
+/**  The shortcut fired but the speech model isn't downloaded. */
+{ state: "needsModel" } | 
+/**  What was heard doesn't answer the card: neither yes nor no, or the card takes a click. */
+{ state: "unanswered"; heard: string } | { state: "error"; message: string };
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

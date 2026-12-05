@@ -1,7 +1,9 @@
 import { follow } from "../../sdk/follow";
-import { type Ask, type Entry, type Harness, type Phase, type View, commands, events } from "./bindings";
+import { type Ask, type Command, type Entry, type Harness, type Phase, type View, type Voice, commands, events } from "./bindings";
 
-export type { Ask, Entry, Harness, Phase, View };
+export type { Ask, Entry, Harness, Phase, View, Voice };
+/** Starts, stops or toggles listening, as holding the talk shortcut does. */
+export type TalkCommand = Command;
 
 export interface CockpitPort {
   /** Calls `onChange` with the conversation and the phase now and on every change. */
@@ -14,6 +16,8 @@ export interface CockpitPort {
   cancel(): Promise<void>;
   /** Allows or refuses the tool call waiting under `id`. */
   answer(id: number, allow: boolean): Promise<void>;
+  /** Listens for an instruction, or for a yes or no to the card; while it works, stops the turn. */
+  talk(command: TalkCommand): Promise<void>;
   /** Forgets the conversation and stops the harness. */
   reset(): Promise<void>;
 }
@@ -24,15 +28,17 @@ export const tauriCockpit: CockpitPort = {
   ask: async (text) => void (await commands.ask(text)),
   cancel: async () => void (await commands.cancel()),
   answer: async (id, allow) => void (await commands.answer(id, allow)),
+  talk: async (command) => void (await commands.talk(command)),
   reset: async () => void (await commands.reset()),
 };
 
 /** No harness: an empty conversation that never changes, for previews and tests. */
 export const idleCockpit: CockpitPort = {
-  watch: async (onChange) => (onChange({ phase: { phase: "idle" }, entries: [], harness: null }), () => {}),
+  watch: async (onChange) => (onChange({ phase: { phase: "idle" }, entries: [], harness: null, voice: { state: "off" } }), () => {}),
   harnesses: async () => [],
   ask: async () => {},
   cancel: async () => {},
   answer: async () => {},
+  talk: async () => {},
   reset: async () => {},
 };

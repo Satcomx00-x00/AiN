@@ -50,6 +50,29 @@ pub enum Phase {
     },
 }
 
+/// The talk shortcut (ADR-0002 §3), beside the session's phase: it may listen while a card waits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Type)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Voice {
+    #[default]
+    Off,
+    /// The shortcut is held; `level` is the microphone's loudness, 0 to 1.
+    Listening {
+        level: f32,
+    },
+    /// Turning what was said into text.
+    Transcribing,
+    /// The shortcut fired but the speech model isn't downloaded.
+    NeedsModel,
+    /// What was heard doesn't answer the card: neither yes nor no, or the card takes a click.
+    Unanswered {
+        heard: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolStatus {
@@ -93,4 +116,5 @@ pub struct View {
     pub entries: Vec<Entry>,
     /// The harness's id while one is running.
     pub harness: Option<String>,
+    pub voice: Voice,
 }

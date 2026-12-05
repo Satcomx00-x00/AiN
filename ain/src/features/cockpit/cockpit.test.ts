@@ -10,11 +10,13 @@ const { listen } = await import("@tauri-apps/api/event");
 const { cockpit, askView, askCard, cockpitGlance, entryNode, harnessList, secondsLeft, statusText, KEYWORDS } = await import(".");
 const { tauriCockpit, idleCockpit } = await import("./service");
 const { catalogue } = await import("..");
-import type { Ask, CockpitPort, Phase, View } from "./service";
+const { memoryProviders } = await import("../../shell/providers");
+import type { Ask, CockpitPort, Phase, View, Voice } from "./service";
 
 const tick = () => new Promise((r) => setTimeout(r));
 const ASK: Ask = { id: 7, title: "create_event", kind: "edit", confirm: "voiceOrClick", deadline: 30_000 };
-const view = (phase: Phase, entries: View["entries"] = []): View => ({ phase, entries, harness: "claude" });
+const view = (phase: Phase, entries: View["entries"] = [], voice: Voice = { state: "off" }): View => ({ phase, entries, harness: "claude", voice });
+const KEYS = { ask: "Ctrl+Alt+K", talk: "Ctrl+Alt+J" };
 
 function fakePort() {
   let push: (v: View) => void = () => {};
@@ -27,6 +29,7 @@ function fakePort() {
     ask: vi.fn(async () => {}),
     cancel: vi.fn(async () => {}),
     answer: vi.fn(async () => {}),
+    talk: vi.fn(async () => {}),
     reset: vi.fn(async () => {}),
   } satisfies CockpitPort;
   return { port, push: (v: View) => push(v) };
@@ -50,7 +53,7 @@ describe("the popup", () => {
   function open() {
     const { port, push } = fakePort();
     const root = document.createElement("div");
-    const ctx = { services: { cockpit: port }, options: () => ({}) as never, close: vi.fn(), paste: vi.fn(), commands: () => [], run: vi.fn(), openSettings: vi.fn(), quit: vi.fn() };
+    const ctx = { services: { cockpit: port, providers: memoryProviders() }, options: () => ({}) as never, close: vi.fn(), paste: vi.fn(), commands: () => [], run: vi.fn(), openSettings: vi.fn(), quit: vi.fn() };
     document.body.append(root);
     const popup = askView(root, ctx);
     const input = root.querySelector("input")!;
@@ -104,7 +107,7 @@ describe("in the island", () => {
   function mount() {
     const { port, push } = fakePort();
     const h = host();
-    const widget = cockpit.setup({ cockpit: port }, h);
+    const widget = cockpit.setup({ cockpit: port, providers: memoryProviders() }, h);
     const root = document.createElement("section");
     widget.panel?.(root);
     return { root, port, push, widget, host: h };
@@ -135,15 +138,45 @@ describe("in the island", () => {
     widget.tick?.({ now: 0, visible: true });
   });
 
+  it("talks with its button, as the shortcut does", () => {
+    const { root, port, push } = mount();
+    named(root, "Talk").click();
+    expect(port.talk).toHaveBeenCalledWith("toggle");
+    push(view({ phase: "idle" }, [], { state: "listening", level: 0.4 }));
+    expect(named(root, "Done")).toBeTruthy();
+    expect(root.querySelector(".cp-status")?.textContent).toBe("Listening… let go when you're done.");
+  });
+
+  it("shows a voice problem on the pill for a moment, then only in the tab", () => {
+    vi.useFakeTimers();
+    try {
+      const { push, widget, host } = mount();
+      push(view({ phase: "idle" }, [], { state: "needsModel" }));
+      expect(widget.glance?.(0)).toMatchObject({ text: "Get the model first" });
+      widget.tick?.({ now: 0, visible: false });
+      host.refresh.mockClear();
+      vi.advanceTimersByTime(5000);
+      widget.tick?.({ now: 0, visible: false });
+      expect(host.refresh).toHaveBeenCalled();
+      expect(widget.glance?.(0)).toBeNull();
+      push(view({ phase: "idle" }, [], { state: "needsModel" }));
+      expect(widget.glance?.(0)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("swallows a backend that fails", async () => {
     const { root, port, push } = mount();
     port.cancel.mockRejectedValueOnce(new Error("gone"));
     port.reset.mockRejectedValueOnce(new Error("gone"));
     port.answer.mockRejectedValueOnce(new Error("gone"));
+    port.talk.mockRejectedValueOnce(new Error("gone"));
     push(view({ phase: "asking", ask: ASK }, [{ type: "user", text: "hi" }]));
     named(root, "Stop").click();
     named(root, "New").click();
     named(root, "Allow").click();
+    named(root, "Talk").click();
     await tick();
   });
 });
@@ -160,15 +193,47 @@ describe("drawing", () => {
       { phase: "failed", message: "Codex stopped" },
     ];
     expect(phases.map((p) => cockpitGlance(p)?.text ?? null)).toEqual([null, "Starting…", "Working…", "Needs your yes", "Needs your yes", "Install Codex", "Cockpit stopped"]);
-    expect(phases.map((p) => statusText(p, "Ctrl+Alt+K"))).toEqual([
-      "Press Ctrl+Alt+K and tell your agent what to do.",
+    expect(phases.map((p) => statusText(p, KEYS))).toEqual([
+      "Press Ctrl+Alt+K to type, or hold Ctrl+Alt+J and say what to do.",
       "Starting the harness…",
       "Working on it…",
-      "Allow this change?",
+      "Allow this change? Say oui or non, or click.",
       "This one sends, deletes or is unknown: click to allow it.",
       "Codex isn't installed. Run: npm i -g codex-acp",
       "Codex stopped",
     ]);
+  });
+
+  it("shows the talk shortcut before the harness, on the pill and above the conversation", () => {
+    const idle: Phase = { phase: "idle" };
+    const voices: Voice[] = [
+      { state: "listening", level: 0.5 },
+      { state: "listening", level: null },
+      { state: "transcribing" },
+      { state: "needsModel" },
+      { state: "error", message: "No microphone found" },
+      { state: "unanswered", heard: "peut-être" },
+    ];
+    expect(voices.map((v) => cockpitGlance(idle, v))).toEqual([
+      { text: "Listening…", mark: "rec", level: 0.5, wide: true },
+      { text: "Listening…", mark: "rec", level: 0, wide: true },
+      { text: "Hearing you…", mark: "eq" },
+      { text: "Get the model first", tone: "alert", wide: true },
+      { text: "Didn't hear you", tone: "alert" },
+      null,
+    ]);
+    expect(voices.slice(3, 5).map((v) => cockpitGlance(idle, v, true))).toEqual([null, null]);
+    expect(voices.map((v) => statusText({ phase: "thinking" }, KEYS, v))).toEqual([
+      "Listening… let go when you're done.",
+      "Listening… let go when you're done.",
+      "Writing down what you said…",
+      "Download a speech model in Dictation's settings, or pick an AI provider in the cockpit's settings.",
+      "No microphone found",
+      "Heard “peut-être”: it was still working.",
+    ]);
+    const heard: Voice = { state: "unanswered", heard: "oui mais" };
+    expect(statusText({ phase: "asking", ask: ASK }, KEYS, heard)).toBe("Heard “oui mais”: say oui or non, or click.");
+    expect(statusText({ phase: "asking", ask: { ...ASK, confirm: "click" } }, KEYS, { ...heard, heard: "oui" })).toBe("Heard “oui”: this one takes a click.");
   });
 
   it("draws each kind of entry", () => {
@@ -192,25 +257,31 @@ describe("in Settings", () => {
   it("lists the harnesses, installed or how to install them", async () => {
     const { port } = fakePort();
     const root = document.createElement("div");
-    cockpit.settingsPanel?.(root, { cockpit: port }, { options: () => ({}) as never, setOptions: vi.fn(), openPage: vi.fn() });
+    const settings = { options: () => ({ engine: "", remoteModel: "" }) as never, setOptions: vi.fn(), openPage: vi.fn() };
+    const stop = cockpit.settingsPanel?.(root, { cockpit: port, providers: memoryProviders() }, settings);
     expect(root.textContent).toContain("Looking");
     await tick();
-    expect([...root.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Claude Code installed", "Codex not installed: npm i -g b"]);
+    expect([...root.querySelectorAll(".cp-harnesses li")].map((li) => li.textContent)).toEqual(["Claude Code installed", "Codex not installed: npm i -g b"]);
+    expect(root.textContent).toContain("On this computer");
     expect(harnessList([]).children).toHaveLength(0);
+    if (typeof stop === "function") stop();
   });
 
   it("says when it couldn't look", async () => {
     const { port } = fakePort();
     port.harnesses.mockRejectedValueOnce(new Error("gone"));
     const root = document.createElement("div");
-    cockpit.settingsPanel?.(root, { cockpit: port }, { options: () => ({}) as never, setOptions: vi.fn(), openPage: vi.fn() });
+    cockpit.settingsPanel?.(root, { cockpit: port, providers: memoryProviders() }, { options: () => ({ engine: "", remoteModel: "" }) as never, setOptions: vi.fn(), openPage: vi.fn() });
     await tick();
-    expect(root.textContent).toBe("Couldn't look for harnesses.");
+    expect(root.querySelector(".cp-settings")?.textContent).toBe("Couldn't look for harnesses.");
   });
 
   it("is a built-in feature with a shortcut and the backend's keywords", () => {
     expect(catalogue).toContain(cockpit);
-    expect(cockpit.commands?.[0]?.shortcut).toBe("Ctrl+Alt+KeyK");
+    expect(cockpit.commands?.map((c) => [c.id, c.shortcut, c.surface])).toEqual([
+      ["ask", "Ctrl+Alt+KeyK", undefined],
+      ["talk", "Ctrl+Alt+KeyJ", "action"],
+    ]);
     expect(cockpit.options?.keywords.default).toEqual(KEYWORDS);
     expect(cockpit.sample?.({} as never)).toMatchObject({ mark: "eq" });
   });
@@ -227,6 +298,8 @@ describe("the port", () => {
     expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|answer", { id: 3, allow: false });
     await tauriCockpit.reset();
     expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|reset");
+    await tauriCockpit.talk("start");
+    expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|talk", { command: "start" });
     vi.mocked(invoke).mockResolvedValueOnce([]);
     expect(await tauriCockpit.harnesses()).toEqual([]);
     expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|harnesses");
@@ -246,6 +319,7 @@ describe("the port", () => {
     (await idleCockpit.watch((v) => seen.push(v)))();
     expect(seen[0]?.phase).toEqual({ phase: "idle" });
     expect(await idleCockpit.harnesses()).toEqual([]);
-    await Promise.all([idleCockpit.ask("x"), idleCockpit.cancel(), idleCockpit.answer(1, true), idleCockpit.reset()]);
+    expect(seen[0]?.voice).toEqual({ state: "off" });
+    await Promise.all([idleCockpit.ask("x"), idleCockpit.cancel(), idleCockpit.answer(1, true), idleCockpit.talk("toggle"), idleCockpit.reset()]);
   });
 });

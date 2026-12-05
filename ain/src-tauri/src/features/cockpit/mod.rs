@@ -5,16 +5,25 @@
 //!
 //! One task owns the harness: it waits for a prompt, starts the harness and its session
 //! (`session::run`), and starts over once the session idles (10 minutes), is reset, or fails.
+//! Prompts are typed in the popup, or spoken while holding the talk shortcut (`listen`), which
+//! also answers a card with a spoken yes or no (`voice`).
 
 mod harness;
+mod listen;
 #[cfg(test)]
 mod live;
 mod model;
 mod policy;
 mod session;
 mod transcript;
+mod voice;
 
-use std::{ffi::OsString, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicU64},
+    time::Duration,
+};
 
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use serde::Serialize;
@@ -32,10 +41,18 @@ use self::{
 };
 use crate::{
     Res,
-    shell::settings::{self, SettingsChanged},
+    common::worker::Worker,
+    shell::{
+        popup,
+        settings::{self, SettingsChanged},
+    },
 };
 
 const FEATURE: &str = "cockpit";
+/// The command whose shortcut is held to talk to the cockpit.
+const TALK: &str = "cockpit.talk";
+/// How often the microphone's audio moves along while listening.
+const TICK: Duration = Duration::from_millis(50);
 /// A harness that hasn't opened its session by then has failed (a cold Claude Code takes ~10 s).
 const START_WITHIN: Duration = Duration::from_secs(60);
 /// A tool call nobody answers is refused after this (ADR-0002 §4).
@@ -58,6 +75,7 @@ impl Sink for Emit {
 struct Cockpit {
     shared: Arc<Shared>,
     inputs: mpsc::UnboundedSender<Input>,
+    talk: Worker<listen::Command>,
 }
 
 impl Cockpit {
@@ -100,6 +118,13 @@ fn cancel(cockpit: State<'_, Cockpit>) -> Res<()> {
 #[specta::specta]
 fn answer(cockpit: State<'_, Cockpit>, id: u32, allow: bool) -> Res<()> {
     cockpit.send(Input::Answer { id, allow })
+}
+
+/// Starts or stops listening, as the talk shortcut does (the tab's microphone button taps it).
+#[tauri::command]
+#[specta::specta]
+fn talk(cockpit: State<'_, Cockpit>, command: listen::Command) -> Res<()> {
+    cockpit.talk.send(command)
 }
 
 /// Forgets the conversation and stops the harness.
@@ -202,7 +227,19 @@ pub fn init() -> TauriPlugin<Wry> {
     ipc().plugin(|app| {
         let shared = Shared::new(Arc::new(Emit(app.clone())));
         let (tx, rx) = mpsc::unbounded_channel();
-        app.manage(Cockpit { shared: Arc::clone(&shared), inputs: tx });
+        let talk =
+            listen::Talk { app: app.clone(), shared: Arc::clone(&shared), inputs: tx.clone(), generation: Arc::new(AtomicU64::new(0)) };
+        let worker =
+            crate::common::worker::spawn("cockpit-talk", TICK, listen::Mic::default, move |mic, command| mic.step(&talk, command))?;
+        app.manage(Cockpit { shared: Arc::clone(&shared), inputs: tx, talk: worker });
+        let handle = app.clone();
+        popup::Action::listen_any(app, move |event| {
+            if event.payload.command == TALK
+                && let Err(e) = handle.state::<Cockpit>().talk.send(listen::command_for(event.payload.kind))
+            {
+                eprintln!("island: cockpit: {e}");
+            }
+        });
         tauri::async_runtime::spawn(drive(app.clone(), shared, Arc::new(AsyncMutex::new(rx))));
         // Another harness, folder or policy: the next prompt starts a fresh session with it.
         let (handle, last) = (app.clone(), std::sync::Mutex::new(Options::read(&settings::current(app))));
@@ -248,7 +285,12 @@ mod tests {
                 .unwrap();
         assert_eq!(
             json,
-            json!({ "phase": { "phase": "missing", "harness": "Codex", "install": "npm i" }, "entries": [], "harness": null })
+            json!({
+                "phase": { "phase": "missing", "harness": "Codex", "install": "npm i" },
+                "entries": [],
+                "harness": null,
+                "voice": { "state": "off" }
+            })
         );
     }
 }

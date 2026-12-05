@@ -20,7 +20,7 @@ use agent_client_protocol::{
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use super::{
-    model::{Ask, Phase, View},
+    model::{Ask, Phase, View, Voice},
     policy::{Gate, Policy},
     transcript::Transcript,
 };
@@ -76,6 +76,7 @@ struct State {
     harness: Option<String>,
     pending: HashMap<u32, oneshot::Sender<bool>>,
     next: u32,
+    voice: Voice,
 }
 
 /// The view's state, shared by the session's tasks; every change is shown.
@@ -95,7 +96,25 @@ impl Shared {
 
     pub fn view(&self) -> View {
         let s = self.lock();
-        View { phase: s.phase.clone(), entries: s.transcript.entries().to_vec(), harness: s.harness.clone() }
+        View { phase: s.phase.clone(), entries: s.transcript.entries().to_vec(), harness: s.harness.clone(), voice: s.voice.clone() }
+    }
+
+    /// The session's phase.
+    pub fn phase(&self) -> Phase {
+        self.lock().phase.clone()
+    }
+
+    /// Sets the talk shortcut's state; shows the view only when it changed (the level moves often).
+    pub fn voice(&self, voice: Voice) {
+        let changed = {
+            let mut s = self.lock();
+            let changed = s.voice != voice;
+            s.voice = voice;
+            changed
+        };
+        if changed {
+            self.sink.show(self.view());
+        }
     }
 
     /// Changes the state, then shows the view.
@@ -121,6 +140,10 @@ pub struct StateRef<'a>(&'a mut State);
 
 impl StateRef<'_> {
     pub fn phase(&mut self, phase: Phase) {
+        // What was heard for a card no longer matters once the card is gone.
+        if self.0.phase != phase && matches!(self.0.voice, Voice::Unanswered { .. }) {
+            self.0.voice = Voice::Off;
+        }
         self.0.phase = phase;
     }
 
@@ -500,6 +523,23 @@ mod tests {
         let shared = Shared::new(Arc::new(Log::default()));
         let error = run(silent, config, "hi".into(), Arc::new(AsyncMutex::new(rx)), shared).await.unwrap_err();
         assert!(error.message.contains("no answer within"), "{error:?}");
+    }
+
+    #[test]
+    fn shows_the_voice_only_when_it_changes_and_forgets_an_unanswered_card() {
+        let log = Arc::new(Log::default());
+        let shared = Shared::new(Arc::clone(&log) as Arc<dyn Sink>);
+        shared.voice(Voice::Listening { level: 0.5 });
+        shared.voice(Voice::Listening { level: 0.5 });
+        assert_eq!(log.0.lock().unwrap().len(), 1, "the same level isn't shown twice");
+        shared.voice(Voice::Unanswered { heard: "peut-être".into() });
+        shared.update(|s| s.phase(Phase::Idle));
+        assert_eq!(log.last().voice, Voice::Unanswered { heard: "peut-être".into() }, "same phase: still shown");
+        shared.update(|s| s.phase(Phase::Thinking));
+        assert_eq!((log.last().voice, shared.phase()), (Voice::Off, Phase::Thinking));
+        shared.voice(Voice::NeedsModel);
+        shared.update(|s| s.phase(Phase::Idle));
+        assert_eq!(log.last().voice, Voice::NeedsModel, "only what was heard for a card goes");
     }
 
     #[test]

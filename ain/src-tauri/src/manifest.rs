@@ -33,7 +33,7 @@ macro_rules! manifest {
             }
             features {
                 clipboard: features::clipboard { typed: [history, copy, restore, clear], raw: [copy_image], events: [] }
-                cockpit: features::cockpit { typed: [state, harnesses, ask, cancel, answer, reset], raw: [], events: [ViewChanged] }
+                cockpit: features::cockpit { typed: [state, harnesses, ask, cancel, answer, talk, reset], raw: [], events: [ViewChanged] }
                 dictation: features::dictation {
                     typed: [state, model_status, microphones, control, download_model, delete_model, open_model_dir],
                     raw: [],

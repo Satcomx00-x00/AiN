@@ -22,3 +22,6 @@ extend-exclude = [
 darcula = "darcula"
 # Core Audio's four-letter property codes ('inpt' is the input scope).
 inpt = "inpt"
+# French, in the cockpit's spoken yes/no grammar and its tests ("vas-y", "je ne sais pas").
+vas = "vas"
+sais = "sais"
