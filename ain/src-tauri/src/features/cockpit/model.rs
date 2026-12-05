@@ -20,6 +20,9 @@ pub struct Ask {
     /// Answers name it: `answer(id, allow)`.
     pub id: u32,
     pub title: String,
+    /// The tool's name (`Write`, `mcp__calendar__create_event`) when it may be allowed for good:
+    /// the harness named it, and it doesn't delete, match a destructive keyword or run code.
+    pub name: Option<String>,
     /// ACP's tool kind, e.g. "edit", "delete", "other".
     pub kind: String,
     pub confirm: Confirm,

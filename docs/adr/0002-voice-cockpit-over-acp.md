@@ -60,6 +60,10 @@ Intelligent Terminal (June 2026).
    `session/new.mcpServers`. That list is **added to** the harness's own MCP config, which AiN
    neither imports nor shows. Headers/env holding tokens are read from `shell::secrets` at spawn
    time and never written to `settings.json` (the ACP spec says the same).
+   In phase 3 a server is a name, a command line or an `http(s)://` URL, `NAME=value` variables (environment for a command,
+   headers for a URL), and the names of secret variables, kept as `cockpit/mcp-<server>-<NAME>`.
+   A missing secret, or a URL for a harness without `mcpCapabilities.http`, fails the session
+   with a message saying what to fix.
 3. **Voice reuses the speech pipeline.** Hold the shortcut → microphone → `chunk::Chunker` →
    `speech::Recognizer` → **sink = cockpit** (a third sink beside delivery and transcript).
    - STT is **local first**: the dictation's sherpa-onnx model, multilingual with automatic
@@ -85,6 +89,14 @@ Intelligent Terminal (June 2026).
 
    Phase 2 settles two details. The talk shortcut is `Ctrl+Alt+J`. A spoken "non" also refuses a
    click-only card, since refusing never acts; only its yes needs the click.
+
+   Phase 3 settles how "always" works. AiN remembers it itself, as `harness:tool name` in the
+   cockpit's settings, and answers `allow_once`; the harness's own `allow_always` would be
+   invisible to Settings and couldn't be revoked there. A card offers **Always** (a click, never
+   voice) only for a tool the harness names (ACP's `toolCall.name`; Claude Code sends
+   `mcp__notes__add_note`). It is never offered for a delete, a destructive keyword, or a shell or
+   code runner: OpenCode's Code Mode runs every MCP tool inside one `execute`, so its MCP calls
+   ask every time.
 5. **One session per harness, reused.** The cockpit keeps the harness process and its session warm
    (`session/resume` when supported), so "et décale-le d'une heure" keeps context. The session
    is **reset after 10 minutes idle**, like `persona`'s `IDLE`.

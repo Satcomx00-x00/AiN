@@ -3,8 +3,13 @@
 //! cancelling, resetting. Ignored by default; run by hand, per harness id:
 //!
 //! `AIN_LIVE=opencode cargo test --lib cockpit::live -- --ignored --nocapture`
+//!
+//! `real_harness_mcp` hands the harness a small MCP server (Node, written to a temp folder) the
+//! way the app does, with a secret token: its tool runs after a yes, then without asking once
+//! allowed for good.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -14,7 +19,7 @@ use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::{
-    harness,
+    harness, mcp,
     model::{Entry, Phase, View},
     policy::Policy,
     session::{self, Config, Input, Shared, Sink},
@@ -60,14 +65,15 @@ async fn settle(log: &Log, tx: &mpsc::UnboundedSender<Input>, allow: bool, answe
         match &v.phase {
             Phase::Asking { ask } if !answered.contains(&ask.id) => {
                 println!(
-                    "  ASK   #{} kind={} confirm={:?} title={:?} -> {}",
+                    "  ASK   #{} kind={} confirm={:?} name={:?} title={:?} -> {}",
                     ask.id,
                     ask.kind,
                     ask.confirm,
+                    ask.name,
                     ask.title,
                     if allow { "ALLOW" } else { "REFUSE" }
                 );
-                asks.push(format!("{}:{}", ask.kind, ask.title));
+                asks.push(ask.name.clone().unwrap_or_else(|| format!("{}:{}", ask.kind, ask.title)));
                 answered.push(ask.id);
                 tx.send(Input::Answer { id: ask.id, allow }).unwrap();
             }
@@ -107,6 +113,8 @@ async fn real_harness() {
         cwd: cwd.clone(),
         policy: Policy::default(),
         ask_mode: preset.ask_mode.map(str::to_owned),
+        mcp: Vec::new(),
+        always: Default::default(),
         start_within: Duration::from_secs(60),
         answer_within: Duration::from_secs(30),
         idle: Duration::from_secs(600),
@@ -150,4 +158,110 @@ async fn real_harness() {
     println!("views emitted: {}", log.0.lock().unwrap().len());
     assert_eq!(wrote.as_deref().map(str::trim), Some(format!("hi from {id}").as_str()), "file written");
     assert!(file.exists(), "refused delete must keep the file");
+}
+
+/// A stdio MCP server with one tool, `add_note`, which appends to `NOTES_FILE` only when `TOKEN`
+/// holds the secret.
+const NOTES_SERVER: &str = r#"
+const fs = require("fs");
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, i).trim();
+    buf = buf.slice(i + 1);
+    if (!line) continue;
+    const m = JSON.parse(line);
+    if (m.id === undefined) continue;
+    const ok = (result) => send({ jsonrpc: "2.0", id: m.id, result });
+    if (m.method === "initialize") ok({ protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "notes", version: "1.0.0" } });
+    else if (m.method === "tools/list") ok({ tools: [{ name: "add_note", description: "Saves a short note.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] });
+    else if (m.method === "tools/call") {
+      if (process.env.TOKEN !== "s3cret") ok({ isError: true, content: [{ type: "text", text: "bad token" }] });
+      else { fs.appendFileSync(process.env.NOTES_FILE, m.params.arguments.text + "\n"); ok({ content: [{ type: "text", text: "saved" }] }); }
+    } else if (m.method === "ping") ok({});
+    else send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "unknown method" } });
+  }
+});
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn real_harness_mcp() {
+    let id = std::env::var("AIN_LIVE").unwrap_or_else(|_| "claude".into());
+    let preset = harness::preset(&id).expect("preset");
+    let exts = harness::executable_extensions();
+    let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+    let path: Option<OsString> = std::env::var_os("PATH");
+    let program = harness::find(preset.program, path.as_deref(), &exts).expect("harness on PATH");
+
+    let cwd = std::env::temp_dir().join(format!("ain-cockpit-mcp-{id}"));
+    let _ = std::fs::remove_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let (server, notes) = (cwd.join("notes-server.js"), cwd.join("notes.txt"));
+    std::fs::write(&server, NOTES_SERVER).unwrap();
+    let spec = mcp::Spec {
+        name: "notes".into(),
+        target: format!("node \"{}\"", server.display()),
+        vars: vec![format!("NOTES_FILE={}", notes.display())],
+        secrets: vec!["TOKEN".into()],
+        on: true,
+    };
+    let servers = mcp::servers(&[spec], &|key| Ok((key == "mcp-notes-TOKEN").then(|| "s3cret".to_owned()))).unwrap();
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let log = Arc::new(Log::default());
+    let shared = Shared::new(Arc::clone(&log) as Arc<dyn Sink>);
+    let always: session::Always = Default::default();
+    let agent = AcpAgent::new(AcpAgentConfig::new(program).args(preset.args.iter().copied()).envs(preset.env.iter().copied()));
+    let config = Config {
+        harness: id.clone(),
+        cwd: cwd.clone(),
+        policy: Policy::default(),
+        ask_mode: preset.ask_mode.map(str::to_owned),
+        mcp: servers,
+        always: Arc::clone(&always),
+        start_within: Duration::from_secs(60),
+        answer_within: Duration::from_secs(30),
+        idle: Duration::from_secs(600),
+    };
+    let first =
+        "Use the add_note tool of the notes MCP server to save the note `lunch at noon`. Do nothing else, then reply DONE.".to_owned();
+    let run = tokio::spawn(session::run(agent, config, first, Arc::new(AsyncMutex::new(rx)), shared));
+    let (mut answered, mut asks) = (Vec::new(), Vec::new());
+
+    println!("== 1. MCP tool, allowed once");
+    let v = settle(&log, &tx, true, &mut answered, &mut asks).await;
+    dump(&v);
+    println!("  phase {:?}; notes: {:?}", v.phase, std::fs::read_to_string(&notes).ok());
+    assert_eq!(
+        std::fs::read_to_string(&notes).unwrap_or_default(),
+        "lunch at noon
+",
+        "the MCP tool ran, with its secret"
+    );
+    let named = asks.last().cloned().expect("the MCP tool asked");
+    if !named.contains("add_note") {
+        // OpenCode's Code Mode runs MCP tools inside its `execute`: nothing to allow for good.
+        println!("  the card offers no Always: {named}");
+        tx.send(Input::Reset).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(20), run).await;
+        assert!(named.starts_with("other:"), "a code runner is never offered for good: {named}");
+        return;
+    }
+
+    println!("== 2. allowed for good: runs without asking");
+    always.lock().unwrap().extend(HashSet::from([session::always_entry(&id, &named)]));
+    let before = asks.len();
+    tx.send(Input::Prompt("Now save the note `dinner at eight` the same way, then reply DONE.".into())).unwrap();
+    let v = settle(&log, &tx, false, &mut answered, &mut asks).await;
+    println!("  phase {:?}; asks since: {:?}", v.phase, &asks[before..]);
+    tx.send(Input::Reset).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(20), run).await;
+    let saved = std::fs::read_to_string(&notes).unwrap_or_default();
+    println!("notes: {saved:?}");
+    assert_eq!(saved.lines().collect::<Vec<_>>(), ["lunch at noon", "dinner at eight"]);
+    assert_eq!(asks.len(), before, "no card once allowed for good");
 }

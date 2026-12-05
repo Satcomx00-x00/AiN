@@ -1,8 +1,9 @@
 import { button, h, icon } from "../../sdk/dom";
-import { choice, folder, list, toggle } from "../../sdk/options";
+import { choice, folder, list, text, toggle } from "../../sdk/options";
 import { type PopupContext, type PopupView, definePlugin } from "../../sdk/plugin";
 import type { ProvidersPort } from "../../shell/providers";
 import { type OwnEngine, engineOptions, enginePanel } from "../engine";
+import { alwaysList, mcpEditor } from "./mcp";
 import type { CockpitPort, View } from "./service";
 import { type Keys, cockpitGlance, conversation, harnessList } from "./view";
 
@@ -22,7 +23,16 @@ export const DICTATION_MODEL: OwnEngine = { label: "On this computer", detail: "
 export const KEYWORDS = ["send", "delete", "remove", "trash", "pay", "purchase", "transfer", "publish", "post", "share", "drop", "destroy", "rm", "rmdir", "del", "erase", "unlink"];
 
 type Needs = { cockpit: CockpitPort; providers: ProvidersPort };
-type Options = { harness: string; folder: string; autoRead: boolean; keywords: readonly string[]; engine: string; remoteModel: string };
+type Options = {
+  harness: string;
+  folder: string;
+  autoRead: boolean;
+  keywords: readonly string[];
+  mcp: string;
+  always: readonly string[];
+  engine: string;
+  remoteModel: string;
+};
 
 const busy = (view: View) => view.phase.phase === "starting" || view.phase.phase === "thinking" || view.phase.phase === "asking";
 
@@ -68,6 +78,10 @@ export const cockpit = definePlugin({
     folder: folder("Working folder", "~/AiN/cockpit", "Where the harness works and keeps its files."),
     autoRead: toggle("Let it read without asking", true, "Reading, searching and fetching run alone; changes always wait for your yes."),
     keywords: list("Ask for a click when a tool's name has", KEYWORDS, "send", "Other changes take a yes, spoken or clicked."),
+    // The MCP servers every harness gets, as JSON (`mcp.rs`'s `Spec`), edited in the panel.
+    mcp: { ...text("MCP servers"), inPanel: true },
+    // `harness:tool`, added by a card's Always, removed in the panel.
+    always: { ...list("Always allowed", []), inPanel: true },
     ...engineOptions(),
   },
   commands: [
@@ -89,7 +103,7 @@ export const cockpit = definePlugin({
   settingsPanel(root, { cockpit: port, providers }: Needs, host) {
     const box = h("div", { class: "cp-settings" }, h("p", { class: "hint" }, "Looking for harnesses…"));
     const engine = enginePanel(providers, host, "stt", () => {}, DICTATION_MODEL);
-    root.append(box, engine.el);
+    root.append(box, mcpEditor(port, host), alwaysList(host), engine.el);
     void port.harnesses().then(
       (found) => box.replaceChildren(harnessList(found)),
       () => box.replaceChildren(h("p", { class: "hint" }, "Couldn't look for harnesses.")),

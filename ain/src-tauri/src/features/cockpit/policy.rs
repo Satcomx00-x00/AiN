@@ -52,10 +52,22 @@ impl Policy {
         }
     }
 
+    /// Whether a tool may be allowed for good (ADR-0002 §4). Not a delete, nor a tool whose name
+    /// holds a destructive keyword; nor a shell or a code runner (OpenCode's Code Mode calls every
+    /// MCP tool through one `execute`), whose name says nothing of what the next call does.
+    pub fn may_always(&self, kind: ToolKind, name: &str) -> bool {
+        !matches!(kind, ToolKind::Delete | ToolKind::Execute)
+            && !self.destructive(name)
+            && !words(name).any(|w| RUNNERS.contains(&w.as_str()))
+    }
+
     fn destructive(&self, name: &str) -> bool {
         words(name).any(|w| self.keywords.contains(&w))
     }
 }
+
+/// Words naming a tool that runs whatever it is given: a shell or code.
+const RUNNERS: &[&str] = &["execute", "exec", "eval", "bash", "sh", "shell", "powershell", "pwsh", "cmd", "terminal"];
 
 /// The lowercase words of a tool name or title: `gmail_send_message`, `sendEmail` and
 /// "Send an email" all hold "send".
@@ -109,6 +121,18 @@ mod tests {
             assert_eq!(policy.gate(ToolKind::Edit, name), Gate::Ask(Confirm::Click), "{name}");
             assert_eq!(policy.gate(ToolKind::Read, name), Gate::Ask(Confirm::Click), "{name}");
         }
+    }
+
+    #[test]
+    fn only_harmless_tools_may_be_allowed_for_good() {
+        let policy = Policy::default();
+        assert!(policy.may_always(ToolKind::Other, "mcp__calendar__create_event"));
+        assert!(policy.may_always(ToolKind::Edit, "Write"));
+        assert!(!policy.may_always(ToolKind::Other, "gmail_send_message"));
+        assert!(!policy.may_always(ToolKind::Delete, "Remove file"));
+        assert!(!policy.may_always(ToolKind::Execute, "PowerShell"));
+        assert!(!policy.may_always(ToolKind::Other, "execute execute"), "OpenCode's Code Mode");
+        assert!(!policy.may_always(ToolKind::Other, "Bash"));
     }
 
     #[test]

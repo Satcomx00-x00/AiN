@@ -14,10 +14,19 @@ export const commands = {
 	cancel: () => __TAURI_INVOKE<null>("plugin:cockpit|cancel"),
 	/**  Answers the tool call waiting under `id`. */
 	answer: (id: number, allow: boolean) => __TAURI_INVOKE<null>("plugin:cockpit|answer", { id, allow }),
+	/**
+	 *  Allows the tool call waiting under `id`, and from now on every call of that tool by this
+	 *  harness: Settings lists it under "Always allowed", where removing it asks again.
+	 */
+	always: (id: number) => __TAURI_INVOKE<null>("plugin:cockpit|always", { id }),
 	/**  Starts or stops listening, as the talk shortcut does (the tab's microphone button taps it). */
 	talk: (command: Command) => __TAURI_INVOKE<null>("plugin:cockpit|talk", { command }),
 	/**  Forgets the conversation and stops the harness. */
 	reset: () => __TAURI_INVOKE<null>("plugin:cockpit|reset"),
+	/**  Which of the MCP servers' secrets are saved, without reading them out. */
+	mcpSecrets: (keys: string[]) => __TAURI_INVOKE<boolean[]>("plugin:cockpit|mcp_secrets", { keys }),
+	/**  Saves an MCP server's secret in the credential store; an empty value removes it. */
+	setMcpSecret: (key: string, value: string) => __TAURI_INVOKE<null>("plugin:cockpit|set_mcp_secret", { key, value }),
 };
 
 /** Events */
@@ -31,6 +40,11 @@ export type Ask = {
 	/**  Answers name it: `answer(id, allow)`. */
 	id: number,
 	title: string,
+	/**
+	 *  The tool's name (`Write`, `mcp__calendar__create_event`) when it may be allowed for good:
+	 *  the harness named it and a spoken yes may confirm it.
+	 */
+	name: string | null,
 	/**  ACP's tool kind, e.g. "edit", "delete", "other". */
 	kind: string,
 	confirm: Confirm,

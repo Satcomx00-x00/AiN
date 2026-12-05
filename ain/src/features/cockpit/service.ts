@@ -16,6 +16,12 @@ export interface CockpitPort {
   cancel(): Promise<void>;
   /** Allows or refuses the tool call waiting under `id`. */
   answer(id: number, allow: boolean): Promise<void>;
+  /** Allows the tool call waiting under `id`, and that tool from now on (Settings lists it). */
+  always(id: number): Promise<void>;
+  /** Which of the MCP servers' secrets (`mcp-<server>-<NAME>`) are saved. */
+  mcpSecrets(keys: readonly string[]): Promise<boolean[]>;
+  /** Saves one in the credential store; an empty value removes it. */
+  setMcpSecret(key: string, value: string): Promise<void>;
   /** Listens for an instruction, or for a yes or no to the card; while it works, stops the turn. */
   talk(command: TalkCommand): Promise<void>;
   /** Forgets the conversation and stops the harness. */
@@ -28,6 +34,9 @@ export const tauriCockpit: CockpitPort = {
   ask: async (text) => void (await commands.ask(text)),
   cancel: async () => void (await commands.cancel()),
   answer: async (id, allow) => void (await commands.answer(id, allow)),
+  always: async (id) => void (await commands.always(id)),
+  mcpSecrets: (keys) => commands.mcpSecrets([...keys]),
+  setMcpSecret: async (key, value) => void (await commands.setMcpSecret(key, value)),
   talk: async (command) => void (await commands.talk(command)),
   reset: async () => void (await commands.reset()),
 };
@@ -39,6 +48,9 @@ export const idleCockpit: CockpitPort = {
   ask: async () => {},
   cancel: async () => {},
   answer: async () => {},
+  always: async () => {},
+  mcpSecrets: async (keys) => keys.map(() => false),
+  setMcpSecret: async () => {},
   talk: async () => {},
   reset: async () => {},
 };

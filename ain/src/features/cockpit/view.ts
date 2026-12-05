@@ -99,9 +99,11 @@ export function entryNode(entry: Entry): HTMLElement {
   }
 }
 
-/** The card asking for a yes: what the tool does, Allow, Refuse, and the time left. */
-export function askCard(ask: Ask, port: Pick<CockpitPort, "answer">, now: number): HTMLElement {
+/** The card asking for a yes: what the tool does, Allow, Refuse, and the time left; Always when
+ * the tool may be allowed for good (never a send or a delete). */
+export function askCard(ask: Ask, port: Pick<CockpitPort, "answer" | "always">, now: number): HTMLElement {
   const answer = (allow: boolean) => void port.answer(ask.id, allow).catch(() => {});
+  const always = ask.name ? [button("Always", () => void port.always(ask.id).catch(() => {}), { class: "chip", title: `Always allow ${ask.name}` })] : [];
   return h(
     "div",
     { class: "cp-ask", role: "alertdialog", "aria-label": `Allow ${ask.title}?`, "data-confirm": ask.confirm },
@@ -109,6 +111,7 @@ export function askCard(ask: Ask, port: Pick<CockpitPort, "answer">, now: number
     h("span", { class: "cp-kind" }, `${ask.kind} · ${secondsLeft(ask, now)} s`),
     button("Allow", () => answer(true), { class: "chip primary" }),
     button("Refuse", () => answer(false), { class: "chip" }),
+    ...always,
   );
 }
 

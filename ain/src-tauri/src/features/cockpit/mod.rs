@@ -12,6 +12,7 @@ mod harness;
 mod listen;
 #[cfg(test)]
 mod live;
+mod mcp;
 mod model;
 mod policy;
 mod session;
@@ -19,6 +20,7 @@ mod transcript;
 mod voice;
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     path::PathBuf,
     sync::{Arc, atomic::AtomicU64},
@@ -37,13 +39,13 @@ use self::{
     harness::Harness,
     model::{Phase, View},
     policy::Policy,
-    session::{Config, End, Input, Inputs, Shared, Sink},
+    session::{Always, Config, End, Input, Inputs, Shared, Sink},
 };
 use crate::{
     Res,
     common::worker::Worker,
     shell::{
-        popup,
+        popup, secrets,
         settings::{self, SettingsChanged},
     },
 };
@@ -76,6 +78,7 @@ struct Cockpit {
     shared: Arc<Shared>,
     inputs: mpsc::UnboundedSender<Input>,
     talk: Worker<listen::Command>,
+    always: Always,
 }
 
 impl Cockpit {
@@ -127,6 +130,73 @@ fn talk(cockpit: State<'_, Cockpit>, command: listen::Command) -> Res<()> {
     cockpit.talk.send(command)
 }
 
+/// Allows the tool call waiting under `id`, and from now on every call of that tool by this
+/// harness: Settings lists it under "Always allowed", where removing it asks again.
+#[tauri::command]
+#[specta::specta]
+fn always(app: AppHandle, cockpit: State<'_, Cockpit>, id: u32) -> Res<()> {
+    let view = cockpit.shared.view();
+    let (Phase::Asking { ask }, Some(harness)) = (&view.phase, &view.harness) else { return Ok(()) };
+    let Some(name) = ask.name.as_ref().filter(|_| ask.id == id) else { return Ok(()) };
+    let entry = session::always_entry(harness, name);
+    crate::common::lock(&cockpit.always).insert(entry.clone());
+    settings::update(&app, |value| remember(value, &entry))?;
+    cockpit.send(Input::Answer { id, allow: true })
+}
+
+/// Which of the MCP servers' secrets are saved, without reading them out.
+#[tauri::command]
+#[specta::specta]
+async fn mcp_secrets(keys: Vec<String>) -> Res<Vec<bool>> {
+    mcp_keys(&keys)?;
+    tauri::async_runtime::spawn_blocking(move || secrets::saved_of(FEATURE, &keys)).await.map_err(|_| crate::Error::WorkerGone)?
+}
+
+/// Saves an MCP server's secret in the credential store; an empty value removes it.
+#[tauri::command]
+#[specta::specta]
+async fn set_mcp_secret(app: AppHandle, key: String, value: String) -> Res<()> {
+    mcp_keys(std::slice::from_ref(&key))?;
+    tauri::async_runtime::spawn_blocking(move || secrets::save(&app, FEATURE, &key, &value)).await.map_err(|_| crate::Error::WorkerGone)?
+}
+
+/// The cockpit's commands only reach its MCP servers' secrets (`mcp::secret_key`).
+fn mcp_keys(keys: &[String]) -> Res<()> {
+    match keys.iter().find(|k| !k.starts_with("mcp-")) {
+        Some(key) => Err(crate::Error::msg(format!("not an MCP server's secret: {key:?}"))),
+        None => Ok(()),
+    }
+}
+
+/// Adds `entry` to the saved "always allowed" tools, once.
+fn remember(settings: &mut Value, entry: &str) {
+    fn object(value: &mut Value) -> &mut serde_json::Map<String, Value> {
+        if !value.is_object() {
+            *value = Value::Object(serde_json::Map::new());
+        }
+        match value {
+            Value::Object(map) => map,
+            _ => unreachable!("just made an object"),
+        }
+    }
+    let options = object(object(settings).entry("options").or_insert(Value::Null));
+    let list = object(options.entry(FEATURE).or_insert(Value::Null)).entry("always").or_insert(Value::Null);
+    if !list.is_array() {
+        *list = Value::Array(Vec::new());
+    }
+    if let Value::Array(items) = list
+        && !items.iter().any(|v| v == entry)
+    {
+        items.push(entry.into());
+    }
+}
+
+/// The tools allowed for good, as Settings lists them.
+fn always_allowed(settings: &Value) -> HashSet<String> {
+    let list = settings::option(settings, FEATURE, "always").and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(Value::as_str).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
+}
+
 /// Forgets the conversation and stops the harness.
 #[tauri::command]
 #[specta::specta]
@@ -148,6 +218,8 @@ struct Options {
     harness: Option<String>,
     folder: Option<PathBuf>,
     policy: Policy,
+    /// The MCP server list, as saved (`mcp::read`).
+    mcp: String,
 }
 
 impl Options {
@@ -159,7 +231,7 @@ impl Options {
             Some(words) => Policy::new(auto_read, words.iter().filter_map(Value::as_str)),
             None => Policy { auto_read, ..Policy::default() },
         };
-        Self { harness: text("harness"), folder: text("folder").map(PathBuf::from), policy }
+        Self { harness: text("harness"), folder: text("folder").map(PathBuf::from), policy, mcp: text("mcp").unwrap_or_default() }
     }
 
     /// Where the harness works: the folder chosen, else `~/AiN/cockpit` (ADR-0002 §1).
@@ -169,7 +241,7 @@ impl Options {
 }
 
 /// Waits for a prompt, then runs a session for it; again until the app quits.
-async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs) {
+async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs, always: Always) {
     loop {
         let first = loop {
             match inputs.lock().await.recv().await {
@@ -198,12 +270,21 @@ async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs) {
             shared.update(|s| s.phase(Phase::Failed { message: format!("Can't create {}: {e}", cwd.display()) }));
             continue;
         }
+        let mcp = match servers(&options.mcp).await {
+            Ok(servers) => servers,
+            Err(message) => {
+                shared.update(|s| s.phase(Phase::Failed { message }));
+                continue;
+            }
+        };
         let agent = AcpAgent::new(AcpAgentConfig::new(program).args(preset.args.iter().copied()).envs(preset.env.iter().copied()));
         let config = Config {
             harness: preset.id.into(),
             cwd,
             policy: options.policy,
             ask_mode: preset.ask_mode.map(str::to_owned),
+            mcp,
+            always: Arc::clone(&always),
             start_within: START_WITHIN,
             answer_within: ANSWER_WITHIN,
             idle: IDLE,
@@ -223,6 +304,14 @@ async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs) {
     }
 }
 
+/// The MCP servers saved in `raw`, their secrets read from the credential store (which may wait on
+/// a system prompt: off the async runtime).
+async fn servers(raw: &str) -> Result<Vec<agent_client_protocol::v1::schema::McpServer>, String> {
+    let specs = mcp::read(raw)?;
+    let read = move || mcp::servers(&specs, &|key| secrets::secret(FEATURE, key).map_err(|e| e.to_string()));
+    tauri::async_runtime::spawn_blocking(read).await.map_err(|e| e.to_string())?
+}
+
 pub fn init() -> TauriPlugin<Wry> {
     ipc().plugin(|app| {
         let shared = Shared::new(Arc::new(Emit(app.clone())));
@@ -231,7 +320,8 @@ pub fn init() -> TauriPlugin<Wry> {
             listen::Talk { app: app.clone(), shared: Arc::clone(&shared), inputs: tx.clone(), generation: Arc::new(AtomicU64::new(0)) };
         let worker =
             crate::common::worker::spawn("cockpit-talk", TICK, listen::Mic::default, move |mic, command| mic.step(&talk, command))?;
-        app.manage(Cockpit { shared: Arc::clone(&shared), inputs: tx, talk: worker });
+        let always: Always = Arc::new(std::sync::Mutex::new(always_allowed(&settings::current(app))));
+        app.manage(Cockpit { shared: Arc::clone(&shared), inputs: tx, talk: worker, always: Arc::clone(&always) });
         let handle = app.clone();
         popup::Action::listen_any(app, move |event| {
             if event.payload.command == TALK
@@ -240,10 +330,12 @@ pub fn init() -> TauriPlugin<Wry> {
                 eprintln!("island: cockpit: {e}");
             }
         });
-        tauri::async_runtime::spawn(drive(app.clone(), shared, Arc::new(AsyncMutex::new(rx))));
-        // Another harness, folder or policy: the next prompt starts a fresh session with it.
+        tauri::async_runtime::spawn(drive(app.clone(), shared, Arc::new(AsyncMutex::new(rx)), Arc::clone(&always)));
+        // Another harness, folder, policy or MCP list: the next prompt starts a fresh session with
+        // it. The tools always allowed change in place: answering "Always" mustn't end the session.
         let (handle, last) = (app.clone(), std::sync::Mutex::new(Options::read(&settings::current(app))));
         SettingsChanged::listen_any(app, move |event| {
+            *crate::common::lock(&always) = always_allowed(&event.payload.0.0);
             let next = Options::read(&event.payload.0.0);
             let mut last = crate::common::lock(&last);
             if *last != next {
@@ -270,6 +362,26 @@ mod tests {
         assert_eq!(options.folder, None);
         assert_eq!(options.policy, Policy::new(false, ["archive"]));
         assert!(options.folder().ends_with("AiN/cockpit"));
+    }
+
+    #[test]
+    fn remembers_a_tool_once_whatever_the_file_held() {
+        let mut settings = Value::Null;
+        remember(&mut settings, "claude:Write");
+        remember(&mut settings, "claude:Write");
+        assert_eq!(settings, json!({ "options": { "cockpit": { "always": ["claude:Write"] } } }));
+        remember(&mut settings, "opencode:edit");
+        assert_eq!(always_allowed(&settings), HashSet::from(["claude:Write".to_owned(), "opencode:edit".to_owned()]));
+        let mut odd = json!({ "options": { "cockpit": { "harness": "claude", "always": "x" } }, "theme": "dark" });
+        remember(&mut odd, "claude:Bash");
+        assert_eq!(odd, json!({ "options": { "cockpit": { "harness": "claude", "always": ["claude:Bash"] } }, "theme": "dark" }));
+        assert!(always_allowed(&json!({ "options": { "cockpit": { "always": [" ", 3] } } })).is_empty());
+    }
+
+    #[test]
+    fn reaches_only_mcp_secrets() {
+        assert!(mcp_keys(&["mcp-calendar-TOKEN".into()]).is_ok());
+        assert!(mcp_keys(&["mcp-a-B".into(), "openai".into()]).is_err());
     }
 
     #[test]

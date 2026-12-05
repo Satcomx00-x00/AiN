@@ -327,10 +327,16 @@
           "markdownDescription": "Denies the restore command without any pre-configured scope."
         },
         {
-          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-harnesses`\n- `allow-ask`\n- `allow-cancel`\n- `allow-answer`\n- `allow-talk`\n- `allow-reset`",
+          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-harnesses`\n- `allow-ask`\n- `allow-cancel`\n- `allow-answer`\n- `allow-always`\n- `allow-talk`\n- `allow-reset`\n- `allow-mcp-secrets`\n- `allow-set-mcp-secret`",
           "type": "string",
           "const": "cockpit:default",
-          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-harnesses`\n- `allow-ask`\n- `allow-cancel`\n- `allow-answer`\n- `allow-talk`\n- `allow-reset`"
+          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-state`\n- `allow-harnesses`\n- `allow-ask`\n- `allow-cancel`\n- `allow-answer`\n- `allow-always`\n- `allow-talk`\n- `allow-reset`\n- `allow-mcp-secrets`\n- `allow-set-mcp-secret`"
+        },
+        {
+          "description": "Enables the always command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-always",
+          "markdownDescription": "Enables the always command without any pre-configured scope."
         },
         {
           "description": "Enables the answer command without any pre-configured scope.",
@@ -357,10 +363,22 @@
           "markdownDescription": "Enables the harnesses command without any pre-configured scope."
         },
         {
+          "description": "Enables the mcp_secrets command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-mcp-secrets",
+          "markdownDescription": "Enables the mcp_secrets command without any pre-configured scope."
+        },
+        {
           "description": "Enables the reset command without any pre-configured scope.",
           "type": "string",
           "const": "cockpit:allow-reset",
           "markdownDescription": "Enables the reset command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_mcp_secret command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:allow-set-mcp-secret",
+          "markdownDescription": "Enables the set_mcp_secret command without any pre-configured scope."
         },
         {
           "description": "Enables the state command without any pre-configured scope.",
@@ -373,6 +391,12 @@
           "type": "string",
           "const": "cockpit:allow-talk",
           "markdownDescription": "Enables the talk command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the always command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-always",
+          "markdownDescription": "Denies the always command without any pre-configured scope."
         },
         {
           "description": "Denies the answer command without any pre-configured scope.",
@@ -399,10 +423,22 @@
           "markdownDescription": "Denies the harnesses command without any pre-configured scope."
         },
         {
+          "description": "Denies the mcp_secrets command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-mcp-secrets",
+          "markdownDescription": "Denies the mcp_secrets command without any pre-configured scope."
+        },
+        {
           "description": "Denies the reset command without any pre-configured scope.",
           "type": "string",
           "const": "cockpit:deny-reset",
           "markdownDescription": "Denies the reset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_mcp_secret command without any pre-configured scope.",
+          "type": "string",
+          "const": "cockpit:deny-set-mcp-secret",
+          "markdownDescription": "Denies the set_mcp_secret command without any pre-configured scope."
         },
         {
           "description": "Denies the state command without any pre-configured scope.",

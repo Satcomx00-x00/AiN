@@ -252,7 +252,7 @@ mod tests {
     use crate::features::cockpit::model::Ask;
 
     fn asking(confirm: Confirm) -> Phase {
-        Phase::Asking { ask: Ask { id: 7, title: "Write hello.txt".into(), kind: "edit".into(), confirm, deadline: 0.0 } }
+        Phase::Asking { ask: Ask { id: 7, title: "Write hello.txt".into(), name: None, kind: "edit".into(), confirm, deadline: 0.0 } }
     }
 
     #[test]

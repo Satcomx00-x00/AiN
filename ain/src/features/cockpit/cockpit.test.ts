@@ -11,10 +11,11 @@ const { cockpit, askView, askCard, cockpitGlance, entryNode, harnessList, second
 const { tauriCockpit, idleCockpit } = await import("./service");
 const { catalogue } = await import("..");
 const { memoryProviders } = await import("../../shell/providers");
+const { alwaysList, mcpEditor, readServers, secretKey, serversProblem } = await import("./mcp");
 import type { Ask, CockpitPort, Phase, View, Voice } from "./service";
 
 const tick = () => new Promise((r) => setTimeout(r));
-const ASK: Ask = { id: 7, title: "create_event", kind: "edit", confirm: "voiceOrClick", deadline: 30_000 };
+const ASK: Ask = { id: 7, title: "create_event", name: null, kind: "edit", confirm: "voiceOrClick", deadline: 30_000 };
 const view = (phase: Phase, entries: View["entries"] = [], voice: Voice = { state: "off" }): View => ({ phase, entries, harness: "claude", voice });
 const KEYS = { ask: "Ctrl+Alt+K", talk: "Ctrl+Alt+J" };
 
@@ -29,6 +30,9 @@ function fakePort() {
     ask: vi.fn(async () => {}),
     cancel: vi.fn(async () => {}),
     answer: vi.fn(async () => {}),
+    always: vi.fn(async () => {}),
+    mcpSecrets: vi.fn(async (keys: readonly string[]) => keys.map((k) => k.endsWith("TOKEN"))),
+    setMcpSecret: vi.fn(async () => {}),
     talk: vi.fn(async () => {}),
     reset: vi.fn(async () => {}),
   } satisfies CockpitPort;
@@ -249,7 +253,18 @@ describe("drawing", () => {
     expect(secondsLeft({ ...ASK, deadline: 10_500 }, 0)).toBe(11);
     expect(secondsLeft({ ...ASK, deadline: 0 }, 5000)).toBe(0);
     expect(secondsLeft({ ...ASK, deadline: null }, 5000)).toBe(0);
-    expect(askCard({ ...ASK, title: "" }, { answer: async () => {} }, 0).querySelector("strong")?.textContent).toBe("A tool");
+    expect(askCard({ ...ASK, title: "" }, { answer: async () => {}, always: async () => {} }, 0).querySelector("strong")?.textContent).toBe("A tool");
+  });
+
+  it("offers Always only for a tool that may be allowed for good", () => {
+    const port = { answer: vi.fn(async () => {}), always: vi.fn(async () => {}) };
+    expect(named(askCard(ASK, port, 0), "Always")).toBeUndefined();
+    const card = askCard({ ...ASK, name: "create_event" }, port, 0);
+    named(card, "Always").click();
+    expect(port.always).toHaveBeenCalledWith(7);
+    expect(named(card, "Always").title).toBe("Always allow create_event");
+    port.always.mockRejectedValueOnce(new Error("gone"));
+    named(card, "Always").click();
   });
 });
 
@@ -287,6 +302,98 @@ describe("in Settings", () => {
   });
 });
 
+describe("MCP servers in Settings", () => {
+  const CAL = { name: "calendar", target: "npx -y cal", vars: ["TZ=Europe/Paris"], secrets: ["TOKEN", "OTHER"], on: true };
+  const settingsHost = (mcp = "", always: readonly string[] = []) => ({ options: () => ({ mcp, always }), setOptions: vi.fn() });
+  const change = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    el.value = value;
+    el.dispatchEvent(new Event("change"));
+  };
+  const labelled = (root: ParentNode, label: string) => root.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+
+  it("reads what was saved, and nothing from a broken list", () => {
+    expect(readServers(JSON.stringify([CAL, { name: "x", target: "y", on: false }, 3, null]))).toEqual([CAL, { name: "x", target: "y", vars: [], secrets: [], on: false }]);
+    expect(readServers("{")).toEqual([]);
+    expect(readServers(" ")).toEqual([]);
+    expect(readServers(undefined)).toEqual([]);
+    expect(readServers('{"name":"a"}')).toEqual([]);
+    expect(readServers('[{"vars":"x"}]')).toEqual([{ name: "", target: "", vars: [], secrets: [], on: true }]);
+    expect(secretKey("calendar", "TOKEN")).toBe("mcp-calendar-TOKEN");
+  });
+
+  it("says what the backend would refuse", () => {
+    const problem = (s: Partial<typeof CAL>) => serversProblem([{ ...CAL, ...s }]);
+    expect(problem({})).toBeNull();
+    expect(problem({ name: "Cal" })).toContain("lowercase");
+    expect(problem({ name: "" })).toContain("“unnamed”");
+    expect(serversProblem([CAL, CAL])).toContain("twice");
+    expect(problem({ target: " " })).toContain("command or a URL");
+    expect(problem({ target: 'node "C:/a b' })).toContain("quote");
+    expect(problem({ vars: ["TZ"] })).toContain("NAME=value");
+    expect(problem({ vars: ["A B=1"] })).toContain("NAME=value");
+    expect(problem({ secrets: ["A B"] })).toContain("variable name");
+  });
+
+  it("adds, edits and saves a server, and its secrets go to the credential store", async () => {
+    const { port } = fakePort();
+    const host = settingsHost();
+    const root = mcpEditor(port, host);
+    expect(root.querySelectorAll(".cp-mcp")).toHaveLength(0);
+    named(root, "Add a server").click();
+    change(labelled(root, "Command or URL"), " npx -y cal ");
+    expect(host.setOptions).not.toHaveBeenCalled();
+    expect(root.querySelector(".cp-problem")?.textContent).toContain("“unnamed”");
+    change(labelled(root, "Name"), " calendar ");
+    change(labelled(root, "Variables"), "TZ=Europe/Paris\n\n");
+    change(labelled(root, "Secret names"), "TOKEN, OTHER TOKEN");
+    expect(host.setOptions).toHaveBeenLastCalledWith({ mcp: JSON.stringify([CAL]) });
+    await tick();
+    expect(labelled(root, "calendar TOKEN").placeholder).toBe("Saved: type to replace");
+    expect(labelled(root, "calendar OTHER").placeholder).toBe("Not set");
+    change(labelled(root, "calendar OTHER"), "s3cret");
+    expect(labelled(root, "calendar OTHER").value).toBe("");
+    expect(port.setMcpSecret).toHaveBeenCalledWith("mcp-calendar-OTHER", "s3cret");
+    const on = labelled(root, "Use calendar");
+    on.checked = false;
+    on.dispatchEvent(new Event("change"));
+    expect(host.setOptions).toHaveBeenLastCalledWith({ mcp: JSON.stringify([{ ...CAL, on: false }]) });
+  });
+
+  it("removes a server with its secrets", () => {
+    const { port } = fakePort();
+    const host = settingsHost(JSON.stringify([CAL]));
+    const root = mcpEditor(port, host);
+    named(root, "Remove").click();
+    expect(port.setMcpSecret.mock.calls).toEqual([["mcp-calendar-TOKEN", ""], ["mcp-calendar-OTHER", ""]]);
+    expect(host.setOptions).toHaveBeenLastCalledWith({ mcp: "" });
+    expect(root.querySelectorAll(".cp-mcp")).toHaveLength(0);
+  });
+
+  it("says when a secret can't be saved, and doesn't look up an unnamed server's", async () => {
+    const { port } = fakePort();
+    port.setMcpSecret.mockRejectedValueOnce(new Error("locked"));
+    port.mcpSecrets.mockRejectedValueOnce(new Error("locked"));
+    const root = mcpEditor(port, settingsHost(JSON.stringify([CAL, { ...CAL, name: "Bad" }])));
+    change(labelled(root, "calendar TOKEN"), "x");
+    await tick();
+    expect(root.querySelector(".cp-problem")?.textContent).toBe("Couldn't save TOKEN.");
+    expect(labelled(root, "calendar TOKEN").placeholder).toBe("…");
+    expect(port.mcpSecrets).toHaveBeenCalledTimes(1);
+    port.setMcpSecret.mockRejectedValueOnce(new Error("locked"));
+    named(root, "Remove").click();
+  });
+
+  it("lists the tools always allowed, and asks again for one removed", () => {
+    const host = settingsHost("", ["claude:Write", "opencode:mcp__cal:x", "odd"]);
+    const root = alwaysList(host);
+    expect([...root.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["Write in claude Ask again", "mcp__cal:x in opencode Ask again", "odd in odd Ask again"]);
+    named(root, "Ask again").click();
+    expect(host.setOptions).toHaveBeenLastCalledWith({ always: ["opencode:mcp__cal:x", "odd"] });
+    expect(root.querySelectorAll("li")).toHaveLength(2);
+    expect(alwaysList({ options: () => ({}) as never, setOptions: vi.fn() }).textContent).toContain("None");
+  });
+});
+
 describe("the port", () => {
   it("calls each command by its Rust name", async () => {
     vi.mocked(invoke).mockResolvedValue(null);
@@ -300,6 +407,13 @@ describe("the port", () => {
     expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|reset");
     await tauriCockpit.talk("start");
     expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|talk", { command: "start" });
+    await tauriCockpit.always(4);
+    expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|always", { id: 4 });
+    await tauriCockpit.setMcpSecret("mcp-a-B", "v");
+    expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|set_mcp_secret", { key: "mcp-a-B", value: "v" });
+    vi.mocked(invoke).mockResolvedValueOnce([true]);
+    expect(await tauriCockpit.mcpSecrets(["mcp-a-B"])).toEqual([true]);
+    expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|mcp_secrets", { keys: ["mcp-a-B"] });
     vi.mocked(invoke).mockResolvedValueOnce([]);
     expect(await tauriCockpit.harnesses()).toEqual([]);
     expect(invoke).toHaveBeenLastCalledWith("plugin:cockpit|harnesses");
@@ -321,5 +435,7 @@ describe("the port", () => {
     expect(await idleCockpit.harnesses()).toEqual([]);
     expect(seen[0]?.voice).toEqual({ state: "off" });
     await Promise.all([idleCockpit.ask("x"), idleCockpit.cancel(), idleCockpit.answer(1, true), idleCockpit.talk("toggle"), idleCockpit.reset()]);
+    await Promise.all([idleCockpit.always(1), idleCockpit.setMcpSecret("mcp-a-B", "")]);
+    expect(await idleCockpit.mcpSecrets(["mcp-a-B"])).toEqual([false]);
   });
 });

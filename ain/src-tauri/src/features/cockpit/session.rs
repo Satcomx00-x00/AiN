@@ -2,7 +2,7 @@
 //! out. Generic over the transport, so tests drive it against an agent in the same process.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -12,14 +12,15 @@ use agent_client_protocol::{
     Agent, ConnectTo,
     schema::ProtocolVersion,
     v1::schema::{
-        CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
-        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionModeId,
-        SessionModeState, SessionNotification, SetSessionModeRequest, TextContent,
+        CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest, PermissionOption, PermissionOptionKind,
+        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
+        SessionModeId, SessionModeState, SessionNotification, SetSessionModeRequest, TextContent,
     },
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use super::{
+    mcp,
     model::{Ask, Phase, View, Voice},
     policy::{Gate, Policy},
     transcript::Transcript,
@@ -45,6 +46,15 @@ pub enum Input {
 
 pub type Inputs = Arc<AsyncMutex<mpsc::UnboundedReceiver<Input>>>;
 
+/// Tools allowed for good, as `harness:tool name` (ADR-0002 §4). Settings changes it while a
+/// session runs, which keeps running.
+pub type Always = Arc<Mutex<HashSet<String>>>;
+
+/// How "always allow" names a harness's tool.
+pub fn always_entry(harness: &str, tool: &str) -> String {
+    format!("{harness}:{tool}")
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub harness: String,
@@ -52,6 +62,9 @@ pub struct Config {
     pub policy: Policy,
     /// The session mode in which the harness asks before acting (`harness::Preset::ask_mode`).
     pub ask_mode: Option<String>,
+    /// The MCP servers handed to the harness, on top of its own (`mcp::servers`).
+    pub mcp: Vec<McpServer>,
+    pub always: Always,
     /// The harness must answer `initialize` and `session/new` within this, or the session fails.
     pub start_within: Duration,
     /// A tool call nobody answers is refused after this (ADR-0002: 30 s).
@@ -165,7 +178,7 @@ pub async fn run(
     shared: Arc<Shared>,
 ) -> Result<End, agent_client_protocol::Error> {
     let (on_update, on_ask) = (Arc::clone(&shared), Arc::clone(&shared));
-    let policy = config.policy.clone();
+    let (policy, always, harness) = (config.policy.clone(), Arc::clone(&config.always), config.harness.clone());
     let answer_within = config.answer_within;
     shared.update(|s| {
         s.phase(Phase::Starting);
@@ -187,9 +200,16 @@ pub async fn run(
             async move |request: RequestPermissionRequest, responder, cx| {
                 let shared = Arc::clone(&on_ask);
                 let (tool, options) = (shared.lock().transcript.learn(&request.tool_call), request.options);
-                let Gate::Ask(confirm) = policy.gate(tool.kind, &tool.label()) else {
+                let gate = policy.gate(tool.kind, &tool.label());
+                // Never a send or a delete for good; only a tool the harness names can be remembered.
+                let name = tool.name.clone().filter(|_| policy.may_always(tool.kind, &tool.label()));
+                let remembered = name.as_ref().is_some_and(|n| crate::common::lock(&always).contains(&always_entry(&harness, n)));
+                let Gate::Ask(confirm) = gate else {
                     return responder.respond(RequestPermissionResponse::new(outcome(&options, Some(true))));
                 };
+                if remembered {
+                    return responder.respond(RequestPermissionResponse::new(outcome(&options, Some(true))));
+                }
                 let (tx, rx) = oneshot::channel();
                 let id = shared.update(|s| {
                     s.0.next += 1;
@@ -198,6 +218,7 @@ pub async fn run(
                     let ask = Ask {
                         id,
                         title: tool.title.clone(),
+                        name,
                         kind: kind_name(tool.kind),
                         confirm,
                         deadline: now_ms() + answer_within.as_millis() as f64,
@@ -225,8 +246,11 @@ pub async fn run(
         )
         .connect_with(transport, async move |cx: agent_client_protocol::v1::ConnectionTo<Agent>| {
             let start = async {
-                cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
-                cx.send_request(NewSessionRequest::new(config.cwd.clone())).block_task().await
+                let agent = cx.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
+                if let Some(why) = mcp::unsupported(&config.mcp, agent.agent_capabilities.mcp_capabilities.http) {
+                    return Err(agent_client_protocol::Error::new(agent_client_protocol::ErrorCode::INVALID_PARAMS, why));
+                }
+                cx.send_request(NewSessionRequest::new(config.cwd.clone()).mcp_servers(config.mcp.clone())).block_task().await
             };
             let created = tokio::time::timeout(config.start_within, start).await.map_err(|_| {
                 agent_client_protocol::Error::new(
@@ -385,7 +409,7 @@ mod tests {
                         async move {
                             let say = |update| cx.send_notification(SessionNotification::new(session.clone(), update));
                             say(SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("On it.")))))?;
-                            say(SessionUpdate::ToolCall(ToolCall::new("t1", name).kind(kind)))?;
+                            say(SessionUpdate::ToolCall(ToolCall::new("t1", name).kind(kind).name(name.to_owned())))?;
                             let options = vec![
                                 PermissionOption::new(PermissionOptionId::new("yes"), "Allow", PermissionOptionKind::AllowOnce),
                                 PermissionOption::new(PermissionOptionId::new("no"), "Reject", PermissionOptionKind::RejectOnce),
@@ -413,6 +437,8 @@ mod tests {
             cwd: std::env::temp_dir(),
             policy: Policy::default(),
             ask_mode: Some("default".into()),
+            mcp: Vec::new(),
+            always: Always::default(),
             start_within: Duration::from_secs(5),
             answer_within,
             idle,
@@ -523,6 +549,39 @@ mod tests {
         let shared = Shared::new(Arc::new(Log::default()));
         let error = run(silent, config, "hi".into(), Arc::new(AsyncMutex::new(rx)), shared).await.unwrap_err();
         assert!(error.message.contains("no answer within"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_tool_allowed_for_good_runs_without_asking_but_a_send_still_asks() {
+        let mut remembered = config(Duration::from_secs(5), Duration::from_millis(100));
+        remembered.always = Arc::new(Mutex::new(HashSet::from([always_entry("fake", "create_event")])));
+        let rig = start(ToolKind::Edit, "create_event", remembered.clone());
+        assert_eq!(rig.run.await.unwrap().unwrap(), End::Idle);
+        assert_eq!(*rig.outcomes.lock().unwrap(), [selected("yes")]);
+        assert!(rig.log.0.lock().unwrap().iter().all(|v| asking(v).is_none()));
+
+        remembered.always = Arc::new(Mutex::new(HashSet::from([always_entry("fake", "send_message")])));
+        let rig = start(ToolKind::Edit, "send_message", remembered);
+        let ask = asking(&until(&rig.log, |v| asking(v).is_some()).await).unwrap();
+        assert_eq!((ask.confirm, ask.name), (Confirm::Click, None), "a send is never offered, nor taken, for good");
+    }
+
+    #[tokio::test]
+    async fn the_changes_card_names_its_tool_so_it_can_be_allowed_for_good() {
+        let rig = start(ToolKind::Edit, "create_event", config(Duration::from_secs(5), Duration::from_secs(5)));
+        let ask = asking(&until(&rig.log, |v| asking(v).is_some()).await).unwrap();
+        assert_eq!(ask.name.as_deref(), Some("create_event"));
+    }
+
+    #[tokio::test]
+    async fn an_mcp_server_by_url_needs_a_harness_that_reaches_one() {
+        let mut config = config(Duration::from_secs(5), Duration::from_secs(5));
+        config.mcp = vec![McpServer::Http(agent_client_protocol::v1::schema::McpServerHttp::new("notes", "https://example.com/mcp"))];
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let agent = agent(ToolKind::Read, "x", Outcomes::default(), Modes::default());
+        let error =
+            run(agent, config, "hi".into(), Arc::new(AsyncMutex::new(rx)), Shared::new(Arc::new(Log::default()))).await.unwrap_err();
+        assert!(error.message.contains("“notes”"), "{error:?}");
     }
 
     #[test]
