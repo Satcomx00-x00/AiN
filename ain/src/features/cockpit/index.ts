@@ -12,7 +12,7 @@ const SEND = `<path d="M2.75 8h10.5M9.25 4l4 4-4 4"/>`;
 const SHORTCUT = "Ctrl+Alt+K";
 
 /** Tool names that need a click, as the backend's default (`policy::KEYWORDS`). */
-export const KEYWORDS = ["send", "delete", "remove", "trash", "pay", "purchase", "transfer", "publish", "post", "share", "drop", "destroy"];
+export const KEYWORDS = ["send", "delete", "remove", "trash", "pay", "purchase", "transfer", "publish", "post", "share", "drop", "destroy", "rm", "rmdir", "del", "erase", "unlink"];
 
 type Needs = { cockpit: CockpitPort };
 type Options = { harness: string; folder: string; autoRead: boolean; keywords: readonly string[] };

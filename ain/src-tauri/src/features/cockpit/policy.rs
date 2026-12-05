@@ -6,9 +6,12 @@ use agent_client_protocol::v1::schema::ToolKind;
 use super::model::Confirm;
 
 /// Tool names that send, delete or pay, matched as words in a tool's name or title, whatever the
-/// case. Settings can replace them.
-pub const KEYWORDS: &[&str] =
-    &["send", "delete", "remove", "trash", "pay", "purchase", "transfer", "publish", "post", "share", "drop", "destroy"];
+/// case; with the shell's delete commands, since a terminal call's title is its command line.
+/// Settings can replace them.
+pub const KEYWORDS: &[&str] = &[
+    "send", "delete", "remove", "trash", "pay", "purchase", "transfer", "publish", "post", "share", "drop", "destroy", "rm", "rmdir",
+    "del", "erase", "unlink",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
@@ -102,7 +105,7 @@ mod tests {
         let policy = Policy::default();
         assert_eq!(policy.gate(ToolKind::Delete, "events"), Gate::Ask(Confirm::Click));
         assert_eq!(policy.gate(ToolKind::Other, "create_event"), Gate::Ask(Confirm::Click));
-        for name in ["gmail_send_message", "sendEmail", "Send an email", "mcp__drive__trash_file"] {
+        for name in ["gmail_send_message", "sendEmail", "Send an email", "mcp__drive__trash_file", "rm hello.txt", "Remove-Item a.txt"] {
             assert_eq!(policy.gate(ToolKind::Edit, name), Gate::Ask(Confirm::Click), "{name}");
             assert_eq!(policy.gate(ToolKind::Read, name), Gate::Ask(Confirm::Click), "{name}");
         }
