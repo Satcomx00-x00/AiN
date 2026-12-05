@@ -13,27 +13,58 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::schema::{
         CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest, PermissionOption, PermissionOptionKind,
-        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-        SessionModeId, SessionModeState, SessionNotification, SetSessionModeRequest, TextContent,
+        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
+        SelectedPermissionOutcome, SessionId, SessionModeId, SessionModeState, SessionNotification, SetSessionModeRequest, StopReason,
+        TextContent,
     },
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use super::{
     mcp,
-    model::{Ask, Phase, View, Voice},
+    model::{Ask, Entry, Phase, View, Voice},
     policy::{Gate, Policy},
     transcript::Transcript,
+    voice,
 };
 
 /// Where the view goes on every change: the Tauri event, or a test's log.
 pub trait Sink: Send + Sync + 'static {
     fn show(&self, view: View);
+    /// Reads a reply aloud: the answer to a spoken prompt (ADR-0002 §3).
+    fn say(&self, _text: &str) {}
+}
+
+/// What to ask the harness, and whether it was said rather than typed: a spoken prompt's reply
+/// is read aloud.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    pub spoken: bool,
+}
+
+impl Prompt {
+    pub fn spoken(text: impl Into<String>) -> Self {
+        Self { text: text.into(), spoken: true }
+    }
+}
+
+/// A typed prompt.
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        Self { text: text.to_owned(), spoken: false }
+    }
+}
+
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Self { text, spoken: false }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    Prompt(String),
+    Prompt(Prompt),
     /// Stops the running prompt (pressing the shortcut again).
     Cancel,
     Answer {
@@ -65,6 +96,9 @@ pub struct Config {
     /// The MCP servers handed to the harness, on top of its own (`mcp::servers`).
     pub mcp: Vec<McpServer>,
     pub always: Always,
+    /// The session to pick up again, when the harness stopped mid-conversation: resumed if the
+    /// harness can (`session/resume`), else a new one starts.
+    pub resume: Option<SessionId>,
     /// The harness must answer `initialize` and `session/new` within this, or the session fails.
     pub start_within: Duration,
     /// A tool call nobody answers is refused after this (ADR-0002: 30 s).
@@ -90,6 +124,8 @@ struct State {
     pending: HashMap<u32, oneshot::Sender<bool>>,
     next: u32,
     voice: Voice,
+    /// The ACP session running, or the last one: what `Config::resume` takes after a failure.
+    session: Option<SessionId>,
 }
 
 /// The view's state, shared by the session's tasks; every change is shown.
@@ -115,6 +151,11 @@ impl Shared {
     /// The session's phase.
     pub fn phase(&self) -> Phase {
         self.lock().phase.clone()
+    }
+
+    /// The ACP session running, or the last one to run.
+    pub fn session(&self) -> Option<SessionId> {
+        self.lock().session.clone()
     }
 
     /// Sets the talk shortcut's state; shows the view only when it changed (the level moves often).
@@ -164,8 +205,10 @@ impl StateRef<'_> {
         self.0.harness = harness;
     }
 
+    /// Forgets the conversation, and the session that held it.
     pub fn clear(&mut self) {
         self.0.transcript.clear();
+        self.0.session = None;
     }
 }
 
@@ -173,7 +216,7 @@ impl StateRef<'_> {
 pub async fn run(
     transport: impl ConnectTo<agent_client_protocol::Client> + 'static,
     config: Config,
-    first: String,
+    first: Prompt,
     inputs: Inputs,
     shared: Arc<Shared>,
 ) -> Result<End, agent_client_protocol::Error> {
@@ -250,32 +293,41 @@ pub async fn run(
                 if let Some(why) = mcp::unsupported(&config.mcp, agent.agent_capabilities.mcp_capabilities.http) {
                     return Err(agent_client_protocol::Error::new(agent_client_protocol::ErrorCode::INVALID_PARAMS, why));
                 }
-                cx.send_request(NewSessionRequest::new(config.cwd.clone()).mcp_servers(config.mcp.clone())).block_task().await
+                let resumable = agent.agent_capabilities.session_capabilities.resume.is_some();
+                if let Some(id) = config.resume.clone().filter(|_| resumable) {
+                    let resume = ResumeSessionRequest::new(id.clone(), config.cwd.clone()).mcp_servers(config.mcp.clone());
+                    // A session the harness no longer has: a new one, the transcript kept.
+                    if let Ok(resumed) = cx.send_request(resume).block_task().await {
+                        return Ok((id, resumed.modes));
+                    }
+                }
+                let request = NewSessionRequest::new(config.cwd.clone()).mcp_servers(config.mcp.clone());
+                cx.send_request(request).block_task().await.map(|created| (created.session_id, created.modes))
             };
-            let created = tokio::time::timeout(config.start_within, start).await.map_err(|_| {
+            let (session, modes) = tokio::time::timeout(config.start_within, start).await.map_err(|_| {
                 agent_client_protocol::Error::new(
                     agent_client_protocol::ErrorCode::INTERNAL_ERROR,
                     format!("no answer within {} s of starting", config.start_within.as_secs()),
                 )
             })??;
-            let session = created.session_id;
+            shared.lock().session = Some(session.clone());
             // A harness left in a mode that acts without asking would bypass the policy: refused
             // here, the session fails rather than run unguarded.
-            if let Some(mode) = switch_to(created.modes.as_ref(), config.ask_mode.as_deref()) {
+            if let Some(mode) = switch_to(modes.as_ref(), config.ask_mode.as_deref()) {
                 cx.send_request(SetSessionModeRequest::new(session.clone(), mode)).block_task().await?;
             }
             let mut inputs = inputs.lock().await;
             let mut next = Some(first);
             loop {
-                if let Some(text) = next.take() {
-                    prompt(&cx, &session, text, &mut inputs, &shared).await?;
+                if let Some(asked) = next.take() {
+                    prompt(&cx, &session, asked, &mut inputs, &shared).await?;
                 }
                 shared.update(|s| s.phase(Phase::Idle));
                 match tokio::time::timeout(config.idle, inputs.recv()).await {
                     Err(_) => return Ok(End::Idle),
                     Ok(None) => return Ok(End::Closed),
                     Ok(Some(Input::Reset)) => return Ok(End::Reset),
-                    Ok(Some(Input::Prompt(text))) => next = Some(text),
+                    Ok(Some(Input::Prompt(asked))) => next = Some(asked),
                     Ok(Some(Input::Cancel | Input::Answer { .. })) => {}
                 }
             }
@@ -283,24 +335,35 @@ pub async fn run(
         .await
 }
 
-/// Sends one prompt and waits for its end, answering the inputs that arrive meanwhile.
+/// Sends one prompt and waits for its end, answering the inputs that arrive meanwhile. A spoken
+/// prompt's reply is read aloud once the turn ends, unless it was cancelled.
 async fn prompt(
     cx: &agent_client_protocol::v1::ConnectionTo<Agent>,
     session: &SessionId,
-    text: String,
+    asked: Prompt,
     inputs: &mut mpsc::UnboundedReceiver<Input>,
     shared: &Shared,
 ) -> Result<(), agent_client_protocol::Error> {
-    shared.update(|s| {
-        s.0.transcript.user(&text);
+    let from = shared.update(|s| {
+        s.0.transcript.user(&asked.text);
         s.phase(Phase::Thinking);
+        s.0.transcript.entries().len()
     });
-    let request = PromptRequest::new(session.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
+    let request = PromptRequest::new(session.clone(), vec![ContentBlock::Text(TextContent::new(asked.text))]);
     let done = cx.send_request(request).block_task();
     tokio::pin!(done);
     loop {
         tokio::select! {
-            result = &mut done => return result.map(drop),
+            result = &mut done => {
+                let ended = result?;
+                if asked.spoken && ended.stop_reason == StopReason::EndTurn {
+                    let said = reply(shared.lock().transcript.entries().get(from..).unwrap_or_default());
+                    if let Some(text) = said.as_deref().and_then(voice::readable) {
+                        shared.sink.say(&text);
+                    }
+                }
+                return Ok(());
+            }
             input = inputs.recv() => match input {
                 Some(Input::Answer { id, allow }) => { shared.answer(id, allow); }
                 Some(Input::Cancel) | Some(Input::Reset) | None => {
@@ -312,6 +375,14 @@ async fn prompt(
             },
         }
     }
+}
+
+/// The reply to read aloud: the turn's last message, its answer after the tool calls.
+fn reply(turn: &[Entry]) -> Option<String> {
+    turn.iter().rev().find_map(|e| match e {
+        Entry::Agent { text } => Some(text.clone()),
+        _ => None,
+    })
 }
 
 /// The option answering `allow` (Some(true) allows once, Some(false) rejects once), or cancelled
@@ -345,19 +416,25 @@ fn now_ms() -> f64 {
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::{
-        ContentChunk, InitializeResponse, NewSessionResponse, PermissionOptionId, PromptResponse, SessionMode, SessionUpdate,
-        SetSessionModeResponse, StopReason, ToolCall, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+        AgentCapabilities, ContentChunk, InitializeResponse, NewSessionResponse, PermissionOptionId, PromptResponse, ResumeSessionResponse,
+        SessionCapabilities, SessionMode, SessionResumeCapabilities, SessionUpdate, SetSessionModeResponse, ToolCall, ToolCallUpdate,
+        ToolCallUpdateFields, ToolKind,
     };
 
     use super::super::model::{Confirm, Entry};
     use super::*;
 
+    /// Every view shown, and every reply read aloud.
     #[derive(Default)]
-    struct Log(Mutex<Vec<View>>);
+    struct Log(Mutex<Vec<View>>, Mutex<Vec<String>>);
 
     impl Sink for Log {
         fn show(&self, view: View) {
             self.0.lock().unwrap().push(view);
+        }
+
+        fn say(&self, text: &str) {
+            self.1.lock().unwrap().push(text.to_owned());
         }
     }
 
@@ -439,6 +516,7 @@ mod tests {
             ask_mode: Some("default".into()),
             mcp: Vec::new(),
             always: Always::default(),
+            resume: None,
             start_within: Duration::from_secs(5),
             answer_within,
             idle,
@@ -454,12 +532,75 @@ mod tests {
     }
 
     fn start(kind: ToolKind, name: &'static str, config: Config) -> Rig {
+        start_with("add lunch".into(), kind, name, config)
+    }
+
+    fn start_with(first: Prompt, kind: ToolKind, name: &'static str, config: Config) -> Rig {
         let (tx, rx) = mpsc::unbounded_channel();
         let (log, outcomes, modes) = (Arc::new(Log::default()), Outcomes::default(), Modes::default());
         let shared = Shared::new(Arc::clone(&log) as Arc<dyn Sink>);
         let agent = agent(kind, name, Arc::clone(&outcomes), Arc::clone(&modes));
-        let run = tokio::spawn(run(agent, config, "add lunch".into(), Arc::new(AsyncMutex::new(rx)), shared));
+        let run = tokio::spawn(run(agent, config, first, Arc::new(AsyncMutex::new(rx)), shared));
         Rig { tx, log, outcomes, modes, run }
+    }
+
+    /// An agent that can resume sessions (when `resumable`), records how each session started
+    /// (`new`, `resume <id>`) and answers each prompt with "Back.". Resuming fails when `lost`.
+    fn resumer(resumable: bool, lost: bool, started: Modes) -> impl ConnectTo<agent_client_protocol::Client> + 'static {
+        let (on_new, on_resume) = (Arc::clone(&started), started);
+        let caps = AgentCapabilities::new()
+            .session_capabilities(SessionCapabilities::new().resume(resumable.then(SessionResumeCapabilities::new)));
+        agent_client_protocol::Agent
+            .v1()
+            .on_receive_request(
+                async move |r: InitializeRequest, responder, _cx| {
+                    responder.respond(InitializeResponse::new(r.protocol_version).agent_capabilities(caps.clone()))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |_: NewSessionRequest, responder, _cx| {
+                    on_new.lock().unwrap().push("new".into());
+                    responder.respond(NewSessionResponse::new("s2"))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |r: ResumeSessionRequest, responder, _cx| {
+                    on_resume.lock().unwrap().push(format!("resume {}", r.session_id.0));
+                    if lost {
+                        return responder.respond_with_error(agent_client_protocol::Error::new(
+                            agent_client_protocol::ErrorCode::INVALID_PARAMS,
+                            "no such session",
+                        ));
+                    }
+                    responder.respond(ResumeSessionResponse::new().modes(modes()))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async |_: SetSessionModeRequest, responder, _cx| responder.respond(SetSessionModeResponse::new()),
+                agent_client_protocol::on_receive_request!(),
+            )
+            .on_receive_request(
+                async |r: PromptRequest, responder, cx| {
+                    let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("Back.")));
+                    cx.send_notification(SessionNotification::new(r.session_id, SessionUpdate::AgentMessageChunk(chunk)))?;
+                    responder.respond(PromptResponse::new(StopReason::EndTurn))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+    }
+
+    async fn resumed(resumable: bool, lost: bool) -> (Vec<String>, Option<SessionId>) {
+        let started = Modes::default();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let config = Config { resume: Some(SessionId::new("s1")), ..config(Duration::from_secs(5), Duration::from_millis(50)) };
+        let shared = Shared::new(Arc::new(Log::default()));
+        let agent = resumer(resumable, lost, Arc::clone(&started));
+        assert_eq!(run(agent, config, "and move it".into(), Arc::new(AsyncMutex::new(rx)), Arc::clone(&shared)).await.unwrap(), End::Idle);
+        let seen = started.lock().unwrap().clone();
+        (seen, shared.session())
     }
 
     async fn until(log: &Log, what: impl Fn(&View) -> bool) -> View {
@@ -536,6 +677,47 @@ mod tests {
         rig.tx.send(Input::Cancel).unwrap();
         assert_eq!(rig.run.await.unwrap().unwrap(), End::Idle);
         assert_eq!(*rig.outcomes.lock().unwrap(), [RequestPermissionOutcome::Cancelled]);
+    }
+
+    #[tokio::test]
+    async fn a_spoken_prompt_has_its_reply_read_aloud() {
+        let config = || config(Duration::from_secs(5), Duration::from_millis(100));
+        let rig = start_with(Prompt::spoken("ajoute un déjeuner"), ToolKind::Read, "list_events", config());
+        assert_eq!(rig.run.await.unwrap().unwrap(), End::Idle);
+        assert_eq!(*rig.log.1.lock().unwrap(), ["Done."], "the turn's last message, not \"On it.\"");
+
+        let rig = start(ToolKind::Read, "list_events", config());
+        assert_eq!(rig.run.await.unwrap().unwrap(), End::Idle);
+        assert!(rig.log.1.lock().unwrap().is_empty(), "a typed prompt's reply is only shown");
+
+        let rig = start_with(Prompt::spoken("ajoute"), ToolKind::Edit, "create_event", config());
+        until(&rig.log, |v| asking(v).is_some()).await;
+        rig.tx.send(Input::Cancel).unwrap();
+        assert_eq!(rig.run.await.unwrap().unwrap(), End::Idle);
+        assert!(rig.log.1.lock().unwrap().is_empty(), "a cancelled turn isn't read");
+    }
+
+    #[test]
+    fn reads_the_turns_last_message() {
+        let turn = [Entry::Agent { text: "On it.".into() }, Entry::User { text: "x".into() }, Entry::Agent { text: "Done.".into() }];
+        assert_eq!(reply(&turn).as_deref(), Some("Done."));
+        assert_eq!(reply(&[]), None);
+        assert_eq!(Prompt::from("hi".to_owned()), Prompt { text: "hi".into(), spoken: false });
+    }
+
+    #[tokio::test]
+    async fn a_failed_session_is_picked_up_again_when_the_harness_can() {
+        assert_eq!(resumed(true, false).await, (vec!["resume s1".into()], Some(SessionId::new("s1"))));
+        assert_eq!(resumed(false, false).await, (vec!["new".into()], Some(SessionId::new("s2"))), "it can't: a new session");
+        assert_eq!(resumed(true, true).await, (vec!["resume s1".into(), "new".into()], Some(SessionId::new("s2"))), "it lost it");
+    }
+
+    #[test]
+    fn clearing_forgets_the_session() {
+        let shared = Shared::new(Arc::new(Log::default()));
+        shared.lock().session = Some(SessionId::new("s1"));
+        shared.update(|s| s.clear());
+        assert_eq!(shared.session(), None);
     }
 
     #[tokio::test]

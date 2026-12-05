@@ -28,6 +28,7 @@ type Options = {
   folder: string;
   autoRead: boolean;
   keywords: readonly string[];
+  speakReplies: boolean;
   mcp: string;
   always: readonly string[];
   engine: string;
@@ -78,6 +79,7 @@ export const cockpit = definePlugin({
     folder: folder("Working folder", "~/AiN/cockpit", "Where the harness works and keeps its files."),
     autoRead: toggle("Let it read without asking", true, "Reading, searching and fetching run alone; changes always wait for your yes."),
     keywords: list("Ask for a click when a tool's name has", KEYWORDS, "send", "Other changes take a yes, spoken or clicked."),
+    speakReplies: toggle("Read replies aloud when you spoke", true, "With Read aloud's voice. Talking or typing stops it."),
     // The MCP servers every harness gets, as JSON (`mcp.rs`'s `Spec`), edited in the panel.
     mcp: { ...text("MCP servers"), inPanel: true },
     // `harness:tool`, added by a card's Always, removed in the panel.

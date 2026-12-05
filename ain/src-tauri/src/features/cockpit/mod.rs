@@ -72,6 +72,19 @@ impl Sink for Emit {
     fn show(&self, view: View) {
         let _ = ViewChanged(view).emit(&self.0);
     }
+
+    fn say(&self, text: &str) {
+        if speaks_replies(&settings::current(&self.0))
+            && let Err(e) = crate::features::tts::say(&self.0, text)
+        {
+            eprintln!("island: cockpit: can't read the reply: {e}");
+        }
+    }
+}
+
+/// Whether a spoken prompt's reply is read aloud (Settings → Cockpit); on unless turned off.
+fn speaks_replies(settings: &Value) -> bool {
+    settings::option(settings, FEATURE, "speakReplies").and_then(Value::as_bool).unwrap_or(true)
 }
 
 struct Cockpit {
@@ -102,12 +115,14 @@ fn harnesses() -> Vec<Harness> {
 
 #[tauri::command]
 #[specta::specta]
-fn ask(cockpit: State<'_, Cockpit>, text: String) -> Res<()> {
+fn ask(app: AppHandle, cockpit: State<'_, Cockpit>, text: String) -> Res<()> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(());
     }
-    cockpit.send(Input::Prompt(text.to_owned()))
+    // A typed instruction interrupts a reply being read.
+    let _ = crate::features::tts::hush(&app);
+    cockpit.send(Input::Prompt(text.into()))
 }
 
 #[tauri::command]
@@ -242,16 +257,21 @@ impl Options {
 
 /// Waits for a prompt, then runs a session for it; again until the app quits.
 async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs, always: Always) {
+    // The session a failed harness held: the next prompt picks it up again (ADR-0002 §5).
+    let mut resume = None;
     loop {
         let first = loop {
             match inputs.lock().await.recv().await {
                 None => return,
-                Some(Input::Prompt(text)) => break text,
-                Some(Input::Reset) => shared.update(|s| {
-                    s.clear();
-                    s.phase(Phase::Idle);
-                    s.harness(None);
-                }),
+                Some(Input::Prompt(asked)) => break asked,
+                Some(Input::Reset) => {
+                    resume = None;
+                    shared.update(|s| {
+                        s.clear();
+                        s.phase(Phase::Idle);
+                        s.harness(None);
+                    });
+                }
                 Some(Input::Cancel | Input::Answer { .. }) => {}
             }
         };
@@ -285,6 +305,7 @@ async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs, always: Alwa
             ask_mode: preset.ask_mode.map(str::to_owned),
             mcp,
             always: Arc::clone(&always),
+            resume: resume.take(),
             start_within: START_WITHIN,
             answer_within: ANSWER_WITHIN,
             idle: IDLE,
@@ -296,10 +317,13 @@ async fn drive(app: AppHandle, shared: Arc<Shared>, inputs: Inputs, always: Alwa
                 s.phase(Phase::Idle);
                 s.harness(None);
             }),
-            Err(e) => shared.update(|s| {
-                s.phase(Phase::Failed { message: format!("{} stopped: {e}", preset.label) });
-                s.harness(None);
-            }),
+            Err(e) => {
+                resume = shared.session();
+                shared.update(|s| {
+                    s.phase(Phase::Failed { message: format!("{} stopped: {e}", preset.label) });
+                    s.harness(None);
+                });
+            }
         }
     }
 }
@@ -376,6 +400,12 @@ mod tests {
         remember(&mut odd, "claude:Bash");
         assert_eq!(odd, json!({ "options": { "cockpit": { "harness": "claude", "always": ["claude:Bash"] } }, "theme": "dark" }));
         assert!(always_allowed(&json!({ "options": { "cockpit": { "always": [" ", 3] } } })).is_empty());
+    }
+
+    #[test]
+    fn reads_replies_aloud_unless_turned_off() {
+        assert!(speaks_replies(&Value::Null));
+        assert!(!speaks_replies(&json!({ "options": { "cockpit": { "speakReplies": false } } })));
     }
 
     #[test]

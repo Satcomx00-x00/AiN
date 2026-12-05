@@ -70,7 +70,10 @@ Intelligent Terminal (June 2026).
      language detection (Whisper, SenseVoice). With no model downloaded, it falls back to the
      provider's STT.
    - Replies are **spoken by `tts` only when the request came by voice**. Otherwise they are only
-     shown.
+     shown. Phase 4 reads the turn's last message, its answer after the tool calls, without the
+     markdown (code blocks skipped, links read as their text), cut after a sentence at about 400
+     characters. Talking or typing stops it; nothing is read while `tts` has no voice set up; a
+     setting turns it off.
    - UI: the island **pill** shows the phase (listening, thinking, waiting for your yes). A click
      opens the **popup** with the full streamed reply.
 4. **Side effects need a yes.** AiN answers `session/request_permission` itself
@@ -100,6 +103,12 @@ Intelligent Terminal (June 2026).
 5. **One session per harness, reused.** The cockpit keeps the harness process and its session warm
    (`session/resume` when supported), so "et décale-le d'une heure" keeps context. The session
    is **reset after 10 minutes idle**, like `persona`'s `IDLE`.
+
+   Phase 4 settles when resume applies. The cockpit keeps the harness running between prompts,
+   so a session only needs resuming when the harness stopped mid-conversation: the next prompt
+   starts it again with `session/resume` (Claude Code and OpenCode both offer it), and the
+   conversation goes on. "New", a settings change and 10 minutes idle still start afresh. A
+   harness that can't resume, or no longer has the session, gets a new one; the transcript stays.
 6. **Plugins can't drive the cockpit yet.** A `needs: ["cockpit"]` SDK service ships only after
    store plugins are sandboxed (`island.version = 2`, ADR-0001 Action 3).
 

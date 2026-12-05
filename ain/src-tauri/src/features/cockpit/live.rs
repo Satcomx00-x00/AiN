@@ -6,7 +6,8 @@
 //!
 //! `real_harness_mcp` hands the harness a small MCP server (Node, written to a temp folder) the
 //! way the app does, with a secret token: its tool runs after a yes, then without asking once
-//! allowed for good.
+//! allowed for good. `real_harness_resume` ends a session, then picks it up in a new harness
+//! process with `session/resume`, as after a crash.
 
 use std::{
     collections::HashSet,
@@ -115,6 +116,7 @@ async fn real_harness() {
         ask_mode: preset.ask_mode.map(str::to_owned),
         mcp: Vec::new(),
         always: Default::default(),
+        resume: None,
         start_within: Duration::from_secs(60),
         answer_within: Duration::from_secs(30),
         idle: Duration::from_secs(600),
@@ -123,7 +125,7 @@ async fn real_harness() {
         "Create a file named hello.txt in the current directory containing exactly the text `hi from {id}` (no newline needed). Use your file-writing tool. Then reply with the single word DONE."
     );
     let t0 = Instant::now();
-    let run = tokio::spawn(session::run(agent, config, first, Arc::new(AsyncMutex::new(rx)), shared));
+    let run = tokio::spawn(session::run(agent, config, first.into(), Arc::new(AsyncMutex::new(rx)), shared));
     let (mut answered, mut asks) = (Vec::new(), Vec::new());
 
     println!("== 1. write, allowed");
@@ -223,13 +225,14 @@ async fn real_harness_mcp() {
         ask_mode: preset.ask_mode.map(str::to_owned),
         mcp: servers,
         always: Arc::clone(&always),
+        resume: None,
         start_within: Duration::from_secs(60),
         answer_within: Duration::from_secs(30),
         idle: Duration::from_secs(600),
     };
     let first =
         "Use the add_note tool of the notes MCP server to save the note `lunch at noon`. Do nothing else, then reply DONE.".to_owned();
-    let run = tokio::spawn(session::run(agent, config, first, Arc::new(AsyncMutex::new(rx)), shared));
+    let run = tokio::spawn(session::run(agent, config, first.into(), Arc::new(AsyncMutex::new(rx)), shared));
     let (mut answered, mut asks) = (Vec::new(), Vec::new());
 
     println!("== 1. MCP tool, allowed once");
@@ -264,4 +267,57 @@ async fn real_harness_mcp() {
     println!("notes: {saved:?}");
     assert_eq!(saved.lines().collect::<Vec<_>>(), ["lunch at noon", "dinner at eight"]);
     assert_eq!(asks.len(), before, "no card once allowed for good");
+}
+
+/// Picks a session up again in a new harness process, as after a crash: the context survives.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn real_harness_resume() {
+    let id = std::env::var("AIN_LIVE").unwrap_or_else(|_| "claude".into());
+    let preset = harness::preset(&id).expect("preset");
+    let exts = harness::executable_extensions();
+    let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+    let path: Option<OsString> = std::env::var_os("PATH");
+    let program = harness::find(preset.program, path.as_deref(), &exts).expect("harness on PATH");
+    let cwd = std::env::temp_dir().join(format!("ain-cockpit-resume-{id}"));
+    let _ = std::fs::remove_dir_all(&cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    let config = |resume| Config {
+        harness: id.clone(),
+        cwd: cwd.clone(),
+        policy: Policy::default(),
+        ask_mode: preset.ask_mode.map(str::to_owned),
+        mcp: Vec::new(),
+        always: Default::default(),
+        resume,
+        start_within: Duration::from_secs(60),
+        answer_within: Duration::from_secs(30),
+        idle: Duration::from_secs(600),
+    };
+    let launch = || AcpAgent::new(AcpAgentConfig::new(program.clone()).args(preset.args.iter().copied()).envs(preset.env.iter().copied()));
+    let session = |first: &str, resume| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let log = Arc::new(Log::default());
+        let shared = Shared::new(Arc::clone(&log) as Arc<dyn Sink>);
+        let run = tokio::spawn(session::run(launch(), config(resume), first.into(), Arc::new(AsyncMutex::new(rx)), Arc::clone(&shared)));
+        (tx, log, shared, run)
+    };
+
+    println!("== 1. a word to remember");
+    let (tx, log, shared, run) = session("Remember the code word PAMPLEMOUSSE. Reply only OK.", None);
+    settle(&log, &tx, false, &mut Vec::new(), &mut Vec::new()).await;
+    dump(&log.last());
+    let first = shared.session().expect("a session");
+    tx.send(Input::Reset).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(20), run).await;
+
+    println!("== 2. a new process, the same session ({})", first.0);
+    let (tx, log, shared, run) = session("What was the code word? Reply with the word only.", Some(first.clone()));
+    let v = settle(&log, &tx, false, &mut Vec::new(), &mut Vec::new()).await;
+    dump(&v);
+    tx.send(Input::Reset).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(20), run).await;
+    assert_eq!(shared.session(), Some(first), "resumed, not a new session");
+    let said = v.entries.iter().filter_map(|e| if let Entry::Agent { text } = e { Some(text.as_str()) } else { None }).collect::<String>();
+    assert!(said.to_uppercase().contains("PAMPLEMOUSSE"), "the context survived: {said}");
 }

@@ -22,7 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::{
     FEATURE,
     model::{Confirm, Phase, Voice},
-    session::{Input, Shared},
+    session::{Input, Prompt, Shared},
     voice,
 };
 use crate::{
@@ -112,7 +112,7 @@ impl Talk {
     fn deliver(&self, heard: &str) {
         let (voice, input) = match route(&self.shared.phase(), heard) {
             Heard::Nothing => (Voice::Off, None),
-            Heard::Prompt(text) => (Voice::Off, Some(Input::Prompt(text))),
+            Heard::Prompt(text) => (Voice::Off, Some(Input::Prompt(Prompt::spoken(text)))),
             Heard::Answer { id, allow } => (Voice::Off, Some(Input::Answer { id, allow })),
             Heard::Unanswered(heard) => (Voice::Unanswered { heard }, None),
         };
@@ -152,6 +152,8 @@ impl Mic {
     }
 
     fn press(&mut self, talk: &Talk) {
+        // Talking interrupts a reply being read, as typing does.
+        let _ = crate::features::tts::hush(&talk.app);
         if cancels(&talk.shared.phase()) {
             let _ = talk.inputs.send(Input::Cancel);
             return;

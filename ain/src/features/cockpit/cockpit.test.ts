@@ -298,6 +298,7 @@ describe("in Settings", () => {
       ["talk", "Ctrl+Alt+KeyJ", "action"],
     ]);
     expect(cockpit.options?.keywords.default).toEqual(KEYWORDS);
+    expect(cockpit.options?.speakReplies.default).toBe(true);
     expect(cockpit.sample?.({} as never)).toMatchObject({ mark: "eq" });
   });
 });
