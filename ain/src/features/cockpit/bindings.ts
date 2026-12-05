@@ -42,7 +42,7 @@ export type Ask = {
 	title: string,
 	/**
 	 *  The tool's name (`Write`, `mcp__calendar__create_event`) when it may be allowed for good:
-	 *  the harness named it and a spoken yes may confirm it.
+	 *  the harness named it, and it doesn't delete, match a destructive keyword or run code.
 	 */
 	name: string | null,
 	/**  ACP's tool kind, e.g. "edit", "delete", "other". */
