@@ -220,7 +220,11 @@ mod tests {
         assert!(asked.starts_with("POST /v1/chat/completions "), "{asked}");
         // The body's messages, whatever order serde_json keeps their keys in (`preserve_order` is on for ACP).
         let body: serde_json::Value = serde_json::from_str(asked.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap();
-        assert_eq!(body["messages"], json!([{ "role": "system", "content": "Fix it" }, { "role": "user", "content": "hello there" }]), "{asked}");
+        assert_eq!(
+            body["messages"],
+            json!([{ "role": "system", "content": "Fix it" }, { "role": "user", "content": "hello there" }]),
+            "{asked}"
+        );
     }
 
     #[test]
