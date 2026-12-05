@@ -111,7 +111,7 @@ describe("opening and closing", () => {
     const $ = <E extends HTMLElement>(sel: string) => island.el.querySelector<E>(sel)!;
     $("#tab-more").click();
     expect([$("#panel-more").hidden, $("#tab-more").getAttribute("aria-selected")]).toEqual([false, "true"]);
-    expect([...island.el.querySelectorAll<HTMLElement>(".more-item")].map((b) => b.dataset.id)).toEqual(["spelling", "persona", "notifications"]);
+    expect([...island.el.querySelectorAll<HTMLElement>(".more-item")].map((b) => b.dataset.id)).toEqual(["spelling", "persona", "cockpit", "notifications"]);
     $(".more-item[data-id=notifications]").click();
     expect([$("#panel-more").hidden, $("#panel-notifications").hidden, $("#tab-more").getAttribute("aria-selected")]).toEqual([true, false, "true"]);
     expect($(".tabs").style.getPropertyValue("--i")).toBe("10");

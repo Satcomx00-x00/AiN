@@ -48,11 +48,6 @@ const MAX_SECONDS: f32 = 300.0;
 /// The model takes about 1 GB of memory; it is let go after this long unused.
 const KEEP_WARM: Duration = Duration::from_secs(10 * 60);
 
-/// The microphone the settings pick, or `None` for the system's default one.
-pub fn chosen_microphone(settings: &Value) -> Option<String> {
-    settings::option(settings, FEATURE, "microphone").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum Phase {
@@ -245,9 +240,9 @@ mod tests {
     #[test]
     fn reads_the_chosen_microphone() {
         let with = |id: &str| serde_json::json!({ "options": { "dictation": { "microphone": id } } });
-        assert_eq!(chosen_microphone(&with("wasapi:{0.0.1}")).as_deref(), Some("wasapi:{0.0.1}"));
-        assert_eq!(chosen_microphone(&with("")), None, "empty means the system's default");
-        assert_eq!(chosen_microphone(&serde_json::json!({})), None);
+        assert_eq!(microphone::chosen(&with("wasapi:{0.0.1}")).as_deref(), Some("wasapi:{0.0.1}"));
+        assert_eq!(microphone::chosen(&with("")), None, "empty means the system's default");
+        assert_eq!(microphone::chosen(&serde_json::json!({})), None);
     }
 
     #[test]

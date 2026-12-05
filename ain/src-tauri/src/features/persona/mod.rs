@@ -28,7 +28,6 @@ use tauri::{AppHandle, Manager, State, Wry, plugin::TauriPlugin};
 use tauri_specta::Event;
 
 use self::local::{Launch, Local, LocalInfo, Place};
-use super::dictation;
 use crate::common::{download, live::Live, lock, microphone, speakers, worker::Worker};
 use crate::{
     Res, platform,
@@ -212,7 +211,7 @@ impl Line {
         };
         let place = place(&current, &shared.models);
         let mic = microphone::Captured::default();
-        let (mic_stream, mic_rate) = match microphone::open(dictation::chosen_microphone(&current).as_deref(), Arc::clone(&mic)) {
+        let (mic_stream, mic_rate) = match microphone::open(microphone::chosen(&current).as_deref(), Arc::clone(&mic)) {
             Ok(s) => s,
             Err(message) => return fail(message),
         };

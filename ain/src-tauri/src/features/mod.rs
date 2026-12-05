@@ -4,6 +4,7 @@
 //! reports "unsupported" instead of failing.
 
 pub mod clipboard;
+pub mod cockpit;
 pub mod dictation;
 pub mod media;
 pub mod palette;
@@ -31,4 +32,5 @@ pub fn register(app: Builder<Wry>) -> Builder<Wry> {
         .plugin(transcript::init())
         .plugin(persona::init())
         .plugin(spelling::init())
+        .plugin(cockpit::init())
 }

@@ -111,7 +111,7 @@ impl Mic {
             return;
         }
         let captured = Arc::new(Mutex::new(Vec::new()));
-        let chosen = super::chosen_microphone(&settings);
+        let chosen = microphone::chosen(&settings);
         let (stream, rate) = match microphone::open(chosen.as_deref(), Arc::clone(&captured)) {
             Ok(s) => s,
             Err(message) => return shared.publish(app, Phase::Error { message }),

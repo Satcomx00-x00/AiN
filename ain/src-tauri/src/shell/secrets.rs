@@ -87,6 +87,19 @@ pub fn secret(plugin: &str, key: &str) -> Res<Option<String>> {
     read(&System, plugin, key)
 }
 
+/// Saves a feature's own secret from its backend (an empty value removes it), and tells the
+/// windows it changed.
+pub fn save(app: &AppHandle, plugin: &str, key: &str, value: &str) -> Res<()> {
+    write(&System, plugin, key, value)?;
+    SecretChanged { plugin: plugin.into(), key: key.into() }.emit(app)?;
+    Ok(())
+}
+
+/// Which of a feature's `keys` have a secret saved, without reading them out.
+pub fn saved_of(plugin: &str, keys: &[String]) -> Res<Vec<bool>> {
+    saved(&System, plugin, keys)
+}
+
 /// Saves `value`, or removes the secret when it is empty.
 fn write(vault: &dyn Vault, plugin: &str, key: &str, value: &str) -> Res<()> {
     let account = account(plugin, key)?;

@@ -147,6 +147,24 @@ fn speak(tts: State<'_, Tts>, text: String) -> Res<()> {
     tts.worker.send(Request::Say(text))
 }
 
+/// Reads `text` aloud for another feature (the cockpit's replies), with the voice the user picked;
+/// nothing when reading isn't set up.
+pub fn say(app: &AppHandle, text: &str) -> Res<()> {
+    let Some(tts) = app.try_state::<Tts>() else { return Ok(()) };
+    let engine = crate::shell::providers::chosen(&settings::current(app), FEATURE);
+    let ready = match engine {
+        Ok(crate::shell::providers::Engine::Local) => tts.shared.models.ready(),
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    if ready { tts.worker.send(Request::Say(text.to_owned())) } else { Ok(()) }
+}
+
+/// Stops reading, e.g. because the user started talking.
+pub fn hush(app: &AppHandle) -> Res<()> {
+    app.try_state::<Tts>().map_or(Ok(()), |tts| tts.worker.send(Request::Stop))
+}
+
 /// Starts downloading the model in the background; progress arrives as `ModelChanged` events.
 #[tauri::command]
 #[specta::specta]
