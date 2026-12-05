@@ -1,6 +1,6 @@
 # ADR-0002: A voice cockpit over any agent harness, through ACP
 
-Date: 2026-12-05 · Status: Proposed · Deciders: Satcom
+Date: 2026-12-05 · Status: Accepted · Deciders: Satcom (choices settled in a design review, 2026-12-05)
 
 ## Context
 
@@ -48,33 +48,54 @@ Intelligent Terminal (June 2026).
 1. **AiN is an ACP client.** A new vertical slice `features/cockpit` spawns the user's chosen
    harness as a child process and talks ACP over its stdio, with the official Rust SDK
    [`agent-client-protocol`](https://crates.io/crates/agent-client-protocol) (5.6.x, crates.io →
-   air-gap OK). AiN never calls a model itself for the cockpit; the harness does.
+   air-gap OK). AiN never calls a model itself for the cockpit; the harness does, for every
+   request (no local intents for now).
+   - **One harness is active at a time**, picked in Settings. On first run AiN detects the
+     installed ones (on `PATH`) and preselects Claude Code if it is there. Routing by voice
+     ("demande à Codex…") is deferred.
+   - **Adapters must be installed globally** (`claude-agent-acp`, `codex-acp`). AiN never runs
+     `npx` and downloads nothing; when one is missing it shows the install command.
+   - **Working directory:** `~/AiN/cockpit` by default (no code in it), changeable in Settings.
 2. **AiN does not speak MCP.** It owns a list of MCP servers (Settings → Cockpit) and passes it in
-   `session/new.mcpServers`, so one list serves every harness. Headers/env holding tokens are read
-   from `shell::secrets` at spawn time and never written to `settings.json` (the ACP spec says
-   the same). Harness-native MCP config keeps working; ours is added on top.
+   `session/new.mcpServers`. That list is **added to** the harness's own MCP config, which AiN
+   neither imports nor shows. Headers/env holding tokens are read from `shell::secrets` at spawn
+   time and never written to `settings.json` (the ACP spec says the same).
 3. **Voice reuses the speech pipeline.** Hold the shortcut → microphone → `chunk::Chunker` →
    `speech::Recognizer` → **sink = cockpit** (a third sink beside delivery and transcript).
-   Answers are spoken by `tts` when "speak replies" is on, and shown in the island.
-4. **Side effects need a yes.** AiN answers `session/request_permission` itself:
-   - `read`, `search`, `think`, `fetch` → auto-allow (setting, default on);
-   - `edit`, `delete`, `move`, `execute`, `other` → a confirmation card in the island with the
-     tool title and its arguments, answered by click **or by voice** ("oui"/"non", matched on a
-     tiny local grammar, not the LLM); timeout → `reject_once`;
-   - `allow_always` is offered only per tool name and stored per harness, revocable in Settings.
+   - STT is **local first**: the dictation's sherpa-onnx model, multilingual with automatic
+     language detection (Whisper, SenseVoice). With no model downloaded, it falls back to the
+     provider's STT.
+   - Replies are **spoken by `tts` only when the request came by voice**. Otherwise they are only
+     shown.
+   - UI: the island **pill** shows the phase (listening, thinking, waiting for your yes). A click
+     opens the **popup** with the full streamed reply.
+4. **Side effects need a yes.** AiN answers `session/request_permission` itself
+   (`PermissionPolicy`, pure and unit-tested):
+
+   | Tool call | Answer |
+   | --- | --- |
+   | `read`, `search`, `think`, `fetch` | auto-allow (setting, default on) |
+   | `edit`, `move`, or `execute`/`other` that creates or changes something | card, confirmed by **voice** ("oui"/"non", a tiny local grammar, not the LLM) **or click** |
+   | `delete`, or a tool whose name matches the **destructive keywords** (`send`, `delete`, `remove`, `pay`, …, editable in Settings) | card, confirmed **by click only** |
+   | `other` tool matching nothing known | card, **click only** |
+   | no answer after **30 s** | `reject_once`, and a toast says the action was cancelled |
+
+   `allow_always` is offered only per tool name and stored per harness, revocable in Settings.
    Push-to-talk again while a turn runs → `session/cancel`.
 5. **One session per harness, reused.** The cockpit keeps the harness process and its session warm
-   (`session/resume` when supported) so "et décale-le d'une heure" keeps context; idle timeout
-   like `persona`'s `IDLE`.
+   (`session/resume` when supported), so "et décale-le d'une heure" keeps context. The session
+   is **reset after 10 minutes idle**, like `persona`'s `IDLE`.
+6. **Plugins can't drive the cockpit yet.** A `needs: ["cockpit"]` SDK service ships only after
+   store plugins are sandboxed (`island.version = 2`, ADR-0001 Action 3).
 
 ### Shape
 
 ```text
 features/cockpit/                        (Rust slice; knows no other feature)
   mod.rs        Phase, commands, events (listed in manifest.rs), worker loop
-  harness.rs    HarnessSpec { id, command, args, env } + presets; spawn/kill  ── port: trait Harness
+  harness.rs    HarnessSpec { id, command, args, env } + presets; detect on PATH; spawn/kill  ── port: trait Harness
   client.rs     impl acp::Client: on session_update, request_permission, (no fs/terminal caps)
-  policy.rs     PermissionPolicy: ToolKind → Decision (pure, unit-tested)
+  policy.rs     PermissionPolicy: (ToolKind, tool name, keywords) → Auto | Voice | Click (pure)
   mcp.rs        McpServerSpec (stdio | http) → acp::McpServer, secrets resolved late
   voice.rs      yes/no grammar for confirmations (pure)
 src/features/cockpit/  service.ts port, island glance (phase, transcript, streaming reply),
@@ -95,10 +116,11 @@ src/features/cockpit/  service.ts port, island glance (phase, transcript, stream
 | Phase | Ships | Done when |
 | --- | --- | --- |
 | 0 | This ADR | merged |
-| 1 | `features/cockpit` text-only: pick harness preset, type a prompt in the popup, stream the reply, permission cards | Claude Code, Codex and OpenCode each answer a prompt; fake-agent tests for policy, cancel, crash/restart |
+| 1 | `features/cockpit` text-only: detect harnesses, type a prompt in the popup, stream the reply, permission cards (click), 30 s timeout | Claude Code, Codex and OpenCode each answer a prompt; fake-agent tests for policy, cancel, crash/restart |
 | 2 | Voice in: hold-to-talk shortcut `cockpit.talk` → speech pipeline → prompt; voice yes/no on cards | a calendar event is created by voice, after a spoken "oui" |
-| 3 | MCP passthrough UI: server list, secrets in keyring, per-harness `allow_always` | same Google Calendar MCP works under two harnesses with no harness-side config |
-| 4 | Voice out (tts), session resume, idle shutdown, plugin SDK hook (`needs: ["cockpit"]`) so plugins can send prompts | ≥ 1 week of daily use |
+| 3 | MCP passthrough UI: server list, secrets in keyring, destructive keywords, per-harness `allow_always` | same Google Calendar MCP works under two harnesses with no harness-side config |
+| 4 | Voice out (tts, voice requests only), session resume, 10 min idle reset | ≥ 1 week of daily use |
+| 5 | Plugin SDK service `needs: ["cockpit"]`, after the plugin sandbox (`island.version = 2`) | a sandboxed plugin sends a prompt and gets the confirmation flow |
 
 ## Consequences
 
@@ -106,8 +128,8 @@ src/features/cockpit/  service.ts port, island glance (phase, transcript, stream
   the ACP registry.
 - [+] One MCP list for all harnesses; tokens stay in the keyring.
 - [+] Fully local path possible: sherpa-onnx STT + a harness on a local model (OpenCode/Goose).
-- [-] Claude Code and Codex need adapters run through `npx`: Node must be on the user's machine,
-  and the air-gapped build is unaffected but an air-gapped **user** must pre-install them.
+- [-] Claude Code and Codex need adapters the user installs globally (Node required). The
+  air-gapped build is unaffected, and AiN never downloads them at run time.
 - [-] ACP over stdio only covers local agents; remote ACP (HTTP/WebSocket) is still a draft.
 - [-] Permission prompts depend on the harness asking: an agent in a "bypass" mode can act
   without asking. The cockpit forces the default/ask mode via `session/set_mode` when offered and
