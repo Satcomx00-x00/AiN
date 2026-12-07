@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.21.0](https://github.com/Satcomx00-x00/AiN/compare/v0.20.1..v0.21.0) - 2026-12-07
+
+### Features
+
+- **cockpit:** Drive Claude Code, Codex and OpenCode over ACP, by voice (ADR-0002) ([#71](https://github.com/Satcomx00-x00/AiN/pull/71)) ([26c9a37](https://github.com/Satcomx00-x00/AiN/commit/26c9a3781562e17424b0d165abab1fe9f0cb7498))
 ## [0.20.1](https://github.com/Satcomx00-x00/AiN/compare/v0.20.0..v0.20.1) - 2026-12-03
 
 ### Bug fixes
