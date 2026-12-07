@@ -2645,3 +2645,82 @@ kbd {
 .pill-inspector .seg button {
   white-space: nowrap;
 }
+
+/* ---------- Cockpit ---------- */
+
+.cp-harnesses {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cp-harnesses li[data-installed="false"] {
+  opacity: 0.7;
+}
+
+.cp-mcp-editor,
+.cp-always-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.cp-mcp-list,
+.cp-always {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: stretch;
+}
+
+.cp-mcp {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.cp-mcp-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cp-mcp-head .path-input:nth-of-type(1) {
+  flex: 0 0 9em;
+}
+
+.cp-mcp-head .path-input:nth-of-type(2) {
+  flex: 1;
+}
+
+.cp-secret {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.cp-problem {
+  color: var(--hot);
+}
+
+.cp-problem:empty {
+  display: none;
+}
+
+.cp-always li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

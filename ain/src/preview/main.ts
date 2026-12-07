@@ -26,6 +26,7 @@ import type { WindowPort } from "../shell/window";
 import { memoryClipboard } from "../features/clipboard/service";
 import type { Track } from "../features/media/service";
 import { idlePalette } from "../features/palette/service";
+import { idleCockpit } from "../features/cockpit/service";
 import { idleZones } from "../features/zones/service";
 import { noOAuth } from "../shell/oauth";
 import { noAi } from "../shell/ai";
@@ -80,6 +81,7 @@ const fake: Services = {
   ai: noAi,
   providers: memoryProviders(),
   palette: idlePalette,
+  cockpit: idleCockpit,
   zones: idleZones,
   stats: {
     stats: async () => {

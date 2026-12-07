@@ -2,7 +2,7 @@
 
 AiN is a Tauri app: a Rust backend talks to the OS, and a TypeScript frontend draws the island
 and its windows. The architecture decisions, and the rules below, are recorded in
-[ADR-0001](adr/0001-adopt-architecture-picks.md). Both sides are split the same way:
+[ADR-0001](adr/0001-adopt-architecture-picks.md) (the voice cockpit: [ADR-0002](adr/0002-voice-cockpit-over-acp.md)). Both sides are split the same way:
 
 | | Frontend (`ain/src`) | Backend (`ain/src-tauri/src`) |
 | --- | --- | --- |

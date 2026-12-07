@@ -8,9 +8,19 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use serde::Serialize;
+use serde_json::Value;
 use specta::Type;
 
 use super::{audio, lock};
+
+/// The microphone picked in Dictation's settings, which every feature that listens uses; `None`
+/// for the system's default one.
+pub fn chosen(settings: &Value) -> Option<String> {
+    crate::shell::settings::option(settings, "dictation", "microphone")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
 
 /// Mono samples captured at the microphone's rate, taken by whoever reads them.
 pub type Captured = Arc<Mutex<Vec<f32>>>;

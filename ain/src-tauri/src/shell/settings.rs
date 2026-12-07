@@ -78,6 +78,18 @@ fn set(app: AppHandle, store: State<'_, Store>, value: Raw) -> Res<()> {
     Ok(())
 }
 
+/// Changes the saved settings from a feature's backend (the cockpit remembering "always allow"),
+/// then tells every window, as a save from Settings does.
+pub fn update(app: &AppHandle, change: impl FnOnce(&mut Value)) -> Res<()> {
+    let store = app.try_state::<Store>().ok_or(Error::WorkerGone)?;
+    let _guard = store.lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut value = read(&store.path);
+    change(&mut value);
+    write(&store.path, &value)?;
+    SettingsChanged(Raw(value)).emit(app)?;
+    Ok(())
+}
+
 /// Takes the settings window somewhere, e.g. "widgets:dictation": a section, then a widget's card.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 pub struct Navigate(pub String);
