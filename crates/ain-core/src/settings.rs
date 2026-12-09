@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn greeting_ids_match_the_frontends_rule() {
+    fn greeting_ids_are_short_lowercase_words() {
         for ok in ["hello", "my-wave", "a1", &"a".repeat(32)] {
             assert!(valid_greeting(ok), "{ok}");
         }

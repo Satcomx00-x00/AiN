@@ -14,9 +14,71 @@ serde_json.workspace = true
 async-channel.workspace = true
 jiff = "0.2"
 raw-window-handle = "0.6"
+# Reads album art out of the `data:` URL the media feature gives.
+base64 = "0.23"
+# Decodes the tray icon and album art.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Paints the screenshot editor's drawings into the picture that is copied or saved.
+tiny-skia = "0.12"
+# Registers the commands' shortcuts with the system (X11 only on Linux: Wayland has no such thing).
+global-hotkey = "0.11"
+# The system's folder and file pickers, for the settings window (through the desktop portal on Linux: no GTK).
+rfd = "0.18"
+
+# The tray icon. Linux speaks StatusNotifierItem over D-Bus by itself: no GTK, which this app doesn't run.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
+# Shapes the island's input on X11, where GPUI has no call for it.
+x11rb = { version = "0.13", features = ["shape"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
 
+# Gives the Windows executable its icon.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [lints]
 workspace = true
+
+# Installers and packages, built by cargo-packager (`cargo packager --release`, from this folder):
+# NSIS on Windows, .deb and AppImage on Linux, .app and .dmg on macOS. The .rpm is built separately
+# (see [package.metadata.generate-rpm]).
+[package.metadata.packager]
+product-name = "AiN"
+identifier = "dev.satcom.ain"
+description = "A dynamic-island style widget bar for the desktop"
+copyright = "Copyright (c) 2026 Satcom"
+category = "Utility"
+publisher = "Satcom"
+homepage = "https://github.com/Satcomx00-x00/AiN"
+before-packaging-command = "cargo build --release --locked -p ain"
+binaries-dir = "../../target/release"
+out-dir = "../../target/packages"
+binaries = [{ path = "ain", main = true }]
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+# The PersonaPlex package the conversation feature installs: the app looks for it in its resources.
+resources = [{ src = "resources/personaplex/*.whl", target = "personaplex" }]
+
+# Per-user: no administrator prompt, which also lets the app update itself silently.
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+
+[package.metadata.packager.macos]
+# Why the app asks for the microphone, to control the music player, and so on.
+info-plist-path = "Info.plist"
+
+# The .rpm, built by cargo-generate-rpm from the release build (`cargo generate-rpm -p crates/ain`).
+[package.metadata.generate-rpm]
+name = "ain"
+summary = "A dynamic-island style widget bar for the desktop"
+assets = [
+    { source = "target/release/ain", dest = "/usr/bin/ain", mode = "755" },
+    { source = "crates/ain/resources/personaplex/*.whl", dest = "/usr/lib/ain/personaplex/", mode = "644" },
+    { source = "crates/ain/packaging/ain.desktop", dest = "/usr/share/applications/ain.desktop", mode = "644" },
+    { source = "crates/ain/icons/128x128.png", dest = "/usr/share/icons/hicolor/128x128/apps/ain.png", mode = "644" },
+    { source = "crates/ain/icons/32x32.png", dest = "/usr/share/icons/hicolor/32x32/apps/ain.png", mode = "644" },
+]

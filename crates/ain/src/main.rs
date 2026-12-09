@@ -7,10 +7,15 @@ mod app;
 mod config;
 mod draw;
 mod geometry;
+mod greeting;
 mod island;
 mod motion;
 mod options;
+mod settings;
+mod shortcuts;
+mod surfaces;
 mod theme;
+mod tray;
 mod ui;
 mod widget;
 mod widgets;
@@ -35,8 +40,18 @@ fn main() {
             std::process::exit(1);
         }
     };
-    gpui_kit::application().with_assets(app::Assets).run(move |cx| {
+    let application = gpui_kit::application().with_assets(app::Assets);
+    #[cfg(target_os = "linux")]
+    let application = match island::windowing() {
+        Some(request) => application.with_windowing(request),
+        None => application,
+    };
+    application.run(move |cx| {
+        // The component library the settings window is drawn with: before anything else.
+        gpui_kit::init(cx);
         cx.set_global(app::Ain::new(services));
         island::Island::open(cx);
+        tray::init(cx);
+        shortcuts::init(cx);
     });
 }

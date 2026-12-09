@@ -107,6 +107,12 @@ impl Shared {
     }
 }
 
+/// The voice models on offer, the default first: what the "model" option stores for each, and
+/// its download size in bytes, roughly.
+pub fn models() -> Vec<(&'static str, u64)> {
+    model::MODELS.iter().map(|model| (model.id, model.size)).collect()
+}
+
 /// Reading the selection out loud. `PhaseChanged` follows a reading; `ModelChanged` its voice.
 pub struct Tts {
     core: Core,

@@ -27,15 +27,15 @@ fn valid_key(key: &str) -> bool {
     (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// The credential's account name, or why the plugin or key can't name one.
-fn account(plugin: &str, key: &str) -> Res<String> {
-    if !valid_feature(plugin) {
-        return Err(Error::msg(format!("not a feature id: {plugin:?}")));
+/// The credential's account name, or why the feature or key can't name one.
+fn account(feature: &str, key: &str) -> Res<String> {
+    if !valid_feature(feature) {
+        return Err(Error::msg(format!("not a feature id: {feature:?}")));
     }
     if !valid_key(key) {
         return Err(Error::msg(format!("not an option key: {key:?}")));
     }
-    Ok(format!("{plugin}/{key}"))
+    Ok(format!("{feature}/{key}"))
 }
 
 /// Where secrets are kept: the system's credential store in the app, memory in tests.
@@ -74,13 +74,13 @@ impl Vault for System {
     }
 }
 
-fn read(vault: &dyn Vault, plugin: &str, key: &str) -> Res<Option<String>> {
-    vault.get(&account(plugin, key)?)
+fn read(vault: &dyn Vault, feature: &str, key: &str) -> Res<Option<String>> {
+    vault.get(&account(feature, key)?)
 }
 
 /// Saves `value`, or removes the secret when it is empty.
-fn write(vault: &dyn Vault, plugin: &str, key: &str, value: &str) -> Res<()> {
-    let account = account(plugin, key)?;
+fn write(vault: &dyn Vault, feature: &str, key: &str, value: &str) -> Res<()> {
+    let account = account(feature, key)?;
     let value = value.trim();
     if value.len() > MAX_LEN {
         return Err(Error::msg(format!("a secret is at most {MAX_LEN} characters")));
@@ -89,8 +89,8 @@ fn write(vault: &dyn Vault, plugin: &str, key: &str, value: &str) -> Res<()> {
 }
 
 /// Which of `keys` have a secret saved, in order.
-fn saved(vault: &dyn Vault, plugin: &str, keys: &[String]) -> Res<Vec<bool>> {
-    keys.iter().map(|key| read(vault, plugin, key).map(|v| v.is_some())).collect()
+fn saved(vault: &dyn Vault, feature: &str, keys: &[String]) -> Res<Vec<bool>> {
+    keys.iter().map(|key| read(vault, feature, key).map(|v| v.is_some())).collect()
 }
 
 /// A feature's secret, or `None` when none is saved. The credential store can wait on D-Bus or

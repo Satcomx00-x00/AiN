@@ -11,6 +11,7 @@ pub mod providers;
 pub mod renamed;
 pub mod secrets;
 pub mod settings;
+pub mod updater;
 
 pub use core::{Core, Event, Paths};
 pub use error::{Error, Res};
@@ -50,6 +51,7 @@ pub struct Services {
     pub media: features::media::Media,
     pub volume: features::volume::Volume,
     pub privacy: features::privacy::Privacy,
+    pub updates: std::sync::Arc<updater::Updates>,
     #[cfg(feature = "speech")]
     pub dictation: std::sync::Arc<features::dictation::Dictation>,
     #[cfg(feature = "speech")]
@@ -76,6 +78,7 @@ pub fn start(paths: Paths) -> Res<Services> {
         media: features::media::init(&core)?,
         volume: features::volume::init(&core)?,
         privacy: features::privacy::init(&core)?,
+        updates: updater::init(&core)?,
         #[cfg(feature = "speech")]
         dictation: features::dictation::init(&core)?,
         #[cfg(feature = "speech")]

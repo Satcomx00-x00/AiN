@@ -50,6 +50,41 @@ pub fn save(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     cx.update_global::<Ain, _>(|ain, _| ain.apply(next));
 }
 
+/// Opens the settings window, at `target` when given: a section, or "widgets:<widget id>" for a
+/// widget's card.
+pub fn open_settings(cx: &mut App, target: Option<&str>) {
+    crate::settings::open(cx, target);
+}
+
+/// How long quitting may take before the process is ended outright.
+const QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Quits the app entirely: every window closes, the tray icon goes, shortcuts are released and the
+/// process ends (background threads with it; helper processes are tied to it). If anything holds
+/// the app up, the process still ends after `QUIT_GRACE`.
+pub fn quit(cx: &mut App) {
+    let _ = std::thread::Builder::new().name("quit-deadline".into()).spawn(|| {
+        std::thread::sleep(QUIT_GRACE);
+        std::process::exit(0);
+    });
+    // The conversation's server holds the GPU: it goes with the app.
+    cx.global::<Ain>().services.persona.shut_down();
+    cx.quit();
+}
+
+/// Starts the app again and quits this one: after an update was installed, to run the new version.
+pub fn restart(cx: &mut App) {
+    match std::env::current_exe() {
+        Ok(exe) => {
+            if let Err(e) = std::process::Command::new(exe).spawn() {
+                eprintln!("ain: couldn't start again: {e}");
+            }
+        }
+        Err(e) => eprintln!("ain: couldn't find the app to start again: {e}"),
+    }
+    quit(cx);
+}
+
 /// The app's assets: its icons, which are drawn from markup kept beside what they stand for (see
 /// `ui::icon`), then whatever the component library ships.
 pub struct Assets;

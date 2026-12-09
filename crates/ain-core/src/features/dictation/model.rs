@@ -51,7 +51,7 @@ pub struct Model {
 
 const WHISPER_TOKENS: &str = "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126";
 
-/// Every model on offer; the first is the default. The ids match `src/plugins/dictation/models.ts`.
+/// Every model on offer; the first is the default. Their ids are what the settings store.
 pub const MODELS: &[Model] = &[
     Model {
         id: "parakeet-v3",

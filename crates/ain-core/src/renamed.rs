@@ -1,6 +1,6 @@
-//! The app was called "widget" (identifier `dev.satcom.widget`) before it became AiN. Its settings,
-//! plugins and downloaded speech models live in folders named after the identifier, and launching
-//! at login is registered under the old name: on the first start as AiN, both carry over.
+//! The app was called "widget" (identifier `dev.satcom.widget`) before it became AiN. Its settings
+//! and downloaded speech models live in folders named after the identifier, and launching at
+//! login is registered under the old name: on the first start as AiN, both carry over.
 
 use std::fs;
 use std::path::{Path, PathBuf};

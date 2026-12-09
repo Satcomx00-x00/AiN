@@ -17,3 +17,4 @@ entry = "bun x tsc -p ."
 pass_filenames = false
 files = { glob = ["**/*.ts", "tsconfig.json"] }
 include_deleted = true
+groups = ["tooling"]

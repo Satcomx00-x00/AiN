@@ -4,19 +4,53 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{App, Bounds, Pixels, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px, size};
+use gpui_kit::{App, Bounds, Pixels, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, point, px, size};
 
+use super::reveal::AutoHide;
 use crate::geometry::Size;
 
 /// The part of the window that takes the pointer: `size`, centered at the window's top.
 type Region = Arc<Mutex<Size>>;
+/// The Hidden style's rule, when that style is chosen.
+type Rule = Arc<Mutex<Option<AutoHide>>>;
+
+/// What the platform tells about the pointer, where it watches it itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows watches the cursor so far"))]
+pub enum Pointer {
+    /// It came over the pill (true) or left it (false).
+    Over(bool),
+    /// The auto-hide rule shows (true) or hides (false) the pill.
+    Shown(bool),
+}
 
 pub struct Native {
     region: Region,
     canvas: Size,
-    /// Whether the pointer is over the region, where the platform tells us itself; elsewhere the
-    /// view's own hover events say so.
-    pub hover: Option<async_channel::Receiver<bool>>,
+    rule: Rule,
+    /// Where the platform watches the pointer itself; elsewhere the view's own hover events say
+    /// when it is over the pill, and the pill never hides.
+    pub pointer: Option<async_channel::Receiver<Pointer>>,
+}
+
+/// How the app should reach the display, where there is a choice to make: call it before the app
+/// starts. On GNOME the island goes through XWayland, since a Wayland window there can be neither
+/// placed nor kept above others (GNOME has no layer-shell), while an X11 one can.
+#[cfg(target_os = "linux")]
+pub fn windowing() -> Option<gpui_kit::WindowingRequest> {
+    let mut environment = gpui_kit::GraphicalEnvironment::detect();
+    let gnome = environment
+        .current_desktop
+        .as_ref()
+        .and_then(|desktop| desktop.to_str())
+        .is_some_and(|desktop| desktop.split(':').any(|name| name.eq_ignore_ascii_case("gnome")));
+    let set = |value: &Option<std::ffi::OsString>| value.as_ref().is_some_and(|value| !value.is_empty());
+    if !(gnome && set(&environment.wayland_display) && set(&environment.x11_display)) {
+        return None;
+    }
+    environment.wayland_display = None;
+    os::X11.store(true, std::sync::atomic::Ordering::Relaxed);
+    Some(gpui_kit::WindowingRequest::Windowed(environment))
 }
 
 /// For trying a build beside an installed AiN: how much lower on the screen the island sits, in pixels.
@@ -35,7 +69,7 @@ pub fn options(cx: &App, canvas: Size) -> WindowOptions {
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        kind: WindowKind::PopUp,
+        kind: os::kind(),
         window_background: WindowBackgroundAppearance::Transparent,
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(left, top), size(px(canvas.width), px(canvas.height))))),
         app_id: Some("dev.satcom.ain".into()),
@@ -47,8 +81,20 @@ impl Native {
     /// Takes over the freshly opened window.
     pub fn attach(window: &mut Window, canvas: Size) -> Self {
         let region: Region = Arc::new(Mutex::new(Size { width: 0.0, height: 0.0 }));
-        let hover = os::attach(window, canvas, Arc::clone(&region));
-        Self { region, canvas, hover }
+        let rule = Rule::default();
+        let pointer = os::attach(window, canvas, Arc::clone(&region), Arc::clone(&rule));
+        Self { region, canvas, rule, pointer }
+    }
+
+    /// Hides the pill until the cursor rests on its spot, as `rule` says; `None` keeps it shown.
+    /// Only where the platform can watch the cursor: elsewhere nothing hides.
+    pub fn set_auto_hide(&self, rule: Option<AutoHide>) {
+        *self.rule.lock().unwrap_or_else(|e| e.into_inner()) = rule;
+    }
+
+    /// Finishes placing the window, once it is on screen: what can only be done to a mapped window.
+    pub fn settle(window: &mut Window) {
+        os::settle(window);
     }
 
     /// From now on, `region` (centered at the top) is where the island takes the pointer.
@@ -61,6 +107,7 @@ impl Native {
         let left = (self.canvas.width - region.width) / 2.0;
         let bounds: Bounds<Pixels> = Bounds::new(point(px(left), px(0.0)), size(px(region.width), px(region.height)));
         window.set_input_region(Some(&[bounds]));
+        os::shape(window, bounds);
     }
 }
 
@@ -68,7 +115,7 @@ impl Native {
 mod os {
     use std::time::Duration;
 
-    use gpui_kit::Window;
+    use gpui_kit::{Bounds, Pixels, Window, WindowKind};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{
         Foundation::{HWND, POINT, RECT},
@@ -84,8 +131,19 @@ mod os {
         },
     };
 
-    use super::Region;
-    use crate::geometry::Size;
+    use super::{Pointer, Region, Rule};
+    use crate::{geometry::Size, island::reveal::Reveal};
+
+    /// Above every window, without a taskbar button.
+    pub fn kind() -> WindowKind {
+        WindowKind::PopUp
+    }
+
+    /// Nothing to shape: the cursor is watched instead (see `attach`).
+    pub fn shape(_: &mut Window, _: Bounds<Pixels>) {}
+
+    /// Nothing more to place: `attach` put the window where it belongs.
+    pub fn settle(_: &mut Window) {}
 
     const POLL: Duration = Duration::from_millis(16);
     /// Extra pixels around the pill that still count as inside, so leaving it is seen before the
@@ -181,44 +239,168 @@ mod os {
         }
     }
 
-    pub fn attach(window: &mut Window, _: Size, region: Region) -> Option<async_channel::Receiver<bool>> {
+    pub fn attach(window: &mut Window, _: Size, region: Region, rule: Rule) -> Option<async_channel::Receiver<Pointer>> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::Win32(raw) = handle.as_raw() else { return None };
         let hwnd = raw.hwnd.get();
         bare(HWND(hwnd as *mut _));
         top_center(HWND(hwnd as *mut _));
-        let (hovered, hover) = async_channel::unbounded();
+        let (events, pointer) = async_channel::unbounded();
         // A click-through window gets no pointer events: watch the cursor instead, and say when
-        // it enters or leaves the pill.
+        // it enters or leaves the pill. A hidden pill lets every click through.
         let spawned = std::thread::Builder::new().name("island-pointer".into()).spawn(move || {
             let hwnd = HWND(hwnd as *mut _);
-            let mut over = None;
+            let (mut over, mut reveal) = (None, Reveal::default());
             loop {
                 std::thread::sleep(POLL);
                 let region = *region.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(now) = inside(hwnd, region) else { return };
+                let rule = *rule.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(on_spot) = inside(hwnd, region) else { return };
+                let next = reveal.step(rule, on_spot, std::time::Instant::now());
+                if next.shown != reveal.shown && events.send_blocking(Pointer::Shown(next.shown)).is_err() {
+                    return;
+                }
+                reveal = next;
+                let now = on_spot && reveal.shown;
                 if over != Some(now) {
                     over = Some(now);
                     set_click_through(hwnd, !now);
-                    if hovered.send_blocking(now).is_err() {
+                    if events.send_blocking(Pointer::Over(now)).is_err() {
                         return;
                     }
                 }
             }
         });
-        spawned.ok().map(|_| hover)
+        spawned.ok().map(|_| pointer)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod os {
-    use gpui_kit::Window;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::Region;
+    use gpui_kit::{
+        Bounds, Pixels, Window, WindowKind,
+        layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            shape::{ConnectionExt as _, SK, SO},
+            xproto::{AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, Rectangle},
+        },
+        rust_connection::RustConnection,
+    };
+
+    use super::{Pointer, Region, Rule};
     use crate::geometry::Size;
 
+    /// Set once the app was told to use X11 (see `windowing`), or runs in an X11 session.
+    pub static X11: AtomicBool = AtomicBool::new(false);
+
+    fn x11() -> bool {
+        X11.load(Ordering::Relaxed) || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
+    }
+
+    /// On Wayland only the compositor can put a window at the top of the screen, above the rest:
+    /// through layer-shell. On X11 an unmanaged window does it by itself.
+    pub fn kind() -> WindowKind {
+        if x11() {
+            return WindowKind::PopUp;
+        }
+        WindowKind::LayerShell(LayerShellOptions {
+            namespace: "ain".into(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP,
+            // Flush with the screen's edge, over any panel's reserved strip.
+            exclusive_zone: Some(gpui_kit::px(-1.0)),
+            exclusive_edge: None,
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::None,
+        })
+    }
+
+    /// The X11 window behind `window`, if it is one.
+    fn x11_window(window: &Window) -> Option<u32> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+            RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+            _ => None,
+        }
+    }
+
+    /// Makes `region` the only part of an X11 window that takes the pointer (its input shape).
+    /// A Wayland surface's input region was already set through GPUI.
+    pub fn shape(window: &mut Window, region: Bounds<Pixels>) {
+        let Some(id) = x11_window(window) else { return };
+        let scale = window.scale_factor();
+        let physical = |pixels: Pixels| (f32::from(pixels) * scale).round();
+        let rectangle = Rectangle {
+            x: physical(region.origin.x) as i16,
+            y: physical(region.origin.y) as i16,
+            width: physical(region.size.width) as u16,
+            height: physical(region.size.height) as u16,
+        };
+        let shaped = RustConnection::connect(None).map_err(|e| e.to_string()).and_then(|(connection, _)| {
+            connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[rectangle]).map_err(|e| e.to_string())?;
+            connection.flush().map_err(|e| e.to_string())
+        });
+        if let Err(e) = shaped {
+            eprintln!("ain: could not shape the island's input: {e}");
+        }
+    }
+
+    /// Where the desktop's usable area starts, in pixels from the screen's top: under a top panel
+    /// (GNOME's bar), which an unmanaged X11 window would otherwise cover.
+    fn panel_height(connection: &RustConnection, root: u32) -> Option<i32> {
+        let atom = connection.intern_atom(false, b"_NET_WORKAREA").ok()?.reply().ok()?.atom;
+        let area = connection.get_property(false, root, atom, AtomEnum::CARDINAL, 0, 4).ok()?.reply().ok()?;
+        // The work area of the first desktop: x, y, width, height.
+        let top = area.value32()?.nth(1)?;
+        i32::try_from(top).ok().filter(|top| *top > 0)
+    }
+
+    /// Moves an X11 island down below the desktop's top panel, if there is one.
+    fn clear_panel(window: &Window) -> Option<()> {
+        let id = x11_window(window)?;
+        let (connection, screen) = RustConnection::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?.root;
+        let top = panel_height(&connection, root)?;
+        connection.configure_window(id, &ConfigureWindowAux::new().y(top)).ok()?;
+        connection.flush().ok()
+    }
+
+    /// An X11 island goes below the desktop's top panel. Done once the window is mapped: until
+    /// then, where it was asked to open wins over any move.
+    pub fn settle(window: &mut Window) {
+        clear_panel(window);
+    }
+
     /// The window's input region does the work: nothing to watch.
-    pub fn attach(_: &mut Window, _: Size, _: Region) -> Option<async_channel::Receiver<bool>> {
+    pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule) -> Option<async_channel::Receiver<Pointer>> {
+        None
+    }
+}
+
+/// macOS, for now, has only what GPUI gives a pop-up window: it floats above other windows and
+/// reports its own hover, but takes the pointer over its whole canvas.
+#[cfg(not(any(windows, target_os = "linux")))]
+mod os {
+    use gpui_kit::{Bounds, Pixels, Window, WindowKind};
+
+    use super::{Pointer, Region, Rule};
+    use crate::geometry::Size;
+
+    pub fn kind() -> WindowKind {
+        WindowKind::PopUp
+    }
+
+    pub fn shape(_: &mut Window, _: Bounds<Pixels>) {}
+
+    pub fn settle(_: &mut Window) {}
+
+    pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule) -> Option<async_channel::Receiver<Pointer>> {
         None
     }
 }

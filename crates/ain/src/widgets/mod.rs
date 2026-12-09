@@ -6,6 +6,8 @@ pub mod dictation;
 pub mod media;
 pub mod persona;
 pub mod privacy;
+pub mod screenshot;
+mod speech_settings;
 pub mod stats;
 pub mod timer;
 pub mod tts;

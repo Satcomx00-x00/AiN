@@ -23,6 +23,22 @@ pub enum Mark {
     Rec,
 }
 
+/// A small picture drawn first in a glance, e.g. album art. Two are equal when they are the same picture.
+#[derive(Clone)]
+pub struct Art(pub std::sync::Arc<gpui_kit::RenderImage>);
+
+impl PartialEq for Art {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Art {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Art")
+    }
+}
+
 /// A widget's short status for a glance spot on the collapsed pill.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Glance {
@@ -33,6 +49,8 @@ pub struct Glance {
     pub spark: Option<Vec<f32>>,
     /// 0–1, drawn as a slim level bar.
     pub level: Option<f32>,
+    /// A small image drawn first, e.g. album art.
+    pub art: Option<Art>,
     pub mark: Option<Mark>,
     pub tone: Option<Tone>,
     /// Widens the collapsed pill while shown, like a live activity.
@@ -106,6 +124,9 @@ impl<W: Widget> Mounted for Entity<W> {
 /// Sets a widget up.
 pub type Mount = fn(&mut App) -> Box<dyn Mounted>;
 
+/// Builds a widget's own part of its Settings page, in the Settings window.
+pub type SettingsPanel = fn(&mut gpui_kit::Window, &mut App) -> AnyView;
+
 /// Something a widget can do on a global shortcut. Its full id is `<widget id>.<command id>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
@@ -138,13 +159,28 @@ pub struct Meta {
     pub options: &'static [Field],
     /// Actions on global shortcuts.
     pub commands: &'static [Command],
+    /// Extra controls for this widget's page in Settings, under its options: for setup an option
+    /// can't express, like downloading a model, and for the options marked `in_panel`.
+    pub settings_panel: Option<SettingsPanel>,
     pub mount: Mount,
 }
 
 impl Meta {
     /// A widget with no tab, no glance, no options and no commands yet: fill in what it has.
     pub const fn new(id: &'static str, label: &'static str, description: &'static str, icon: &'static str, mount: Mount) -> Self {
-        Self { id, label, description, icon, glance: false, tab: false, panel_height: None, options: &[], commands: &[], mount }
+        Self {
+            id,
+            label,
+            description,
+            icon,
+            glance: false,
+            tab: false,
+            panel_height: None,
+            options: &[],
+            commands: &[],
+            settings_panel: None,
+            mount,
+        }
     }
 }
 
@@ -176,6 +212,7 @@ pub const CATALOGUE: &[Meta] = &[
     widgets::media::META,
     widgets::volume::META,
     widgets::privacy::META,
+    widgets::screenshot::META,
     widgets::dictation::META,
     widgets::tts::META,
     widgets::persona::META,
@@ -195,7 +232,7 @@ mod tests {
         for (i, meta) in CATALOGUE.iter().enumerate() {
             assert!(is_id(meta.id), "{}", meta.id);
             assert!(CATALOGUE[..i].iter().all(|other| other.id != meta.id), "{} twice", meta.id);
-            assert!(meta.glance || meta.tab, "{} shows nowhere", meta.id);
+            assert!(meta.glance || meta.tab || !meta.commands.is_empty(), "{} shows nowhere and does nothing", meta.id);
         }
     }
 }

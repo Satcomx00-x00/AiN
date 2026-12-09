@@ -29,6 +29,8 @@ ureq = "3.4.2"
 base64 = "0.23"
 # Multipart boundaries for the AI providers' uploads.
 getrandom = "0.3"
+# Checks the release host for a newer version, verifies its signature and installs it.
+cargo-packager-updater = "0.2"
 # Speech recognition for dictation and speech synthesis for read aloud, from prebuilt static
 # libraries (Windows, Linux and macOS x64).
 sherpa-onnx = { version = "1.13.8", optional = true }

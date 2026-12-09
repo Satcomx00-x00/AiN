@@ -34,9 +34,14 @@ pub enum Kind {
         placeholder: &'static str,
     },
     /// A color, as "#rrggbb".
+    #[allow(dead_code, reason = "no built-in widget has a color option yet; Settings already draws one")]
     Color(&'static str),
     /// A folder on disk; "" means the widget's default location.
     Folder {
+        placeholder: &'static str,
+    },
+    /// A list of short texts (app names…), stored as an array: each trimmed, none empty, none twice.
+    List {
         placeholder: &'static str,
     },
 }
@@ -88,7 +93,34 @@ impl Field {
                 .map_or_else(|| default.to_string(), str::to_ascii_lowercase)
                 .into(),
             Kind::Folder { .. } => stored.and_then(Value::as_str).map_or("", str::trim).into(),
+            Kind::List { .. } => stored.filter(|stored| stored.is_array()).map_or_else(Vec::new, |stored| listed(Some(stored))).into(),
         }
+    }
+}
+
+/// `texts` as a list keeps them: each trimmed, without the empty ones and those already there.
+fn tidy<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for text in texts.map(str::trim) {
+        if !text.is_empty() && !list.iter().any(|known| known == text) {
+            list.push(text.to_string());
+        }
+    }
+    list
+}
+
+/// A list as typed in Settings, one text per line.
+pub fn typed_list(typed: &str) -> Vec<String> {
+    tidy(typed.lines())
+}
+
+/// A stored list, however it was saved: an array of texts, or one text holding them on lines or
+/// between commas, as versions before the list kind saved it. Anything else is an empty list.
+pub fn listed(stored: Option<&Value>) -> Vec<String> {
+    match stored {
+        Some(Value::Array(list)) => tidy(list.iter().filter_map(Value::as_str)),
+        Some(Value::String(text)) => tidy(text.split(['\n', ','])),
+        _ => Vec::new(),
     }
 }
 
@@ -130,6 +162,32 @@ mod tests {
         assert_eq!(color.value(Some(&json!("#FFAA00"))), json!("#ffaa00"));
         assert_eq!(color.value(Some(&json!("orange"))), json!("#0a84ff"));
         assert_eq!(Field::new("key", "Key", Kind::Secret { placeholder: "" }).value(Some(&json!("leaked"))), json!(""));
+    }
+
+    #[test]
+    fn a_stored_list_is_kept_tidy_and_anything_else_is_an_empty_list() {
+        let apps = Field::new("ignore", "Ignored apps", Kind::List { placeholder: "App name" });
+        assert_eq!(apps.value(Some(&json!(["OBS", " Zoom ", "", 3, "OBS"]))), json!(["OBS", "Zoom"]));
+        assert_eq!(apps.value(Some(&json!([]))), json!([]));
+        assert_eq!(apps.value(Some(&json!("OBS\nZoom"))), json!([]), "a text is not a list");
+        assert_eq!(apps.value(Some(&json!({ "0": "OBS" }))), json!([]));
+        assert_eq!(apps.value(None), json!([]));
+    }
+
+    #[test]
+    fn reads_a_typed_list_one_text_per_line() {
+        assert_eq!(typed_list(" NVIDIA Broadcast \r\n\nOBS\nZoom, Inc.\nOBS\n"), ["NVIDIA Broadcast", "OBS", "Zoom, Inc."]);
+        assert!(typed_list("  \n\n").is_empty());
+    }
+
+    #[test]
+    fn reads_a_list_saved_as_an_array_or_as_the_text_it_used_to_be() {
+        assert_eq!(listed(Some(&json!(["OBS", " Zoom ", "", 3, "OBS"]))), ["OBS", "Zoom"]);
+        assert_eq!(listed(Some(&json!(" NVIDIA Broadcast \n\nOBS, Zoom\nOBS"))), ["NVIDIA Broadcast", "OBS", "Zoom"]);
+        assert!(listed(None).is_empty() && listed(Some(&json!(true))).is_empty());
+        // What Settings saves is what it shows again.
+        let saved = Value::from(typed_list("OBS\nZoom"));
+        assert_eq!(listed(Some(&saved)), ["OBS", "Zoom"]);
     }
 
     #[test]

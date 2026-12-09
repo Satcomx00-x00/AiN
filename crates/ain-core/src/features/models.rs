@@ -60,11 +60,11 @@ pub fn installed_in<M: Downloadable>(models: &'static [M], base: &Path) -> Vec<&
 /// The chosen model's status, the folder it is (or would be) stored in, and which models are downloaded.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelInfo {
-    model: &'static str,
-    dir: String,
-    installed: Vec<&'static str>,
+    pub model: &'static str,
+    pub dir: String,
+    pub installed: Vec<&'static str>,
     #[serde(flatten)]
-    status: Status,
+    pub status: Status,
 }
 
 /// Which model the settings pick, and the models folder it goes in.

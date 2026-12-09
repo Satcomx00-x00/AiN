@@ -24,7 +24,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use self::local::{Launch, Local, LocalInfo, Place};
+use self::local::{Launch, Local, Place};
+pub use self::local::{LocalInfo, Setup, Weights};
 use super::{dictation, download, live::Live, lock, microphone, speakers, worker::Worker};
 use crate::{
     Core, Event, Res, platform,

@@ -176,6 +176,12 @@ fn paste_copied() -> bool {
     false
 }
 
+/// The speech models on offer, the default first: what the "model" option stores for each, and
+/// its download size in bytes.
+pub fn models() -> Vec<(&'static str, u64)> {
+    model::MODELS.iter().map(|model| (model.id, model.total_size())).collect()
+}
+
 /// The microphones connected now. Listing devices can take a moment: call it off the main thread.
 pub fn microphones() -> Vec<Microphone> {
     microphone::list()

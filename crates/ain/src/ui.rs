@@ -1,8 +1,8 @@
 //! What the island's views are drawn with: its colors, and the few elements every widget shares.
 
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Svg, div, px, relative, rgb, svg,
+    App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString, Stateful, Styled, Svg, div,
+    px, relative, rgb, svg,
 };
 
 use crate::{app::Ain, theme::Palette};
@@ -33,7 +33,6 @@ pub fn faded(rgb_value: u32, alpha: f32) -> Hsla {
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub palette: Palette,
-    pub bg: Hsla,
     pub fg: Hsla,
     /// Secondary text.
     pub muted: Hsla,
@@ -57,7 +56,6 @@ impl Look {
     pub fn new(palette: Palette) -> Self {
         Self {
             palette,
-            bg: color(palette.bg),
             fg: color(palette.fg),
             muted: mix(palette.fg, palette.bg, 0.55),
             faint: faded(palette.fg, 0.06),
@@ -96,10 +94,10 @@ pub fn icon_document(markup: &str) -> String {
     )
 }
 
-/// A button as the panels draw them: a rounded chip that lights up under the pointer. Give it
-/// content and an `on_click`.
+/// A button as the panels draw them: a rounded chip. Give it content, an `on_click`, and its
+/// look under the pointer with `.hover(..)` (`look.hover` is the usual fill): GPUI takes one
+/// hover style per element, so the caller sets it.
 pub fn button(id: impl Into<ElementId>, look: &Look) -> Stateful<Div> {
-    let hover = look.hover;
     div()
         .id(id)
         .flex()
@@ -112,7 +110,6 @@ pub fn button(id: impl Into<ElementId>, look: &Look) -> Stateful<Div> {
         .rounded(px(10.0))
         .bg(look.track)
         .cursor_pointer()
-        .hover(move |button| button.bg(hover))
 }
 
 /// A round button, `size` across: transport controls, the timer's start.

@@ -1,0 +1,537 @@
+//! Settings → Widgets: everything the island can show, and one page per widget with its options,
+//! drawn from the fields the widget declares, then the widget's own panel when it has one.
+
+use ain_core::secrets;
+use gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window,
+    component::{
+        ActiveTheme, Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        switch::Switch,
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder,
+};
+use serde_json::Value;
+
+use super::{
+    controls::{Choice, Edit, Number, Picker, TextBox, badge, caption, card, color_field, group, note, page, row, tile, wide_row},
+    layout::Spot,
+};
+use crate::{
+    app::{self, Ain},
+    config,
+    options::{Field, Kind, listed, number_problem, typed_list},
+    theme::typed_hex,
+    ui,
+    widget::{CATALOGUE, Meta},
+};
+
+const CHEVRON: &str = r#"<path d="M6.5 4 10.5 8l-4 4"/>"#;
+
+/// Where the layout shows a widget, by its lists' short names ("Left", "Right", "Tabs").
+pub fn places_of(layout: &config::Layout, id: &str) -> Vec<&'static str> {
+    let short = |spot: Spot| match spot {
+        Spot::Left => "Left",
+        Spot::Right => "Right",
+        Spot::Tabs => "Tabs",
+    };
+    Spot::ALL.into_iter().filter(|spot| spot.ids(layout).iter().any(|placed| placed == id)).map(short).collect()
+}
+
+/// Where the island shows a widget, in words.
+pub fn placed_text(layout: &config::Layout, id: &str) -> String {
+    let placed: Vec<&str> =
+        Spot::ALL.into_iter().filter(|spot| spot.ids(layout).iter().any(|placed| placed == id)).map(Spot::title).collect();
+    if placed.is_empty() { "Not on the island yet: add it in Layout.".into() } else { placed.join(" · ") }
+}
+
+/// A typed number as the field takes it, or what is wrong with it.
+pub fn typed_number(kind: Kind, typed: &str) -> Result<f64, String> {
+    let value = typed.trim().replace(',', ".").parse::<f64>().unwrap_or(f64::NAN);
+    match number_problem(kind, value) {
+        Some(problem) => Err(problem),
+        None => Ok(value),
+    }
+}
+
+/// A number as its box shows it: whole numbers without a fraction.
+fn shown_number(value: f64) -> String {
+    if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") }
+}
+
+fn text_of(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+/// Every widget, one per row: what it is and where it shows.
+pub struct List {
+    _settings: Subscription,
+}
+
+impl List {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self { _settings: cx.observe_global::<Ain>(|_, cx| cx.notify()) }
+    }
+}
+
+impl Render for List {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.secondary.opacity(0.6));
+        let layout = cx.global::<Ain>().settings.layout.clone();
+        let rows = CATALOGUE.iter().enumerate().map(|(at, meta)| {
+            let places = places_of(&layout, meta.id);
+            h_flex()
+                .id(meta.id)
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2p5()
+                .cursor_pointer()
+                .hover(move |row| row.bg(hover))
+                .when(at > 0, |row| row.border_t_1().border_color(border))
+                .on_click(move |_, _, cx| super::go(cx, &format!("widgets:{}", meta.id)))
+                .child(tile(meta.icon, cx))
+                .child(caption(meta.label, meta.description, cx))
+                .child(badge(if places.is_empty() { "Not placed".to_string() } else { places.join(" · ") }, cx))
+                .child(ui::icon(CHEVRON).text_color(muted))
+        });
+        page("Widgets", "Everything the island can show. Open one to set it up; choose where it shows in Layout.", cx)
+            .child(card(cx).children(rows))
+            .child(
+                h_flex()
+                    .justify_end()
+                    .child(Button::new("edit-layout").label("Edit layout").small().on_click(|_, _, cx| super::go(cx, "layout"))),
+            )
+    }
+}
+
+/// What draws one option, with the state it keeps.
+enum Control {
+    Toggle,
+    Slider(Number),
+    /// A number typed in a box.
+    Boxed(TextBox),
+    Choice(Picker),
+    Text(TextBox),
+    Color(TextBox),
+    Folder(TextBox),
+    /// Short texts, one per line.
+    List(TextBox),
+    /// Kept in the system's credential store; `saved` is `None` until the store said.
+    Secret {
+        typed: TextBox,
+        saved: Option<bool>,
+    },
+}
+
+struct OptionRow {
+    field: &'static Field,
+    control: Control,
+}
+
+/// One widget's page: where it shows, then its options, then its own panel.
+pub struct Page {
+    meta: &'static Meta,
+    rows: Vec<OptionRow>,
+    /// What the widget sets up itself (its engine, its models…), built once for the page.
+    panel: Option<AnyView>,
+    _settings: Subscription,
+}
+
+impl Page {
+    pub fn new(meta: &'static Meta, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let rows = meta
+            .options
+            .iter()
+            .filter(|field| !field.in_panel)
+            .map(|field| OptionRow { field, control: Self::control(meta.id, field, window, cx) })
+            .collect();
+        let settings = cx.observe_global_in::<Ain>(window, |page, window, cx| {
+            page.sync(window, cx);
+            cx.notify();
+        });
+        let panel = meta.settings_panel.map(|build| build(window, cx));
+        let page = Self { meta, rows, panel, _settings: settings };
+        page.ask_secrets(cx);
+        page
+    }
+
+    fn control(id: &'static str, field: &'static Field, window: &mut Window, cx: &mut Context<Self>) -> Control {
+        let key = field.key;
+        let value = field.value(cx.global::<Ain>().settings.option(id, key));
+        let set = move |cx: &mut App, value: Value| app::save(cx, |settings| settings.set_option(id, key, value));
+        match field.kind {
+            Kind::Toggle(_) => Control::Toggle,
+            Kind::Number { boxed: true, .. } => {
+                let shown = shown_number(value.as_f64().unwrap_or_default());
+                Control::Boxed(TextBox::line(&shown, "", false, window, cx, move |_, edit, text, _, cx| {
+                    // Saved once it fits; until then the row says what is wrong.
+                    match (edit, typed_number(field.kind, text)) {
+                        (Edit::Done, Ok(number)) => set(cx, number.into()),
+                        _ => cx.notify(),
+                    }
+                }))
+            }
+            Kind::Number { min, max, step, .. } => {
+                let at = value.as_f64().unwrap_or_default() as f32;
+                Control::Slider(Number::new(min as f32, max as f32, step as f32, at, cx, move |value, cx| {
+                    // The slider counts in f32: back onto the field's own steps.
+                    let steps = ((f64::from(value) - min) / step).round();
+                    set(cx, (min + steps * step).clamp(min, max).into());
+                }))
+            }
+            Kind::Choice { choices, .. } => {
+                let choices = choices.iter().map(|&(value, label)| Choice::new(value, label)).collect();
+                Control::Choice(Picker::new(choices, text_of(&value), false, window, cx, move |value, cx| set(cx, value.into())))
+            }
+            Kind::Text { placeholder, multiline, .. } => {
+                let on_edit = move |_: &mut Self, edit, text: &str, _: &mut Window, cx: &mut Context<Self>| {
+                    if edit == Edit::Done {
+                        set(cx, text.trim().into());
+                    }
+                };
+                Control::Text(if multiline {
+                    TextBox::area(text_of(&value), placeholder, window, cx, on_edit)
+                } else {
+                    TextBox::line(text_of(&value), placeholder, false, window, cx, on_edit)
+                })
+            }
+            Kind::Color(_) => {
+                Control::Color(TextBox::line(text_of(&value), "#rrggbb", false, window, cx, move |page, edit, text, window, cx| {
+                    match typed_hex(text) {
+                        Some(color) => set(cx, color.into()),
+                        // Left unreadable, the box shows the saved color again.
+                        None if edit == Edit::Done => page.sync(window, cx),
+                        None => {}
+                    }
+                }))
+            }
+            Kind::Folder { placeholder } => {
+                Control::Folder(TextBox::line(text_of(&value), placeholder, false, window, cx, move |_, edit, text, _, cx| {
+                    if edit == Edit::Done {
+                        set(cx, text.trim().into());
+                    }
+                }))
+            }
+            Kind::List { placeholder } => {
+                let lines = listed(cx.global::<Ain>().settings.option(id, key)).join("\n");
+                Control::List(TextBox::area(&lines, placeholder, window, cx, move |_, edit, text, _, cx| {
+                    let list = typed_list(text);
+                    // Left as it was, nothing is saved: a list an earlier version saved as text stays as it is.
+                    if edit == Edit::Done && list != listed(cx.global::<Ain>().settings.option(id, key)) {
+                        set(cx, list.into());
+                    }
+                }))
+            }
+            Kind::Secret { placeholder } => {
+                Control::Secret { typed: TextBox::line("", placeholder, true, window, cx, |_, _, _, _, cx| cx.notify()), saved: None }
+            }
+        }
+    }
+
+    /// Shows the settings as they are now, when they changed somewhere else.
+    fn sync(&self, window: &mut Window, cx: &mut App) {
+        for OptionRow { field, control } in &self.rows {
+            let stored = cx.global::<Ain>().settings.option(self.meta.id, field.key);
+            let value = field.value(stored);
+            match control {
+                Control::Toggle | Control::Secret { .. } => {}
+                Control::List(text) => {
+                    let lines = listed(stored).join("\n");
+                    text.sync(&lines, window, cx);
+                }
+                Control::Slider(slider) => slider.sync(value.as_f64().unwrap_or_default() as f32, window, cx),
+                Control::Boxed(text) => text.sync(&shown_number(value.as_f64().unwrap_or_default()), window, cx),
+                Control::Choice(picker) => picker.sync(text_of(&value), window, cx),
+                Control::Text(text) | Control::Color(text) | Control::Folder(text) => text.sync(text_of(&value), window, cx),
+            }
+        }
+    }
+
+    /// Asks the credential store which secrets are saved. It can wait on the system: off the main thread.
+    fn ask_secrets(&self, cx: &mut Context<Self>) {
+        let keys: Vec<String> =
+            self.rows.iter().filter(|row| matches!(row.control, Control::Secret { .. })).map(|row| row.field.key.to_string()).collect();
+        if keys.is_empty() {
+            return;
+        }
+        let id = self.meta.id;
+        let asked = cx.background_spawn({
+            let keys = keys.clone();
+            async move { secrets::saved_keys(id, &keys) }
+        });
+        cx.spawn(async move |page, cx| {
+            // Unreadable, the store can't say a secret is missing: nothing is claimed either way.
+            let Ok(saved) = asked.await.map_err(|e| eprintln!("ain: couldn't read the credential store: {e}")) else { return };
+            let _ = page.update(cx, |page, cx| {
+                for (key, saved) in keys.iter().zip(saved) {
+                    page.set_saved(key, saved);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_saved(&mut self, key: &str, is_saved: bool) {
+        for row in &mut self.rows {
+            if let (true, Control::Secret { saved, .. }) = (row.field.key == key, &mut row.control) {
+                *saved = Some(is_saved);
+            }
+        }
+    }
+
+    /// Saves a secret in the credential store (an empty one removes it), never in the settings.
+    fn save_secret(&mut self, key: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, core) = (self.meta.id, cx.global::<Ain>().services.core.clone());
+        let is_saved = !value.is_empty();
+        let written = cx.background_spawn(async move { secrets::set(&core, id, key, &value) });
+        for row in &self.rows {
+            if let (true, Control::Secret { typed, .. }) = (row.field.key == key, &row.control) {
+                typed.set("", window, cx);
+            }
+        }
+        cx.spawn(async move |page, cx| match written.await {
+            Ok(()) => {
+                let _ = page.update(cx, |page, cx| {
+                    page.set_saved(key, is_saved);
+                    cx.notify();
+                });
+            }
+            Err(e) => eprintln!("ain: couldn't save the secret: {e}"),
+        })
+        .detach();
+    }
+
+    /// Opens the system's folder picker, and saves the folder chosen there.
+    fn choose_folder(&self, key: &'static str, cx: &mut Context<Self>) {
+        let id = self.meta.id;
+        let current = cx.global::<Ain>().settings.text(id, key).unwrap_or_default().trim().to_string();
+        let picked = cx.background_spawn(async move {
+            let dialog = rfd::FileDialog::new();
+            if current.is_empty() { dialog } else { dialog.set_directory(current) }.pick_folder()
+        });
+        cx.spawn(async move |_, cx| {
+            if let Some(folder) = picked.await {
+                let folder = folder.to_string_lossy().into_owned();
+                cx.update(|cx| app::save(cx, |settings| settings.set_option(id, key, folder.into())));
+            }
+        })
+        .detach();
+    }
+
+    fn option(&self, row: &OptionRow, cx: &mut Context<Self>) -> AnyElement {
+        let (id, field) = (self.meta.id, row.field);
+        let key = field.key;
+        let value = field.value(cx.global::<Ain>().settings.option(id, key));
+        let danger = cx.theme().danger;
+        match &row.control {
+            Control::Toggle => {
+                let switch = Switch::new(key)
+                    .checked(value.as_bool().unwrap_or_default())
+                    .on_click(move |on: &bool, _, cx| app::save(cx, |settings| settings.set_option(id, key, (*on).into())));
+                row_of(field, switch, cx)
+            }
+            Control::Slider(slider) => {
+                let unit = if let Kind::Number { unit, .. } = field.kind { unit } else { "" };
+                row_of(field, slider.render(unit, cx), cx)
+            }
+            Control::Boxed(text) => {
+                let unit = if let Kind::Number { unit, .. } = field.kind { unit } else { "" };
+                let problem = typed_number(field.kind, &text.text(cx)).err();
+                let control = h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(text.render(110.0))
+                    .when(!unit.is_empty(), |control| control.child(note(unit, cx)));
+                match problem {
+                    Some(problem) => h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .px_4()
+                        .py_3()
+                        .child(caption(field.label, field.hint, cx).child(div().text_xs().text_color(danger).child(problem)))
+                        .child(control)
+                        .into_any_element(),
+                    None => row_of(field, control, cx),
+                }
+            }
+            Control::Choice(picker) => row_of(field, picker.render(200.0), cx),
+            Control::Text(text) => match field.kind {
+                Kind::Text { multiline: true, .. } => wide_row(field.label, field.hint, text.render_wide(), cx),
+                _ => row_of(field, text.render(240.0), cx),
+            },
+            Control::Color(text) => {
+                let fallback = if let Kind::Color(fallback) = field.kind { fallback } else { "" };
+                let color = text_of(&value).to_string();
+                let reset = move |_: &mut Window, cx: &mut App| app::save(cx, |settings| settings.set_option(id, key, fallback.into()));
+                row_of(field, color_field(key, text, &color, fallback, cx, reset), cx)
+            }
+            Control::List(text) => wide_row(field.label, field.hint, text.render_wide(), cx),
+            Control::Folder(text) => {
+                let choose = Button::new(SharedString::from(format!("choose-{key}")))
+                    .label("Choose…")
+                    .small()
+                    .on_click(cx.listener(move |page, _, _, cx| page.choose_folder(key, cx)));
+                row_of(field, h_flex().items_center().gap_2().child(text.render(220.0)).child(choose), cx)
+            }
+            Control::Secret { typed, saved } => {
+                let typed_now = typed.text(cx).trim().to_string();
+                let save = Button::new(SharedString::from(format!("save-{key}")))
+                    .label("Save")
+                    .small()
+                    .primary()
+                    .disabled(typed_now.is_empty())
+                    .on_click(cx.listener(move |page, _, window, cx| page.save_secret(key, typed_now.clone(), window, cx)));
+                let remove = (*saved == Some(true)).then(|| {
+                    Button::new(SharedString::from(format!("remove-{key}")))
+                        .label("Remove")
+                        .small()
+                        .danger()
+                        .on_click(cx.listener(move |page, _, window, cx| page.save_secret(key, String::new(), window, cx)))
+                });
+                let state = match saved {
+                    Some(true) => "Saved in the system's credential store.",
+                    Some(false) => "None saved.",
+                    None => "",
+                };
+                // The hint is long: the box goes under it, on the whole width.
+                let control = v_flex()
+                    .gap_1()
+                    .child(h_flex().items_center().gap_2().child(typed.render_masked().flex_1()).child(save).children(remove))
+                    .when(!state.is_empty(), |control| control.child(note(state, cx)));
+                wide_row(field.label, field.hint, control, cx)
+            }
+        }
+    }
+}
+
+/// An option's row: its label and hint, with its control.
+fn row_of(field: &Field, control: impl IntoElement, cx: &App) -> AnyElement {
+    row(field.label, field.hint, control, cx)
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let meta = self.meta;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let settings = &cx.global::<Ain>().settings;
+        let placed = placed_text(&settings.layout, meta.id);
+        let has_stored = settings.options.get(meta.id).is_some_and(|stored| !stored.is_empty());
+        let has_secret = self.rows.iter().any(|row| matches!(row.control, Control::Secret { .. }));
+        let resettable = self.rows.iter().any(|row| !matches!(row.control, Control::Secret { .. }));
+
+        let mut options: Vec<AnyElement> = self.rows.iter().map(|row| self.option(row, cx)).collect();
+        if options.is_empty() {
+            options.push(div().px_4().py_3().text_sm().text_color(muted).child("No options.").into_any_element());
+        }
+        if resettable {
+            options.push(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .py_2()
+                    .child(note(if has_secret { "Secrets stay saved: remove them above." } else { "" }, cx))
+                    .child(Button::new("reset-options").label("Reset to defaults").link().small().disabled(!has_stored).on_click(
+                        move |_, _, cx| {
+                            app::save(cx, |settings| _ = settings.options.remove(meta.id));
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        let crumbs = h_flex()
+            .items_center()
+            .gap_1p5()
+            .text_xs()
+            .text_color(muted)
+            .child(
+                div()
+                    .id("crumb-widgets")
+                    .cursor_pointer()
+                    .hover(|crumb| crumb.underline())
+                    .on_click(|_, _, cx| super::go(cx, "widgets"))
+                    .child("Widgets"),
+            )
+            .child("›");
+        let head = h_flex().items_center().gap_3().child(tile(meta.icon, cx)).child(
+            v_flex()
+                .gap_0p5()
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(meta.label))
+                .child(div().text_sm().text_color(muted).child(meta.description)),
+        );
+        v_flex()
+            .gap_5()
+            .child(v_flex().gap_2().child(crumbs).child(head))
+            .child(group(
+                Some("On the island"),
+                vec![row(
+                    "Shows in",
+                    placed,
+                    Button::new("edit-layout").label("Edit layout").small().on_click(|_, _, cx| super::go(cx, "layout")),
+                    cx,
+                )],
+                cx,
+            ))
+            .child(group(Some("Options"), options, cx))
+            .children(self.panel.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::default_layout;
+
+    #[test]
+    fn says_where_the_layout_shows_a_widget() {
+        let layout = default_layout();
+        assert_eq!(places_of(&layout, "clock"), ["Left", "Tabs"]);
+        assert_eq!(places_of(&layout, "clipboard"), ["Tabs"]);
+        assert_eq!(placed_text(&layout, "clock"), "Left of the pill · Tabs");
+        assert_eq!(placed_text(&layout, "media"), "Right of the pill · Tabs");
+    }
+
+    #[test]
+    fn a_widget_placed_nowhere_says_how_to_place_it() {
+        let nowhere = config::Layout::default();
+        assert!(places_of(&nowhere, "clock").is_empty());
+        assert_eq!(placed_text(&nowhere, "clock"), "Not on the island yet: add it in Layout.");
+    }
+
+    #[test]
+    fn reads_a_typed_number_or_says_what_is_wrong() {
+        let port = Kind::Number { default: 8000.0, min: 1.0, max: 65535.0, step: 1.0, unit: "", boxed: true };
+        assert_eq!(typed_number(port, " 8080 "), Ok(8080.0));
+        assert_eq!(typed_number(port, "0"), Err("Between 1 and 65535.".into()));
+        assert_eq!(typed_number(port, "80.5"), Err("In steps of 1.".into()));
+        assert_eq!(typed_number(port, "eighty"), Err("Type a number.".into()));
+        assert_eq!(typed_number(port, ""), Err("Type a number.".into()));
+        let speed = Kind::Number { default: 1.0, min: 0.5, max: 2.0, step: 0.25, unit: "×", boxed: true };
+        assert_eq!(typed_number(speed, "1,25"), Ok(1.25), "a decimal comma reads too");
+    }
+
+    #[test]
+    fn shows_whole_numbers_without_a_fraction() {
+        assert_eq!(shown_number(8080.0), "8080");
+        assert_eq!(shown_number(1.25), "1.25");
+    }
+
+    #[test]
+    fn every_widgets_options_have_distinct_keys() {
+        for meta in CATALOGUE {
+            for (at, field) in meta.options.iter().enumerate() {
+                assert!(meta.options[..at].iter().all(|other| other.key != field.key), "{}.{} twice", meta.id, field.key);
+            }
+        }
+    }
+}

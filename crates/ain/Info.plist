@@ -3,6 +3,9 @@
 <!-- Merged into the macOS bundle's Info.plist: why the app asks for each permission. -->
 <plist version="1.0">
 <dict>
+  <!-- A tray app: no Dock icon, no menu bar of its own. -->
+  <key>LSUIElement</key>
+  <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Dictation listens to the microphone while you hold its shortcut. Speech is recognized on this Mac.</string>
   <key>NSAppleEventsUsageDescription</key>

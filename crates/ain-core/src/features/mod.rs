@@ -28,6 +28,10 @@ mod models;
 mod speakers;
 mod worker;
 
+/// A speech feature's chosen model and how far its download is, as its `ModelChanged` event carries them.
+#[cfg(feature = "speech")]
+pub use self::{download::Status, models::ModelInfo};
+
 #[cfg(feature = "speech")]
 use std::sync::{Mutex, MutexGuard};
 
