@@ -106,33 +106,31 @@ export async function syncVendor(guest: Guest, host: Host, vendor: Vendor, name:
   return missing.length;
 }
 
-/** The staged app (source and built `dist`, without node_modules), replacing the previous run's. */
+/** The staged source, replacing the previous run's. */
 export async function sendSource(guest: Guest, stage: Stage): Promise<void> {
   await guest.ok(`rm -rf ${REMOTE}/src`);
-  await guest.send(stage.app, ["."], `${REMOTE}/src`, ["./node_modules", "./src-tauri/target", "./vmtest/.cache", "./vmtest/results"]);
+  await guest.send(stage.app, ["."], `${REMOTE}/src`, ["./node_modules", "./target", "./vmtest/.cache", "./vmtest/results"]);
 }
 
 /**
- * A release build, as `tauri build` makes it (the frontend embedded, served by the custom
- * protocol), with the vendored crates and no network. Built in the template's target folder,
- * which holds the dependencies already built and the archives build scripts downloaded.
- * Returns the build's output.
+ * A release build with the vendored crates and no network. Built in the guest's own target
+ * folder, kept between runs: it holds the dependencies already built and the archives build
+ * scripts downloaded. Returns the build's output.
  */
 export async function build(guest: Guest, host: Host, log: (s: string) => void): Promise<string> {
   const script = `${ENV}
 set -o pipefail
-target=$HOME/dev/AiN/ain/src-tauri/target
-[ -d "$target" ] || target=$HOME/vmtest/target
+target=$HOME/vmtest/target
 export CARGO_TARGET_DIR=$target SHERPA_ONNX_ARCHIVE_DIR=$HOME/vmtest/fetch
 mkdir -p "$SHERPA_ONNX_ARCHIVE_DIR"
-cd ${REMOTE}/src/src-tauri
-cargo build --release --locked --offline --features tauri/custom-protocol \\
+cd ${REMOTE}/src
+cargo build --release --locked --offline -p ain \\
   --config 'source.crates-io.replace-with="vendored"' \\
   --config "source.vendored.directory=\\"$HOME/vmtest/vendor\\"" 2>&1 | grep -vE '^\\s+(Compiling|Downloaded|Checking) '
 status=\${PIPESTATUS[0]}
 [ "$status" = 0 ] && install -m755 "$target/release/ain" ${REMOTE}/ain
-# The bundle's resources beside the binary, where Tauri looks for them when it isn't installed.
-[ "$status" = 0 ] && [ -d resources ] && cp -r resources/. ${REMOTE}/
+# The app's resources beside the binary, where it looks for them when it isn't installed.
+[ "$status" = 0 ] && [ -d crates/ain/resources ] && cp -r crates/ain/resources/. ${REMOTE}/
 exit "$status"`;
   for (let attempt = 1; ; attempt++) {
     const r = await guest.sh(script);

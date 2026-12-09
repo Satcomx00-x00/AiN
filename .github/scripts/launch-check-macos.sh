@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts the built app on macOS and checks that it comes up for real:
 #   - the process starts and stays alive, and nothing panics;
-#   - it puts a window on screen, which proves WKWebView loaded and the frontend ran.
+#   - it puts a window on screen: the island reached the screen.
 # Leaves the app's output, its windows (with their bounds) and a screenshot in OUT.
 #
 # Usage: launch-check-macos.sh <path to AiN.app> [OUT]

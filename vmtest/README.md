@@ -54,17 +54,22 @@ runtime libraries, Rust through mise, `ydotool` usable by the user. Their Proxmo
 The VMs have no internet, so everything comes from this machine, cached in `vmtest/.cache`:
 
 1. **The revision**: a detached worktree at the commit under test (by default `git stash create`'s
-   snapshot of the working tree's tracked files: untracked files aren't tested), where
-   `bun install` and `vite build` make `dist`. Guests build only the Rust side, with the frontend
-   embedded, as `tauri build` does (`cargo build --release --features tauri/custom-protocol`).
+   snapshot of the working tree's tracked files: untracked files aren't tested). Guests build it
+   with `cargo build --release -p ain`.
 2. **Crates**: `cargo vendor` once per `Cargo.lock`; each guest is sent only the crates it lacks.
 3. **Tools and downloads**: CMake (for libopus) from Kitware, checked against its SHA-256. When a
    build script wants an archive from the internet (sherpa-onnx's libraries), the build fails
    saying which; the runner downloads it here, hands it to the guest, and builds again.
 
-The guest builds in the template's target folder (`~/dev/AiN/ain/src-tauri/target`), which already
-holds the built dependencies. Rust is the template's: a revision needing a newer toolchain needs
-new templates.
+The guest builds in its own target folder (`~/vmtest/target`), kept between runs. Rust and the
+system libraries are the template's: a revision needing a newer toolchain (`rust-toolchain.toml`)
+or other libraries (`.github/scripts/fedora-deps.sh`) needs new templates.
+
+> [!IMPORTANT]
+> The templates were prepared for the Tauri app. The native app needs Rust 1.100 or later and
+> GPUI's libraries (`libxkbcommon-x11-devel`, `vulkan-loader-devel`, `fontconfig-devel`…) in them,
+> and the tests' helpers in `guest/lib.sh` (how the island's window is found and measured, the
+> tabs' positions) still describe the old windows: both need updating before a run means anything.
 
 ## The desktop
 

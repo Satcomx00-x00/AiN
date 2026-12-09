@@ -1,7 +1,7 @@
 /**
  * What the guests need from this machine, since they have no internet: the source of the revision
- * under test with its frontend already built, the crates it depends on, and the tools and archives
- * its build would otherwise download. Each is made once and cached in vmtest/.cache.
+ * under test, the crates it depends on, and the tools and archives its build would otherwise
+ * download. Each is made once and cached in vmtest/.cache.
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -17,7 +17,7 @@ export interface Rev {
 
 export interface Stage {
   readonly rev: Rev;
-  /** The app's folder (the repository's `ain`), checked out at the revision, with `dist` built. */
+  /** The repository, checked out at the revision. */
   readonly app: string;
 }
 
@@ -30,7 +30,7 @@ export interface Vendor {
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
 export class Host {
-  /** The app's folder in this checkout (holding vmtest/). */
+  /** The repository in this checkout (holding vmtest/). */
   readonly app: string;
   readonly cache: string;
 
@@ -54,33 +54,27 @@ export class Host {
     return { sha: head, label: `HEAD (${head.slice(0, 9)})` };
   }
 
-  /**
-   * A detached worktree at the revision, with its dependencies installed and `dist` built: the
-   * guests build only the Rust side, so they need neither Node nor the network.
-   */
+  /** A detached worktree at the revision: what the guests build. */
   async stage(rev: Rev, log: (s: string) => void): Promise<Stage> {
     const root = join(this.cache, "stage", rev.sha.slice(0, 12));
     const prefix = await this.git(["rev-parse", "--show-prefix"]);
     const app = join(root, prefix);
-    if (existsSync(join(app, "dist", "index.html"))) return { rev, app };
+    if (existsSync(join(app, "Cargo.lock"))) return { rev, app };
 
-    log(`staging ${rev.label}: worktree, bun install, vite build`);
+    log(`staging ${rev.label}: worktree`);
     if (existsSync(root)) await this.git(["worktree", "remove", "--force", root]);
     await this.git(["worktree", "add", "--force", "--detach", root, rev.sha]);
-    await check("bun", ["install", "--frozen-lockfile"], { cwd: app });
-    await check("bun", ["run", "build"], { cwd: app });
     await this.prune("stage", 3, (dir) => this.git(["worktree", "remove", "--force", dir]).then(() => {}));
     return { rev, app };
   }
 
   /** The crates of the stage's Cargo.lock, vendored: one folder per lockfile. */
   async vendor(stage: Stage, log: (s: string) => void): Promise<Vendor> {
-    const tauri = join(stage.app, "src-tauri");
-    const dir = join(this.cache, "vendor", sha256(readFileSync(join(tauri, "Cargo.lock"))).slice(0, 12));
+    const dir = join(this.cache, "vendor", sha256(readFileSync(join(stage.app, "Cargo.lock"))).slice(0, 12));
     if (!existsSync(join(dir, ".complete"))) {
       log("vendoring the crates (once per Cargo.lock)");
       rmSync(dir, { recursive: true, force: true });
-      await check("cargo", ["vendor", "--locked", "--quiet", "--manifest-path", join(tauri, "Cargo.toml"), dir]);
+      await check("cargo", ["vendor", "--locked", "--quiet", "--manifest-path", join(stage.app, "Cargo.toml"), dir]);
       writeFileSync(join(dir, ".complete"), "");
       await this.prune("vendor", 2, async (d) => rmSync(d, { recursive: true, force: true }));
     }

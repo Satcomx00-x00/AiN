@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Starts the built app on a virtual X display and checks that it comes up for real:
 #   - the process starts and stays alive, and nothing panics;
-#   - the island's window takes the size the frontend asks for once it is running (472×204: the
-#     open island, its ears and room for the spring), which proves the web view loaded the page,
-#     the frontend started, and its calls reached the backend.
+#   - the island's window is on screen at its size (840×404: room for the widest pill with the
+#     tallest panel), which proves the app reached the display and drew.
 # Leaves the app's output, the window tree and a screenshot in OUT, for the workflow to upload.
 #
 # Usage: launch-check.sh <app binary or AppImage> [OUT]
@@ -12,8 +11,8 @@ set -euo pipefail
 
 APP=$1
 OUT=${2:-launch-check}
-# Window size once the island has laid itself out, at the default settings.
-EXPECTED=${EXPECTED:-472x204}
+# The island's window: it keeps one size, whatever the pill does inside it.
+EXPECTED=${EXPECTED:-840x404}
 # Seconds to wait for it, then to keep it running.
 WAIT=${WAIT:-60}
 STAY=${STAY:-10}
@@ -37,7 +36,8 @@ done
 eval "$(dbus-launch --sh-syntax)"
 # X11, as on the virtual display: no Wayland compositor here.
 unset WAYLAND_DISPLAY
-export GDK_BACKEND=x11
+# Settings and data of its own, not the runner's.
+export AIN_HOME="$PWD/$OUT/home"
 # An AppImage mounts itself with FUSE, which runners lack: it unpacks itself instead.
 export APPIMAGE_EXTRACT_AND_RUN=1
 
@@ -64,8 +64,8 @@ for _ in $(seq 1 "$WAIT"); do
   fi
   sleep 1
 done
-[ -n "$laid_out" ] || fail "no ${EXPECTED} window after ${WAIT}s: the frontend didn't start, or couldn't reach the backend"
-echo "The island's window is laid out (${EXPECTED})."
+[ -n "$laid_out" ] || fail "no ${EXPECTED} window after ${WAIT}s: the island didn't open"
+echo "The island's window is up (${EXPECTED})."
 
 # Let it run: a few beats of every widget, against the system as it is.
 sleep "$STAY"

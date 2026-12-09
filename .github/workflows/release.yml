@@ -28,7 +28,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  BUN_VERSION: "1.3.14"
+  PACKAGER_VERSION: "0.11.8"
+  GENERATE_RPM_VERSION: "0.21.1"
 
 jobs:
   plan:
@@ -119,11 +120,10 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          cd ain
-          jq --arg v "$VERSION" '.version = $v' package.json > package.json.tmp && mv package.json.tmp package.json
-          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" src-tauri/Cargo.toml
-          awk -v v="$VERSION" 'prev == "name = \"ain\"" && /^version = / { $0 = "version = \"" v "\"" } { print; prev = $0 }' \
-            src-tauri/Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp src-tauri/Cargo.lock
+          # The workspace's version (both crates take it), then their two entries in the lockfile.
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" Cargo.toml
+          awk -v v="$VERSION" '(prev == "name = \"ain\"" || prev == "name = \"ain-core\"") && /^version = / { $0 = "version = \"" v "\"" } { print; prev = $0 }' \
+            Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
           git diff --stat
 
       - name: Update CHANGELOG.md
@@ -139,7 +139,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md ain/package.json ain/src-tauri/Cargo.toml ain/src-tauri/Cargo.lock
+          git add CHANGELOG.md Cargo.toml Cargo.lock
           git commit -m "chore(release): $TAG"
           git tag -a "$TAG" -m "$TAG"
           git push --atomic origin HEAD:main "$TAG"
@@ -171,15 +171,14 @@ jobs:
         include:
           - name: Linux x64
             os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
             # The AppImage runs on any distro, immutable ones (Fedora Silverblue) included.
-            bundles: deb,rpm,appimage
+            formats: deb,appimage
           - name: Windows x64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            formats: nsis
           - name: macOS x64
             os: macos-15-intel
-            target: x86_64-apple-darwin
+            formats: app,dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -189,54 +188,54 @@ jobs:
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: ./.github/scripts/linux-deps.sh
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
-        with:
-          targets: ${{ matrix.target }}
+      - run: rustup toolchain install
+        shell: bash
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          workspaces: ain/src-tauri -> target
           key: release
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
       # under target/, which it then never fetches again: make it start over.
       - name: Refetch sherpa-onnx's native libraries
         shell: bash
-        working-directory: ain/src-tauri
         run: |
           rm -rf target/sherpa-onnx-prebuilt
-          cargo clean --locked -p sherpa-onnx-sys --target ${{ matrix.target }}
-      - name: Install frontend dependencies
-        working-directory: ain
-        run: bun install --frozen-lockfile
-      # Self-update: with the signing key, each build also signs its installer and tauri-action adds
-      # the platform to the release's `latest.json`, which installed apps read (see docs/updates.md).
-      # Without it, releases still build, just without updates.
-      - name: Enable updater artifacts
+          cargo clean --locked -p sherpa-onnx-sys
+      - name: Install cargo-packager
         shell: bash
-        working-directory: ain/src-tauri
+        run: cargo install cargo-packager --locked --version "$PACKAGER_VERSION"
+      # Self-update: with the signing key, the packager also signs each installer (a `.sig` beside
+      # it), which `publish` gathers into the release's `latest.json` (see docs/updates.md).
+      # Without it, releases still build, just without updates.
+      - name: Package
+        shell: bash
+        working-directory: crates/ain
         env:
-          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          if [[ "$HAS_KEY" == true ]]; then
-            jq '.bundle.createUpdaterArtifacts = true' tauri.conf.json > tauri.conf.json.tmp && mv tauri.conf.json.tmp tauri.conf.json
-          else
+          if [[ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]]; then
             echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: this release won't offer itself as an update."
+            unset CARGO_PACKAGER_SIGN_PRIVATE_KEY CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
           fi
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+          cargo packager --release --formats ${{ matrix.formats }}
+      # Fedora and its kin: cargo-packager has no .rpm, cargo-generate-rpm does (from the same build).
+      - name: Package the .rpm
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo install cargo-generate-rpm --locked --version "$GENERATE_RPM_VERSION"
+          cargo generate-rpm -p crates/ain -o target/packages/
+      - name: Upload to the draft release
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: ain
-          tauriScript: bun run tauri
-          args: --target ${{ matrix.target }}${{ matrix.bundles && format(' --bundles {0}', matrix.bundles) || '' }}
-          releaseId: ${{ needs.prepare.outputs.release_id }}
-          # latest.json's plain `windows-x86_64` entry: the per-user NSIS installer (no admin
-          # prompt), not the MSI. (The updater looks for `windows-x86_64-<nsis|msi>` first.)
-          updaterJsonPreferNsis: true
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          files=(target/packages/*.{exe,deb,rpm,AppImage,dmg,app.tar.gz,sig})
+          [[ ${#files[@]} -gt 0 ]] || { echo "::error::nothing was packaged"; exit 1; }
+          printf 'Uploading %s\n' "${files[@]}"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
 
   publish:
     name: Publish release
@@ -254,10 +253,11 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==49.0.0
-      # Installed apps read `latest.json` the moment the release is public: check, while it is
-      # still a draft, that it announces this version for every platform, that each entry points
-      # at a file of the release, and that each signature verifies against the app's public key.
-      - name: Check the update manifest
+      # Installed apps read `latest.json` the moment the release is public: write it from the signed
+      # installers, then check, while the release is still a draft, that it announces this version
+      # for every platform, that each entry points at a file of the release, and that each
+      # signature verifies against the app's public key.
+      - name: Write and check the update manifest
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
@@ -271,13 +271,11 @@ jobs:
           fi
           assets="$RUNNER_TEMP/assets"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$assets"
-          [[ -f "$assets/latest.json" ]] || { echo "::error::$TAG has no latest.json: installed apps won't see it"; exit 1; }
-          # Uploaded to a draft, entries point at asset ids: name them (the tags endpoint skips drafts).
-          export ASSET_IDS="$RUNNER_TEMP/asset-ids.json"
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
-            --jq '[.assets[] | {key: (.id | tostring), value: .name}] | from_entries' > "$ASSET_IDS"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .body > "$RUNNER_TEMP/notes.md"
+          python3 .github/scripts/make-update-manifest.py "$assets" "$GITHUB_REPOSITORY" "$TAG" "$RUNNER_TEMP/notes.md" > "$assets/latest.json"
           "$RUNNER_TEMP/venv/bin/python" .github/scripts/check-update-manifest.py "$assets/latest.json" "$assets" \
-            ain/src-tauri/tauri.conf.json "$VERSION" windows-x86_64 darwin-x86_64 linux-x86_64
+            crates/ain-core/src/updater.rs "$VERSION" windows-x86_64 macos-x86_64 darwin-x86_64 linux-x86_64
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$assets/latest.json"
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}

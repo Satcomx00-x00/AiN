@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# System libraries and tools to build, package (.rpm) and launch-check the Tauri app on Fedora
-# (x64), the counterpart of linux-deps.sh. Runs as root in a `fedora` container, or with sudo.
-# Node.js too: vitest runs on Node, as on the hosted runners (Bun, standing in for a missing
-# Node, imports modules from data: URLs differently).
+# System libraries and tools to build, package (.rpm) and launch-check AiN on Fedora (x64), the
+# counterpart of linux-deps.sh. Runs as root in a `fedora` container, or with sudo.
 set -euo pipefail
 
 SUDO=""
@@ -19,19 +17,12 @@ $SUDO dnf install -y --setopt=install_weak_deps=False \
   git \
   curl \
   unzip \
-  nodejs \
   xz \
   file \
   patchelf \
   rpm-build \
-  webkit2gtk4.1-devel \
-  gtk3-devel \
-  gtk-layer-shell-devel \
-  libayatana-appindicator-gtk3-devel \
-  librsvg2-devel \
   openssl-devel \
   alsa-lib-devel \
-  libxdo-devel \
   dbus-devel \
   pipewire-devel \
   wayland-devel \
@@ -39,6 +30,14 @@ $SUDO dnf install -y --setopt=install_weak_deps=False \
   mesa-libEGL-devel \
   libxcb-devel \
   libXrandr-devel \
+  libX11-xcb \
+  libX11-devel \
+  libxkbcommon-devel \
+  libxkbcommon-x11-devel \
+  fontconfig-devel \
+  freetype-devel \
+  vulkan-loader-devel \
+  mesa-vulkan-drivers \
   xorg-x11-server-Xvfb \
   xdpyinfo \
   xwininfo \

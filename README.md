@@ -10,7 +10,8 @@ system stats, clipboard history and more, then folds back when you leave.
 [![CI](https://github.com/Satcomx00-x00/AiN/actions/workflows/ci.yml/badge.svg)](https://github.com/Satcomx00-x00/AiN/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Satcomx00-x00/AiN?include_prereleases&sort=semver)](https://github.com/Satcomx00-x00/AiN/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-native-DEA584?logo=rust&logoColor=white)
+![GPUI](https://img.shields.io/badge/UI-GPUI-7C3AED)
 
 <img src="img/now-playing.png" alt="The island unfolded on the Now playing tab" width="720">
 
@@ -91,8 +92,7 @@ Changes apply immediately and are saved automatically.
 
 ## Features
 
-Everything below is **built in**: it comes with the app, nothing to install. [Plugins](#plugins) made by others
-add to it, from the community store.
+Everything below is **built in**: it comes with the app, nothing to install.
 
 ✅ works · ⚠️ works, with the limit noted · — doesn't apply
 
@@ -101,16 +101,16 @@ add to it, from the community store.
 | Feature | What it does | Windows | macOS | Linux |
 | --- | --- | :---: | :---: | :---: |
 | **The pill** | Sits at the top center of the screen, above other windows and on every workspace | ✅ | ✅ | ✅ X11<br>⚠️ Wayland: pinned to the top on compositors with layer-shell (KDE, Sway, Hyprland…); on GNOME, through XWayland, just below the top bar |
-| **Hover to open** | Unfolds into one tab per widget, folds back when the pointer leaves; the delays are adjustable | ✅ | ✅ | ✅ |
+| **Hover to open** | Unfolds into one tab per widget, folds back when the pointer leaves; the delays are adjustable | ✅ | ⚠️ the island's whole window takes the pointer, not just the pill | ✅ |
 | **Live activities** | Music, a volume change or a dictation widens the pill for a moment, with a bounce | ✅ | ✅ | ✅ |
-| **Notch** | On a MacBook with a notch, the pill wraps around it, with a glance on each side | — | ✅ | — |
-| **Pill styles** | **Pill** (a glance at each end), **Solo** (one glance in the middle), **Stub** (a small tab with one mark), **Sliver** (a thin strip without text), **Hidden** (shows only while the cursor rests at the top center) | ✅ | ✅ | ✅ X11<br>⚠️ Wayland: Hidden stays shown, the compositor doesn't tell where the cursor is |
+| **Notch** | On a MacBook with a notch, the pill wraps around it, with a glance on each side | — | ⚠️ not yet in the native app | — |
+| **Pill styles** | **Pill** (a glance at each end), **Solo** (one glance in the middle), **Stub** (a small tab with one mark), **Sliver** (a thin strip without text), **Hidden** (shows only while the cursor rests at the top center) | ✅ | ⚠️ Hidden stays shown | ⚠️ Hidden stays shown |
 | **Pill sizes** | Low profile (20 px), normal (32 px) or large (44 px), for every style; text, icons and corners ease to the new size live | ✅ | ✅ (a notch keeps its own size) | ✅ |
-| **Startup animations** | Hello, Boing, Sparkle or Typewriter when the island starts, or none; a Play button to preview; skipped when the system asks for reduced motion | ✅ | ✅ | ✅ |
+| **Startup animations** | Hello, Boing, Sparkle or Typewriter when the island starts, or none; a Play button to preview | ✅ | ✅ | ✅ |
 | **Themes and colors** | 54 themes (AiN, Dracula, Nord, Tokyo Night, Gruvbox, Solarized…), your own pill and accent colors, the pill's width and corner curve | ✅ | ✅ | ✅ |
 | **Layout** | Which widgets show on each side of the pill (the first with something to say wins) and the order of the tabs | ✅ | ✅ | ✅ |
 | **Settings** | A settings window; changes apply at once and are saved automatically | ✅ | ✅ | ✅ |
-| **Tray icon** | Opens the settings, quits the app | ✅ | ✅ | ⚠️ needs a tray that supports AppIndicator (GNOME: the AppIndicator extension) |
+| **Tray icon** | Opens the settings, checks for updates, quits the app | ✅ | ✅ | ⚠️ needs a tray that shows StatusNotifier items (GNOME: the AppIndicator extension) |
 | **Launch at login** | Starts the island when you sign in | ✅ | ✅ | ✅ |
 
 ### Widgets
@@ -148,17 +148,9 @@ On Wayland, Linux gives apps no global shortcuts: the island and its tabs work, 
 
 ### Plugins
 
-The app can load widgets, startup animations and pill styles from a plugins folder (**Settings → Plugins**), on
-every OS. None ship with it: install them from the **community store** at the bottom of that page, or drop a file
-in the folder yourself.
-
-The store is [`store.yaml`](https://github.com/Satcomx00-x00/AiN/blob/store/store.yaml) on the `store` branch, read
-over the internet, so new plugins show up without a new release. To write one, start from the
-[`plugin-template`](https://github.com/Satcomx00-x00/AiN/tree/plugin-template) branch (a clock), or
-[`plugin-template-calendar`](https://github.com/Satcomx00-x00/AiN/tree/plugin-template-calendar) for one that signs in
-to an online account (Google Calendar), read
-[writing a plugin](docs/plugins.md) and the examples in `ain/examples/plugins/`, then open a pull request against
-the `store` branch to list it.
+AiN used to load widgets written in JavaScript from a plugins folder and a community store. That API drew in a
+web page, and went away when the app became native. A native plugin API is planned; until then AiN ships its
+built-in widgets only.
 
 ## Shortcuts
 
@@ -181,7 +173,7 @@ Download the latest build for your OS from [Releases](https://github.com/Satcomx
 | OS | Packages |
 | --- | --- |
 | Windows | `.msi`, NSIS `.exe` (per-user install) |
-| Linux | `.deb`, `.rpm`, `.AppImage` (requires `gtk-layer-shell`) |
+| Linux | `.deb`, `.rpm`, `.AppImage` |
 | macOS | `.dmg`, `.app` |
 
 > [!NOTE]
@@ -206,41 +198,30 @@ with no keys pressed.
 
 ## Development
 
-Requirements: [Bun](https://bun.sh) 1.3+, Rust stable, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS
-(on Debian/Ubuntu: `.github/scripts/linux-deps.sh`).
+AiN is a native Rust app drawn with [GPUI](https://www.gpui.rs/) through [GPUI Kit](https://gpui-kit.com/).
+
+Requirements: Rust (the version in `rust-toolchain.toml`, which `rustup` installs by itself), CMake (libopus is
+built from source), and on Linux the system libraries in `.github/scripts/linux-deps.sh` (Debian/Ubuntu) or
+`.github/scripts/fedora-deps.sh` (Fedora).
 
 ```sh
-cd ain
-bun install
-bun run tauri dev      # run the app
-bun run typecheck      # tsc
-bun run test           # unit and integration tests (vitest)
-bun run tauri build    # local bundle
+cargo run -p ain                                    # run the app
+cargo test --workspace                              # every test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
 ```
 
-Tests:
+To try a build beside an installed AiN without touching its settings:
 
-| Command | What it runs |
+| Variable | What it does |
 | --- | --- |
-| `bun run test` | Unit tests next to the code (`src/**/*.test.ts`), plus the integration flows in `src/integration`: the real island and settings page on fake system services |
-| `bun run test:coverage` | The same, with a coverage report in `coverage/`; fails below 100% |
-| `bun run test:e2e` | End-to-end tests in Chromium (`e2e/`): the island, settings, clipboard popup and capture editor on the dev server, with real layout, pointer and animations |
-| `bun run test:smoke` | Smoke tests (`smoke/`): builds, then opens each window of the production build with a stand-in for the Tauri backend |
-| `bun run screenshots` | Retakes the README's pictures of the pill styles, sizes, startup animation and appearance settings (`screenshots/`), into `img/` |
+| `AIN_HOME=<folder>` | Keeps settings and data under that folder instead of the system's |
+| `AIN_ISLAND_TOP=<px>` | Puts the island that much lower on the screen |
+| `AIN_TRY_COMMAND=<id>` | Runs a shortcut command (e.g. `clipboard.history`) two seconds after start |
 
-The browser tests run in Chromium (the engine of Windows' WebView2) and WebKit (the engine of macOS' WKWebView and
-Linux's WebKitGTK). Install them once: `bunx playwright install chromium webkit`.
-
-The whole strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 44, macOS, all x64), is in
-[docs/testing.md](docs/testing.md).
-
-Rust checks (from `ain/src-tauri`):
-
-```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test             # also regenerates the TypeScript bindings: commit them
-```
+The Git hooks ([prek](https://prek.j178.dev): `prek install --prepare-hooks`) format on commit, and lint and test on
+push; commit messages follow [Conventional Commits](https://www.conventionalcommits.org) (checked by commitlint:
+`bun install` once at the root).
 
 How the code is organized, and how to add a feature: [docs/architecture.md](docs/architecture.md).
 
@@ -248,13 +229,9 @@ How the code is organized, and how to add a feature: [docs/architecture.md](docs
 
 | Path | Content |
 | --- | --- |
-| `ain/src/sdk/` | The plugin API, shared by built-in features and third-party plugins |
-| `ain/src/shell/` | The app itself: island host, layout, settings, shortcuts and each window's entry point |
-| `ain/src/features/` | One folder per feature (UI side), each with its generated `bindings.ts` |
-| `ain/src-tauri/src/manifest.rs` | Every IPC command and event, listed once |
-| `ain/src-tauri/src/shell/` | Native side of the app: island window, popup, capture, settings, tray, plugin folder |
-| `ain/src-tauri/src/features/` | Native side of each feature, with one backend per OS (`windows.rs`, `linux.rs`, `macos.rs`) |
-| `ain/examples/plugins/` | Example third-party plugins: a widget, a startup animation, a pill style |
+| `crates/ain-core/` | What AiN does without a window: each feature's OS backends (`windows.rs`, `linux.rs`, `macos.rs`), settings, secrets, AI providers, screen captures, updates |
+| `crates/ain/` | The app: the island and its window on each platform, the widgets, the Settings window, the tray icon and global shortcuts |
+| `vmtest/` | The app on real Fedora desktops, in Proxmox VMs (see its README) |
 | `cliff.toml` | [git-cliff](https://git-cliff.org) changelog configuration |
 | `.github/workflows/` | CI and release pipelines |
 
@@ -277,8 +254,8 @@ Hooks only run where the change is, and keep the slow ones for `git push`:
 | | Every commit (staged files) | Every push (files in the pushed commits) |
 | --- | --- | --- |
 | Anywhere | whitespace, line endings, large files, merge markers, private keys, secrets (gitleaks), spelling (typos) | |
-| `ain/src` | `tsc` | the Vitest tests that import what changed |
-| `ain/src-tauri` | `cargo fmt` (fixes) | `cargo clippy`, `cargo test` (which also regenerates the bindings) |
+| `crates` | `cargo fmt` (fixes) | `cargo clippy`, `cargo test` |
+| `vmtest` | `tsc` | |
 | `.github/workflows` | actionlint, zizmor | |
 | Commit message | commitlint | |
 
@@ -290,13 +267,14 @@ To skip one hook once: `PREK_SKIP=cargo-test git push`. Configuration: [`prek.to
 
 Every push to `main` and every pull request runs:
 
-- commit message linting (commitlint)
-- frontend: typecheck, unit and integration tests, production build
-- browser tests: end-to-end tests and smoke tests of the production build, in Chromium and WebKit
-- Rust: `rustfmt`, then `clippy -D warnings` and `cargo test` on Linux, Windows and macOS (x64), and a check that the
-  committed TypeScript bindings match the Rust code
-- an AppImage build, uploaded as a workflow artifact, then launched on a virtual display: it must start, lay out its
-  window and keep running (`.github/scripts/launch-check.sh`)
+- commit message linting (commitlint) and the repository's hooks (prek)
+- `rustfmt`, then `clippy -D warnings` and `cargo test` with coverage on Linux, Windows and macOS (x64)
+- the tests again on Fedora 44, in a container, against its own libraries, and the app launched there
+- the packaged app installed and launched on Windows (NSIS installer) and macOS (`.app`), and an AppImage built,
+  uploaded as a workflow artifact and launched on a virtual display: each must start, show its window and keep
+  running (`.github/scripts/launch-check*`)
+
+The whole strategy is in [docs/testing.md](docs/testing.md).
 
 Releases are continuous: every green CI run on `main` (a merged pull request, a push) can cut one.
 
