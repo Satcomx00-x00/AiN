@@ -7,19 +7,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, div, prelude::FluentBuilder, px, svg,
+    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, div, prelude::FluentBuilder, px,
 };
 
 use self::native::Native;
 use crate::{
-    app::{Ain, icon},
+    app::Ain,
     config::Settings,
     draw,
     geometry::{self, DEFAULT_HARDWARE, Hardware, Pill, Size, frame, panel_height, pill_of, size, size_for},
     motion::{SETTLE, SPRING, Tween},
+    ui::{self, color, faded, mix},
     widget::{self, Glance, Mark, Meta, Mounted, Tick, Tone},
-    widgets::{color, faded, mix},
 };
+
+/// Lucide's "settings" cog (ISC), scaled from its 24 grid.
+const GEAR: &str = r#"<g transform="scale(0.6667)" stroke-width="2.25"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>"#;
+const POWER: &str = r#"<path d="M8 2v6"/><path d="M4.6 4.2a5.25 5.25 0 1 0 6.8 0"/>"#;
 
 /// The window: big enough for the widest pill with the tallest panel, so it never resizes.
 const CANVAS: Size = size(840.0, 404.0);
@@ -409,7 +413,7 @@ impl Render for Island {
                         .cursor_pointer()
                         .when(selected, |tab| tab.bg(faded(palette.fg, 0.12)))
                         .on_click(cx.listener(move |island, _, _, cx| island.select(id, cx)))
-                        .child(svg().path(icon(id)).size(px(14.0)).text_color(if selected { look.fg } else { look.muted }))
+                        .children(widget::by_id(id).map(|meta| ui::icon(meta.icon).text_color(if selected { look.fg } else { look.muted })))
                 },
             )))
             .child(
@@ -424,7 +428,7 @@ impl Render for Island {
                     .bg(faded(palette.fg, 0.06))
                     .cursor_pointer()
                     .hover(|gear| gear.bg(faded(palette.fg, 0.10)))
-                    .child(svg().path(icon("gear")).size(px(14.0)).text_color(look.muted)),
+                    .child(ui::icon(GEAR).text_color(look.muted)),
             )
             .child(
                 div()
@@ -439,7 +443,7 @@ impl Render for Island {
                     .cursor_pointer()
                     .hover(|power| power.bg(color(palette.hot)))
                     .on_click(|_, _, cx| cx.quit())
-                    .child(svg().path(icon("power")).size(px(14.0)).text_color(look.muted)),
+                    .child(ui::icon(POWER).text_color(look.muted)),
             );
         let content = self.tab.and_then(|id| self.slot(id)).map(|slot| slot.widget.view());
         let panel = div().flex_none().w(px(panel_width)).h(px((shape.height - row).max(0.0))).overflow_hidden().opacity(unfolded).child(

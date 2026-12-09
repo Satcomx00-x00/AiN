@@ -9,7 +9,9 @@ mod draw;
 mod geometry;
 mod island;
 mod motion;
+mod options;
 mod theme;
+mod ui;
 mod widget;
 mod widgets;
 

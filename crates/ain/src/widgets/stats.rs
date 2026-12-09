@@ -1,25 +1,28 @@
 //! CPU, memory and network.
 
 use ain_core::features::stats::Stats;
-use gpui_kit::{Context, FontWeight, Hsla, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px, relative};
+use gpui_kit::{Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 
-use super::{color, faded, mix};
 use crate::{
     app::Ain,
     draw,
+    options::{Field, Kind},
     theme::Palette,
+    ui::{self, Look, color},
     widget::{Glance, Meta, Tick, Widget, mount},
 };
 
 pub const META: Meta = Meta {
-    id: "stats",
-    label: "Stats",
-    description: "CPU, memory and network.",
-    icon: r#"<path d="M2 12.5l3.5-4 3 2.5 5.5-7"/>"#,
     glance: true,
     tab: true,
-    panel_height: None,
-    mount: |cx| mount(cx, |_| StatsView { last: None, cpu_history: Vec::new() }),
+    options: &[Field::new(
+        "show",
+        "On the pill",
+        Kind::Choice { default: "cpu", choices: &[("cpu", "CPU load"), ("memory", "Memory use")] },
+    )],
+    ..Meta::new("stats", "Stats", "CPU, memory and network.", r#"<path d="M2 12.5l3.5-4 3 2.5 5.5-7"/>"#, |cx| {
+        mount(cx, |_| StatsView { last: None, cpu_history: Vec::new() })
+    })
 };
 
 /// Samples the tab's graph spans.
@@ -83,32 +86,23 @@ impl Widget for StatsView {
 }
 
 /// Label | bar (or download) | value (or upload): every row shares the same three columns.
-fn row(label: &'static str, muted: Hsla, middle: impl IntoElement, value: String) -> impl IntoElement {
+fn row(label: &'static str, look: &Look, middle: impl IntoElement, value: String) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .gap(px(12.0))
         .text_size(px(12.0))
-        .child(div().w(px(40.0)).flex_none().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(muted).child(label))
+        .child(ui::eyebrow(label, look).w(px(40.0)).flex_none())
         .child(div().flex_1().min_w_0().child(middle))
         .child(div().w(px(104.0)).flex_none().flex().justify_end().child(SharedString::from(value)))
 }
 
-fn bar(load: f32, track: Hsla, fill: Hsla) -> impl IntoElement {
-    div()
-        .h(px(6.0))
-        .rounded(px(3.0))
-        .bg(track)
-        .overflow_hidden()
-        .child(div().h_full().w(relative(load.clamp(0.0, 1.0))).rounded(px(3.0)).bg(fill))
-}
-
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = cx.global::<Ain>().palette;
-        let (muted, track) = (mix(palette.fg, palette.bg, 0.55), faded(palette.fg, 0.10));
+        let look = Look::of(cx);
+        let palette = look.palette;
         let Some(stats) = self.last else {
-            return div().text_size(px(12.0)).text_color(muted).child("Measuring…");
+            return div().text_size(px(12.0)).text_color(look.muted).child("Measuring…");
         };
         let memory = if stats.mem_total > 0 { stats.mem_used as f32 / stats.mem_total as f32 } else { 0.0 };
         let cpu = stats.cpu / 100.0;
@@ -116,15 +110,15 @@ impl Render for StatsView {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(row("CPU", muted, bar(cpu, track, color(level(&palette, cpu))), format!("{}%", stats.cpu.round())))
+            .child(row("CPU", &look, ui::bar(cpu, 6.0, color(level(&palette, cpu)), &look), format!("{}%", stats.cpu.round())))
             .child(row(
                 "RAM",
-                muted,
-                bar(memory, track, color(level(&palette, memory))),
+                &look,
+                ui::bar(memory, 6.0, color(level(&palette, memory)), &look),
                 format!("{} / {}", format_bytes(stats.mem_used as f64), format_bytes(stats.mem_total as f64)),
             ))
-            .child(row("NET", muted, format!("↓ {}/s", format_bytes(stats.rx_per_sec)), format!("↑ {}/s", format_bytes(stats.tx_per_sec))))
-            .child(draw::sparkline(self.cpu_history.clone(), GRAPH.0, GRAPH.1, SLOTS, color(palette.accent)))
+            .child(row("NET", &look, format!("↓ {}/s", format_bytes(stats.rx_per_sec)), format!("↑ {}/s", format_bytes(stats.tx_per_sec))))
+            .child(draw::sparkline(self.cpu_history.clone(), GRAPH.0, GRAPH.1, SLOTS, look.accent))
     }
 }
 

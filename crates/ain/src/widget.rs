@@ -1,8 +1,9 @@
 //! What a widget is: something the island shows on its pill (a glance), in a tab (its view), or both.
 
+use ain_core::{Event, popup::Surface};
 use gpui_kit::{AnyView, App, AppContext, Context, Entity, Render, SharedString, Subscription};
 
-use crate::widgets;
+use crate::{app::Ain, options::Field, widgets};
 
 /// How a glance asks to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,19 @@ impl<W: Widget> Mounted for Entity<W> {
 /// Sets a widget up.
 pub type Mount = fn(&mut App) -> Box<dyn Mounted>;
 
+/// Something a widget can do on a global shortcut. Its full id is `<widget id>.<command id>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Command {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    /// Default shortcut, e.g. "Super+Shift+KeyB" (keys named as in `KeyboardEvent.code`); `None` for none.
+    pub shortcut: Option<&'static str>,
+    /// Where it shows: the small launcher popup, a full-screen capture of the monitor under the
+    /// pointer, or nowhere: the feature acts on the key press (and release, for "hold to talk").
+    pub surface: Surface,
+}
+
 /// What the island and the settings know of a widget before it is set up.
 pub struct Meta {
     /// 2–32 lowercase letters, digits or dashes; also its icon's name and its options' key.
@@ -120,7 +134,18 @@ pub struct Meta {
     pub tab: bool,
     /// How tall the open panel is while its tab is shown; the usual 156 px when `None`.
     pub panel_height: Option<f32>,
+    /// What the user can set, drawn in Settings under the widget.
+    pub options: &'static [Field],
+    /// Actions on global shortcuts.
+    pub commands: &'static [Command],
     pub mount: Mount,
+}
+
+impl Meta {
+    /// A widget with no tab, no glance, no options and no commands yet: fill in what it has.
+    pub const fn new(id: &'static str, label: &'static str, description: &'static str, icon: &'static str, mount: Mount) -> Self {
+        Self { id, label, description, icon, glance: false, tab: false, panel_height: None, options: &[], commands: &[], mount }
+    }
 }
 
 /// Sets up the widget `new` builds.
@@ -128,8 +153,33 @@ pub fn mount<W: Widget>(cx: &mut App, new: impl FnOnce(&mut Context<W>) -> W) ->
     Box::new(cx.new(new))
 }
 
+/// Calls `on_event` on this view with every `E` the features broadcast from now on, for as long
+/// as the view lives. Call it when the view is built; `on_event` usually ends with `cx.notify()`.
+pub fn follow<E: Event, V: 'static>(cx: &mut Context<V>, on_event: impl Fn(&mut V, E, &mut Context<V>) + 'static) {
+    let events = cx.global::<Ain>().services.core.watch::<E>();
+    cx.spawn(async move |view, cx| {
+        while let Ok(event) = events.recv().await {
+            if view.update(cx, |view, cx| on_event(view, event, cx)).is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
 /// Every widget the app knows about. Where each shows up is chosen in Settings.
-pub const CATALOGUE: &[Meta] = &[widgets::clock::META, widgets::stats::META];
+pub const CATALOGUE: &[Meta] = &[
+    widgets::clock::META,
+    widgets::timer::META,
+    widgets::clipboard::META,
+    widgets::stats::META,
+    widgets::media::META,
+    widgets::volume::META,
+    widgets::privacy::META,
+    widgets::dictation::META,
+    widgets::tts::META,
+    widgets::persona::META,
+];
 
 pub fn by_id(id: &str) -> Option<&'static Meta> {
     CATALOGUE.iter().find(|meta| meta.id == id)

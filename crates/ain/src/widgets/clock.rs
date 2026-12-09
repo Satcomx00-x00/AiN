@@ -3,21 +3,27 @@
 use gpui_kit::{Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 
-use super::color;
 use crate::{
     app::Ain,
+    options::{Field, Kind},
+    ui::Look,
     widget::{Glance, Meta, Tick, Widget, mount},
 };
 
 pub const META: Meta = Meta {
-    id: "clock",
-    label: "Clock",
-    description: "Time, date and week.",
-    icon: r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 1.5"/>"#,
     glance: true,
     tab: true,
-    panel_height: None,
-    mount: |cx| mount(cx, |_| Clock { now: 0 }),
+    options: &[
+        Field::new(
+            "format",
+            "Time format",
+            Kind::Choice { default: "auto", choices: &[("auto", "System"), ("24", "24-hour"), ("12", "12-hour")] },
+        ),
+        Field::new("seconds", "Seconds in the tab", Kind::Toggle(true)),
+    ],
+    ..Meta::new("clock", "Clock", "Time, date and week.", r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 1.5"/>"#, |cx| {
+        mount(cx, |_| Clock { now: 0 })
+    })
 };
 
 pub struct Clock {
@@ -52,7 +58,8 @@ impl Render for Clock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ain = cx.global::<Ain>();
         let (format, seconds) = (ain.settings.text(META.id, "format").unwrap_or("auto"), ain.settings.flag(META.id, "seconds", true));
-        let muted = super::mix(ain.palette.fg, ain.palette.bg, 0.55);
+        let look = Look::new(ain.palette);
+        let muted = look.muted;
         let time = local(self.now);
         let line = |text: String| -> SharedString { text.into() };
         div()
@@ -66,7 +73,7 @@ impl Render for Clock {
                     .text_size(px(40.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(40.0))
-                    .text_color(color(ain.palette.fg))
+                    .text_color(look.fg)
                     .child(line(hours_minutes(&time, format)))
                     .children(seconds.then(|| {
                         div()
