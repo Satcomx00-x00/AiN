@@ -60,10 +60,16 @@ pub struct Services {
 
 /// Carries over what the app had under its old name, then starts the settings and every feature.
 pub fn start(paths: Paths) -> Res<Services> {
-    renamed::move_data();
+    // Only the installed app carries its old name's data and login entry over, not a portable run.
+    let installed = Paths::system().is_some_and(|system| system.config == paths.config);
+    if installed {
+        renamed::move_data();
+    }
     let core = Core::new(paths);
     settings::init(&core);
-    renamed::move_autostart();
+    if installed {
+        renamed::move_autostart();
+    }
     Ok(Services {
         stats: features::stats::init()?,
         clipboard: core.manage(features::clipboard::init()?),

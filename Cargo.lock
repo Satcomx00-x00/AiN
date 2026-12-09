@@ -218,8 +218,12 @@ name = "ain"
 version = "0.11.0"
 dependencies = [
  "ain-core",
+ "async-channel",
  "gpui-kit",
+ "jiff 0.2.38",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "windows 0.62.2",
 ]
 

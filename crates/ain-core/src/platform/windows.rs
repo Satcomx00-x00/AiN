@@ -104,7 +104,6 @@ pub mod keys {
 
     fn modifier_down() -> bool {
         [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
-            // SAFETY: a plain key-state query.
             .iter()
             // SAFETY: GetAsyncKeyState only reads the keyboard's state; any virtual key code is valid.
             .any(|&vk| unsafe { GetAsyncKeyState(i32::from(vk.0)) } < 0)

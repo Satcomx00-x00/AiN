@@ -9,10 +9,14 @@ repository.workspace = true
 [dependencies]
 ain-core.workspace = true
 gpui-kit = "0.13.0"
+serde.workspace = true
+serde_json.workspace = true
+async-channel.workspace = true
+jiff = "0.2"
 raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
 
 [lints]
 workspace = true

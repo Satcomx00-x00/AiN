@@ -1,0 +1,103 @@
+//! Easing and tweening: how the island moves from one size to another.
+
+use std::time::{Duration, Instant};
+
+use crate::geometry::Size;
+
+/// A CSS-style `cubic-bezier(x1, y1, x2, y2)` timing function.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bezier(pub f32, pub f32, pub f32, pub f32);
+
+/// Decelerates into place.
+pub const SETTLE: Bezier = Bezier(0.32, 0.72, 0.0, 1.0);
+/// Overshoots a little, then settles: opening, and live activities.
+pub const SPRING: Bezier = Bezier(0.34, 1.3, 0.64, 1.0);
+pub const EASE_OUT: Bezier = Bezier(0.22, 1.0, 0.36, 1.0);
+
+impl Bezier {
+    /// Progress (which may overshoot 0–1) at `time` in 0–1.
+    pub fn at(self, time: f32) -> f32 {
+        let Self(x1, y1, x2, y2) = self;
+        let time = time.clamp(0.0, 1.0);
+        let curve = |a: f32, b: f32, t: f32| {
+            let u = 1.0 - t;
+            3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+        };
+        // The curve's x is monotonic in its parameter: bisect for the parameter that gives `time`.
+        let (mut low, mut high) = (0.0f32, 1.0f32);
+        for _ in 0..24 {
+            let mid = (low + high) / 2.0;
+            if curve(x1, x2, mid) < time { low = mid } else { high = mid }
+        }
+        curve(y1, y2, (low + high) / 2.0)
+    }
+}
+
+/// A size on its way to another.
+#[derive(Debug, Clone, Copy)]
+pub struct Tween {
+    from: Size,
+    to: Size,
+    started: Instant,
+    duration: Duration,
+    easing: Bezier,
+}
+
+impl Tween {
+    /// Already there.
+    pub fn at_rest(size: Size) -> Self {
+        Self { from: size, to: size, started: Instant::now(), duration: Duration::ZERO, easing: SETTLE }
+    }
+
+    pub fn target(&self) -> Size {
+        self.to
+    }
+
+    /// Heads for `to` from wherever it is now.
+    pub fn go(&mut self, to: Size, duration: Duration, easing: Bezier, now: Instant) {
+        *self = Self { from: self.now(now), to, started: now, duration, easing };
+    }
+
+    pub fn moving(&self, now: Instant) -> bool {
+        now.duration_since(self.started) < self.duration
+    }
+
+    pub fn now(&self, now: Instant) -> Size {
+        if !self.moving(now) {
+            return self.to;
+        }
+        let progress = self.easing.at(now.duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32());
+        let mix = |from: f32, to: f32| from + (to - from) * progress;
+        Size { width: mix(self.from.width, self.to.width), height: mix(self.from.height, self.to.height) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::size;
+
+    #[test]
+    fn curves_start_at_zero_and_end_at_one() {
+        for curve in [SETTLE, SPRING, EASE_OUT] {
+            assert!(curve.at(0.0).abs() < 1e-3 && (curve.at(1.0) - 1.0).abs() < 1e-3, "{curve:?}");
+        }
+        assert!(SETTLE.at(0.5) > 0.5, "decelerates");
+        assert!((0.0..=1.0).contains(&SETTLE.at(0.3)));
+        assert!((0..=100).any(|i| SPRING.at(i as f32 / 100.0) > 1.0), "overshoots");
+    }
+
+    #[test]
+    fn a_tween_moves_then_rests_on_its_target() {
+        let start = Instant::now();
+        let mut tween = Tween::at_rest(size(200.0, 32.0));
+        assert!(!tween.moving(start));
+        tween.go(size(420.0, 188.0), Duration::from_millis(500), SETTLE, start);
+        let mid = tween.now(start + Duration::from_millis(250));
+        assert!(mid.width > 200.0 && mid.width < 420.0 && tween.moving(start + Duration::from_millis(250)));
+        assert_eq!(tween.now(start + Duration::from_millis(500)), size(420.0, 188.0));
+        // Redirected mid-way, it leaves from where it was.
+        tween.go(size(200.0, 32.0), Duration::from_millis(500), SETTLE, start + Duration::from_millis(250));
+        assert_eq!(tween.now(start + Duration::from_millis(250)), mid);
+    }
+}
