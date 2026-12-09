@@ -1,0 +1,29 @@
+[workspace]
+members = ["crates/ain-core", "crates/ain"]
+resolver = "3"
+
+[workspace.package]
+version = "0.11.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Satcomx00-x00/AiN"
+
+[workspace.dependencies]
+ain-core = { path = "crates/ain-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+async-channel = "2"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# Dependencies lightly optimized even in development: the renderer and the codecs are unusable at O0.
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

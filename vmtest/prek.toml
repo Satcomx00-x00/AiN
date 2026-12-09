@@ -1,0 +1,19 @@
+# The VM test runner's hooks (TypeScript, run by Node as is). They run in this folder; the
+# repository-wide hygiene checks live in ../prek.toml. Needs Bun and `bun install` at the root.
+
+minimum_prek_version = "0.5.5"
+default_stages = ["pre-commit", "manual"]
+hide_status = ["skipped"]
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+# Whole-project type check: a change in one file can break its importers.
+id = "typecheck"
+name = "tsc"
+language = "system"
+entry = "bun x tsc -p ."
+pass_filenames = false
+files = { glob = ["**/*.ts", "tsconfig.json"] }
+include_deleted = true

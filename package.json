@@ -1,0 +1,17 @@
+{
+  "name": "ain-tools",
+  "private": true,
+  "type": "module",
+  "description": "Repository tooling only (the app is Rust: see crates/): commit message checks and the VM test runner.",
+  "scripts": {
+    "typecheck": "tsc -p vmtest",
+    "vmtest": "node vmtest/run.ts",
+    "commitlint": "commitlint --edit"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.2.3",
+    "@commitlint/config-conventional": "^21.2.3",
+    "@types/node": "26.6.5",
+    "typescript": "^7"
+  }
+}

@@ -1,0 +1,77 @@
+[package]
+name = "ain-core"
+description = "What AiN does without a window: the features' OS backends, settings, AI providers and updates."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# The speech features (dictation, read aloud, conversation): heavy native libraries.
+default = ["speech"]
+speech = ["dep:sherpa-onnx", "dep:opus", "dep:tungstenite", "dep:cpal", "dep:tar", "dep:bzip2", "dep:sha2"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+async-channel.workspace = true
+thiserror = "2"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system", "network"] }
+arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
+# Launch at login, and removing the entry the app had under its old name (see renamed.rs).
+auto-launch = "0.6"
+dirs = "7"
+xcap = "0.9.8"
+cpal = { version = "0.18.2", optional = true }
+ureq = "3.4.2"
+base64 = "0.23"
+# Multipart boundaries for the AI providers' uploads.
+getrandom = "0.3"
+# Speech recognition for dictation and speech synthesis for read aloud, from prebuilt static
+# libraries (Windows, Linux and macOS x64).
+sherpa-onnx = { version = "1.13.8", optional = true }
+sha2 = { version = "0.11.1", optional = true }
+# Read aloud's voices come as .tar.bz2 archives (bzip2 in pure Rust: no C toolchain needed).
+tar = { version = "0.4.46", optional = true }
+bzip2 = { version = "0.5.2", default-features = false, features = ["libbz2-rs-sys"], optional = true }
+# Full-duplex conversation with a PersonaPlex server: a WebSocket carrying Ogg Opus audio both ways
+# (libopus built from source, statically: needs CMake).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
+opus = { version = "0.4", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSResponder", "NSRunningApplication", "NSWorkspace", "NSPasteboard", "libc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
+# So helper processes (pactl) end with the app, however it ends.
+libc = "0.2"
+# Now playing, from MPRIS players over D-Bus.
+mpris = "2.1"
+
+[target."cfg(windows)".dependencies]
+clipboard-win = "5.4.1"
+winreg = "0.56"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Security",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

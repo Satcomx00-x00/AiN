@@ -4,8 +4,8 @@
 #
 # This is a workspace: this file checks the whole repository, and the projects below add their
 # own hooks, which run in their own folder on their own files:
-#   ain/prek.toml             TypeScript: types, related tests
-#   ain/src-tauri/prek.toml   Rust: format, clippy, tests and generated bindings
+#   crates/prek.toml   Rust: format, clippy, tests
+#   vmtest/prek.toml   the VM test runner's types
 #
 # Hooks are cheap on commit and thorough on push:
 #   pre-commit  fixes and fast checks on the staged files only
@@ -24,12 +24,9 @@ hide_status = ["skipped"]
 
 # Generated or binary: never hand-edited, so never checked or "fixed".
 exclude = { glob = [
-  "**/bindings.ts",
-  "**/bindings/*.ts",
-  "ain/src-tauri/gen/**",
-  "ain/src-tauri/icons/**",
+  "crates/ain/icons/**",
   # Signed test fixtures: a "fixed" byte would break their signature.
-  "ain/src-tauri/tests/fixtures/**",
+  "crates/ain-core/tests/fixtures/**",
   "**/*.lock",
   "CHANGELOG.md",
 ] }
@@ -190,14 +187,12 @@ stages = ["pre-commit"]
 priority = "check"
 
 [[repos.hooks]]
-# Conventional Commits, checked by the frontend's commitlint (`commitlint --edit <file>`): run from
-# ain for its config and dependencies, given the message file Git hands the hook.
-# Lives here, not in ain/prek.toml, because commitlint resolves that path from the
-# repository root, which is how prek passes it to root hooks.
+# Conventional Commits, checked by commitlint (`commitlint --edit <file>`), given the message
+# file Git hands the hook. Needs Bun and `bun install`.
 id = "commitlint"
 name = "commitlint"
 language = "system"
-entry = "bun run --cwd ain commitlint"
+entry = "bun run commitlint"
 stages = ["commit-msg"]
 
 # ---------- shell scripts ----------
