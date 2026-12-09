@@ -81,9 +81,16 @@ impl Core {
         &self.0.paths
     }
 
-    /// Keeps `state` for the life of the app; a feature does this once, when it starts.
-    pub fn manage<T: Send + Sync + 'static>(&self, state: T) {
-        self.0.states.write().unwrap_or_else(|e| e.into_inner()).insert(TypeId::of::<T>(), Arc::new(state));
+    /// Keeps `state` for the life of the app, and hands it back shared; a feature does this
+    /// once, when it starts.
+    pub fn manage<T: Send + Sync + 'static>(&self, state: impl Into<Arc<T>>) -> Arc<T> {
+        let state: Arc<T> = state.into();
+        self.0
+            .states
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(TypeId::of::<T>(), Arc::clone(&state) as Arc<dyn Any + Send + Sync>);
+        state
     }
 
     /// A feature's state, or `None` when the feature never started (it failed to, or was left out).
@@ -138,8 +145,8 @@ mod tests {
     fn keeps_each_state_by_its_type() {
         let core = core();
         assert!(core.try_state::<u8>().is_none() && core.state::<u8>().is_err());
-        core.manage(7u8);
-        core.manage("seven");
+        core.manage::<u8>(7);
+        core.manage::<&str>("seven");
         assert_eq!((*core.try_state::<u8>().unwrap(), *core.try_state::<&str>().unwrap()), (7, "seven"));
     }
 

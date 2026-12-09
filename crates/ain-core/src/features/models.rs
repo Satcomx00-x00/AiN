@@ -15,15 +15,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::Core;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::Core;
 
 use super::{
     download::{DownloadError, Status, base_in, remove},
     live::Live,
 };
-use crate::shell::settings;
+use crate::settings;
 
 /// A model a feature offers, downloaded on request into its own folder of the models folder.
 pub trait Downloadable: Sync + 'static {

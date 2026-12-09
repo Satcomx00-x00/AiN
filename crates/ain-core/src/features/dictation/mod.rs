@@ -2,7 +2,7 @@
 //! Speech is recognized on this machine through sherpa-onnx (as Orca does), by the model the user
 //! picks (Parakeet, Whisper, SenseVoice, Moonshine); nothing leaves the computer. Each model is
 //! downloaded once, when the user asks. Or, when the user picks one of their AI providers instead
-//! (`shell::providers`), each chunk is sent to its speech-to-text model.
+//! (`crate::providers`), each chunk is sent to its speech-to-text model.
 //!
 //! A worker thread owns the microphone stream. While listening it feeds 16 kHz audio to a
 //! decoder thread in 30 s chunks, so long dictations are mostly transcribed by the time they end.
@@ -23,7 +23,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{Core, Manager, State, Wry, plugin::TauriPlugin};
 
 use super::{
     live::Live,
@@ -33,11 +32,9 @@ use super::{
     worker::Worker,
 };
 use crate::{
-    Res,
-    shell::{
-        popup::{self, ActionKind},
-        settings::{self, SettingsChanged},
-    },
+    Core, Event, Res,
+    popup::{self, ActionKind},
+    settings::{self, SettingsChanged},
 };
 
 const FEATURE: &str = "dictation";
@@ -117,12 +114,14 @@ struct Shared {
 impl Shared {
     fn publish(&self, app: &Core, phase: Phase) {
         if self.phase.set(phase.clone()) {
-            let _ = PhaseChanged(phase).emit(app);
+            PhaseChanged(phase).emit(app);
         }
     }
 }
 
-struct Dictation {
+/// Speech to text at the cursor. `PhaseChanged` follows a dictation; `ModelChanged` its model.
+pub struct Dictation {
+    core: Core,
     shared: Arc<Shared>,
     worker: Worker<Command>,
 }
@@ -151,7 +150,7 @@ fn deliver(app: &Core, text: &str) -> Delivery {
     if type_text(text) {
         return Delivery::Typed;
     }
-    let copied = match app.try_state::<Arc<super::clipboard::Clipboard>>().map(|c| c.copy(text.to_string())) {
+    let copied = match app.try_state::<super::clipboard::Clipboard>().map(|c| c.copy(text.to_string())) {
         Some(Ok(())) => true,
         Some(Err(e)) => {
             eprintln!("island: dictation: couldn't copy the text: {e}");
@@ -177,39 +176,41 @@ fn paste_copied() -> bool {
     false
 }
 
-fn state(dictation: State<'_, Dictation>) -> Phase {
-    dictation.shared.phase.get()
-}
-
-/// The microphones connected now. Async: listing devices can take a moment.
-async fn microphones() -> Vec<Microphone> {
+/// The microphones connected now. Listing devices can take a moment: call it off the main thread.
+pub fn microphones() -> Vec<Microphone> {
     microphone::list()
 }
 
-fn model_status(dictation: State<'_, Dictation>) -> ModelInfo {
-    dictation.shared.models.info()
-}
+impl Dictation {
+    pub fn state(&self) -> Phase {
+        self.shared.phase.get()
+    }
 
-/// Shows the model's folder (or the nearest one that exists) in the file manager.
-async fn open_model_dir(dictation: State<'_, Dictation>) -> Res<()> {
-    crate::platform::reveal(&dictation.shared.models.existing_dir())?;
-    Ok(())
-}
+    pub fn model_status(&self) -> ModelInfo {
+        self.shared.models.info()
+    }
 
-fn control(dictation: State<'_, Dictation>, command: Command) -> Res<()> {
-    dictation.worker.send(command)
-}
+    /// Shows the model's folder (or the nearest one that exists) in the file manager.
+    pub fn open_model_dir(&self) -> Res<()> {
+        crate::platform::reveal(&self.shared.models.existing_dir())?;
+        Ok(())
+    }
 
-/// Starts downloading the model in the background; progress arrives as `ModelChanged` events.
-fn download_model(app: Core, dictation: State<'_, Dictation>) -> Res<()> {
-    dictation.shared.models.download(app)?;
-    Ok(())
-}
+    pub fn control(&self, command: Command) -> Res<()> {
+        self.worker.send(command)
+    }
 
-/// Stops a download in progress, or deletes the downloaded model.
-fn delete_model(app: Core, dictation: State<'_, Dictation>) -> Res<()> {
-    dictation.shared.models.remove(&app)?;
-    Ok(())
+    /// Starts downloading the model in the background; progress arrives as `ModelChanged` events.
+    pub fn download_model(&self) -> Res<()> {
+        self.shared.models.download(self.core.clone())?;
+        Ok(())
+    }
+
+    /// Stops a download in progress, or deletes the downloaded model.
+    pub fn delete_model(&self) -> Res<()> {
+        self.shared.models.remove(&self.core)?;
+        Ok(())
+    }
 }
 
 /// What a shortcut event means for dictation. "Hold to talk" listens while the keys are held;
@@ -231,7 +232,7 @@ fn on_shortcut(app: &Core, action: &popup::Action) {
     }
     let hold = settings::option(&settings::current(app), FEATURE, "mode").and_then(Value::as_str) == Some("hold");
     if let Some(command) = command_for(action.kind, hold)
-        && let Err(e) = app.state::<Dictation>().worker.send(command)
+        && let Err(e) = app.state::<Dictation>().and_then(|dictation| dictation.worker.send(command))
     {
         eprintln!("island: dictation: {e}");
     }
@@ -241,21 +242,19 @@ fn spawn(app: Core, shared: Arc<Shared>) -> std::io::Result<Worker<Command>> {
     super::worker::spawn("dictation", TICK, engine::Mic::default, move |mic, command| mic.step(&app, &shared, command))
 }
 
-pub fn init() -> TauriPlugin<Wry> {
-    ipc().plugin(|app| {
-        let default_dir = app.path().app_data_dir()?.join("models");
-        let emit = |app: &Core, info| drop(ModelChanged(info).emit(app));
-        let models = Arc::new(ModelStore::new(FEATURE, model::MODELS, &settings::current(app), default_dir, emit, engine::load));
-        models.preload();
-        let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), models, session: AtomicU64::new(0) });
-        let worker = spawn(app.clone(), Arc::clone(&shared))?;
-        let (handle, followed) = (app.clone(), Arc::clone(&shared));
-        SettingsChanged::listen_any(app, move |event| followed.models.follow_settings(&handle, &event.payload.0.0));
-        app.manage(Dictation { shared, worker });
-        let handle = app.clone();
-        popup::Action::listen_any(app, move |event| on_shortcut(&handle, &event.payload));
-        Ok(())
-    })
+pub fn init(core: &Core) -> std::io::Result<Arc<Dictation>> {
+    let default_dir = core.paths().data.join("models");
+    let emit = |core: &Core, info| ModelChanged(info).emit(core);
+    let models = Arc::new(ModelStore::new(FEATURE, model::MODELS, &settings::current(core), default_dir, emit, engine::load));
+    models.preload();
+    let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), models, session: AtomicU64::new(0) });
+    let worker = spawn(core.clone(), Arc::clone(&shared))?;
+    let (handle, followed) = (core.clone(), Arc::clone(&shared));
+    SettingsChanged::listen_any(core, move |event| followed.models.follow_settings(&handle, &event.0));
+    let dictation = core.manage(Dictation { core: core.clone(), shared, worker });
+    let handle = core.clone();
+    popup::Action::listen_any(core, move |action| on_shortcut(&handle, action));
+    Ok(dictation)
 }
 
 #[cfg(test)]

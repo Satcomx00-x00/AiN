@@ -39,6 +39,12 @@ pub struct Sampler {
     last: Instant,
 }
 
+impl Default for Sampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sampler {
     pub fn new() -> Self {
         let kind = RefreshKind::nothing()

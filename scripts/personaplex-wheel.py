@@ -5,7 +5,7 @@ The wheel is made here from the source archive of the pinned commit (checked aga
 with the standard library alone: no build backend runs. It holds what setuptools would put in it
 (the `moshi` package's modules, its metadata and license), and the same input always gives the same
 bytes. Run it again after changing COMMIT, then update ARCHIVE_SHA256 and `PACKAGE` in
-`src-tauri/src/features/persona/local.rs`:
+`crates/ain-core/src/features/persona/local.rs`:
 
     python -I scripts/personaplex-wheel.py
 """
@@ -25,7 +25,7 @@ COMMIT = "3428dfd95309a7f3c84fd93259ded0f810d1ff91"
 ARCHIVE = f"https://github.com/NVIDIA/personaplex/archive/{COMMIT}.tar.gz"
 # Empty after changing COMMIT: the next run prints the archive's hash to pin here.
 ARCHIVE_SHA256 = "e02f1addf03d028b4fbb90f4483d559de753a580f60d8e741fec0e822dc189b7"
-OUT = Path(__file__).resolve().parent.parent / "src-tauri" / "resources" / "personaplex"
+OUT = Path(__file__).resolve().parent.parent / "crates" / "ain" / "resources" / "personaplex"
 # A fixed date for every entry, so the wheel's bytes depend on its contents alone.
 STAMP = (2026, 1, 1, 0, 0, 0)
 

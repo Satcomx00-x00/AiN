@@ -21,6 +21,8 @@ arboard = { version = "3.6.1", default-features = false, features = ["image-data
 # Launch at login, and removing the entry the app had under its old name (see renamed.rs).
 auto-launch = "0.6"
 dirs = "7"
+# Features' secrets (API keys, tokens), in the system's credential store rather than settings.json.
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 xcap = "0.9.8"
 cpal = { version = "0.18.2", optional = true }
 ureq = "3.4.2"

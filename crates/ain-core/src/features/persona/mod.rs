@@ -23,17 +23,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{Core, Manager, State, Wry, plugin::TauriPlugin};
 
 use self::local::{Launch, Local, LocalInfo, Place};
 use super::{dictation, download, live::Live, lock, microphone, speakers, worker::Worker};
 use crate::{
-    Res, platform,
-    shell::{
-        popup::{self, ActionKind},
-        providers, secrets,
-        settings::{self, SettingsChanged},
-    },
+    Core, Event, Res, platform,
+    popup::{self, ActionKind},
+    providers, secrets,
+    settings::{self, SettingsChanged},
 };
 
 const FEATURE: &str = "persona";
@@ -111,7 +108,7 @@ struct Shared {
 impl Shared {
     fn publish(&self, app: &Core, phase: Phase) {
         if self.phase.set(phase.clone()) {
-            let _ = PhaseChanged(phase).emit(app);
+            PhaseChanged(phase).emit(app);
         }
     }
 }
@@ -167,7 +164,7 @@ fn reach(
     };
     report(Phase::Starting { line: String::new() });
     // The weights are gated: Hugging Face wants the token of a user who accepted their license.
-    let token = secrets::secret(FEATURE, "hfToken").ok().flatten();
+    let token = secrets::get(FEATURE, "hfToken").ok().flatten();
     let port =
         shared.local.serve(place, &Launch { token, cpu_offload }, go_on, &mut |line| report(Phase::Starting { line: line.into() }))?;
     Ok(link::Target { url: link::address(&format!("ws://127.0.0.1:{port}"), persona)?, token: None })
@@ -256,7 +253,10 @@ impl Line {
     }
 }
 
-struct Persona {
+/// A spoken conversation with PersonaPlex. `PhaseChanged` follows a conversation; `LocalChanged`
+/// the copy on this computer; `TestProgress` a test start.
+pub struct Persona {
+    core: Core,
     shared: Arc<Shared>,
     worker: Worker<Command>,
     /// Set to give up on a test start.
@@ -264,78 +264,80 @@ struct Persona {
 }
 
 impl Persona {
-    fn place(&self, app: &Core) -> Place {
-        place(&settings::current(app), &self.shared.models)
+    fn place(&self) -> Place {
+        place(&settings::current(&self.core), &self.shared.models)
     }
-}
 
-fn state(persona: State<'_, Persona>) -> Phase {
-    persona.shared.phase.get()
-}
+    pub fn state(&self) -> Phase {
+        self.shared.phase.get()
+    }
 
-fn control(persona: State<'_, Persona>, command: Command) -> Res<()> {
-    persona.worker.send(command)
-}
+    pub fn control(&self, command: Command) -> Res<()> {
+        self.worker.send(command)
+    }
 
-/// PersonaPlex on this computer: its folder, whether it is installed, and whether it runs.
-fn local_status(app: Core, persona: State<'_, Persona>) -> LocalInfo {
-    persona.shared.local.info(&persona.place(&app))
-}
+    /// PersonaPlex on this computer: its folder, whether it is installed, and whether it runs.
+    pub fn local_status(&self) -> LocalInfo {
+        self.shared.local.info(&self.place())
+    }
 
-/// Installs PersonaPlex on this computer, in the background.
-fn install_local(app: Core, persona: State<'_, Persona>) -> Res<()> {
-    Ok(persona.shared.local.install(persona.place(&app))?)
-}
+    /// Installs PersonaPlex on this computer, in the background.
+    pub fn install_local(&self) -> Res<()> {
+        Ok(self.shared.local.install(self.place())?)
+    }
 
-/// Downloads PersonaPlex's weights on this computer, in the background, with the user's Hugging Face
-/// token (they are gated).
-fn download_model(app: Core, persona: State<'_, Persona>) -> Res<()> {
-    let token = secrets::secret(FEATURE, "hfToken").ok().flatten();
-    Ok(persona.shared.local.download(persona.place(&app), token)?)
-}
+    /// Downloads PersonaPlex's weights on this computer, in the background, with the user's Hugging Face
+    /// token (they are gated).
+    pub fn download_model(&self) -> Res<()> {
+        let token = secrets::get(FEATURE, "hfToken").ok().flatten();
+        Ok(self.shared.local.download(self.place(), token)?)
+    }
 
-/// Stops a download of the weights; the next one resumes it.
-fn cancel_download(persona: State<'_, Persona>) {
-    persona.shared.local.cancel_download();
-}
+    /// Stops a download of the weights; the next one resumes it.
+    pub fn cancel_download(&self) {
+        self.shared.local.cancel_download();
+    }
 
-/// Starts PersonaPlex's server on this computer as a conversation would, with the same settings,
-/// reporting its progress (`TestProgress`): answers with the port it listens on, or why it didn't
-/// start (with the end of its log). It then stays up like after a conversation.
-async fn test_local(app: Core, persona: State<'_, Persona>) -> Res<u16> {
-    let current = settings::current(&app);
-    let place = persona.place(&app);
-    let launch = Launch {
-        token: secrets::secret(FEATURE, "hfToken").ok().flatten(),
-        cpu_offload: settings::option(&current, FEATURE, "cpuOffload").and_then(Value::as_bool).unwrap_or(false),
-    };
-    let (local, stop) = (Arc::clone(&persona.shared.local), Arc::clone(&persona.stop_test));
-    stop.store(false, Ordering::SeqCst);
-    let started = tauri::async_runtime::spawn_blocking(move || {
-        local.serve(&place, &launch, &|| !stop.load(Ordering::SeqCst), &mut |line| drop(TestProgress(line.into()).emit(&app)))
-    })
-    .await
-    .map_err(|_| crate::Error::WorkerGone)?;
-    started.map_err(crate::Error::msg)
-}
+    /// Starts PersonaPlex's server on this computer as a conversation would, with the same settings,
+    /// reporting its progress (`TestProgress`): answers with the port it listens on, or why it didn't
+    /// start (with the end of its log). It then stays up like after a conversation. It waits for
+    /// the server: call it off the main thread.
+    pub fn test_local(&self) -> Res<u16> {
+        let current = settings::current(&self.core);
+        let launch = Launch {
+            token: secrets::get(FEATURE, "hfToken").ok().flatten(),
+            cpu_offload: settings::option(&current, FEATURE, "cpuOffload").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let stop = &self.stop_test;
+        stop.store(false, Ordering::SeqCst);
+        self.shared
+            .local
+            .serve(&self.place(), &launch, &|| !stop.load(Ordering::SeqCst), &mut |line| TestProgress(line.into()).emit(&self.core))
+            .map_err(crate::Error::msg)
+    }
 
-/// Gives up on a test start.
-fn stop_test(persona: State<'_, Persona>) {
-    persona.stop_test.store(true, Ordering::SeqCst);
-}
+    /// Gives up on a test start.
+    pub fn stop_test(&self) {
+        self.stop_test.store(true, Ordering::SeqCst);
+    }
 
-/// Stops an install, a download or the server, and deletes PersonaPlex and its weights from this computer.
-async fn remove_local(app: Core, persona: State<'_, Persona>) -> Res<()> {
-    let (local, place) = (Arc::clone(&persona.shared.local), persona.place(&app));
-    tauri::async_runtime::spawn_blocking(move || local.remove(&place)).await.map_err(|_| crate::Error::WorkerGone)??;
-    Ok(())
-}
+    /// Stops an install, a download or the server, and deletes PersonaPlex and its weights from
+    /// this computer. Deleting takes a while: call it off the main thread.
+    pub fn remove_local(&self) -> Res<()> {
+        Ok(self.shared.local.remove(&self.place())?)
+    }
 
-/// Shows PersonaPlex's folder.
-fn open_local_dir(app: Core, persona: State<'_, Persona>) -> Res<()> {
-    let dir = persona.place(&app).0;
-    std::fs::create_dir_all(&dir)?;
-    Ok(platform::reveal(&dir)?)
+    /// Shows PersonaPlex's folder.
+    pub fn open_local_dir(&self) -> Res<()> {
+        let dir = self.place().0;
+        std::fs::create_dir_all(&dir)?;
+        Ok(platform::reveal(&dir)?)
+    }
+
+    /// The server holds the GPU: it goes with the app. Call it as the app quits.
+    pub fn shut_down(&self) {
+        self.shared.local.stop();
+    }
 }
 
 /// What a shortcut event means for the conversation: each press starts or ends one.
@@ -351,7 +353,7 @@ fn on_shortcut(app: &Core, action: &popup::Action) {
         return;
     }
     if let Some(command) = command_for(action.kind)
-        && let Err(e) = app.state::<Persona>().worker.send(command)
+        && let Err(e) = app.state::<Persona>().and_then(|persona| persona.worker.send(command))
     {
         eprintln!("island: persona: {e}");
     }
@@ -368,35 +370,21 @@ fn bundled_wheel(resources: PathBuf, exe: Option<PathBuf>) -> PathBuf {
     }
 }
 
-pub fn init() -> TauriPlugin<Wry> {
-    ipc()
-        .builder(|app| {
-            let models = app.path().app_data_dir()?.join("models");
-            let handle = app.clone();
-            let wheel = bundled_wheel(app.path().resource_dir()?, std::env::current_exe().ok());
-            let local =
-                Arc::new(Local::new(&place(&settings::current(app), &models), wheel, move |info| drop(LocalChanged(info).emit(&handle))));
-            let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), session: AtomicU64::new(0), local, models });
-            let (handle, stepped) = (app.clone(), Arc::clone(&shared));
-            let worker = super::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
-            app.manage(Persona { shared, worker, stop_test: Arc::new(AtomicBool::new(false)) });
-            let handle = app.clone();
-            popup::Action::listen_any(app, move |event| on_shortcut(&handle, &event.payload));
-            // Another models folder: what Settings shows follows it.
-            let handle = app.clone();
-            SettingsChanged::listen_any(app, move |_| {
-                let persona = handle.state::<Persona>();
-                drop(LocalChanged(persona.shared.local.info(&persona.place(&handle))).emit(&handle));
-            });
-            Ok(())
-        })
-        // The server holds the GPU: it goes with the app.
-        .on_event(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                app.state::<Persona>().shared.local.stop();
-            }
-        })
-        .build()
+pub fn init(core: &Core) -> std::io::Result<Arc<Persona>> {
+    let models = core.paths().data.join("models");
+    let handle = core.clone();
+    let wheel = bundled_wheel(core.paths().resources.clone(), std::env::current_exe().ok());
+    let local = Arc::new(Local::new(&place(&settings::current(core), &models), wheel, move |info| LocalChanged(info).emit(&handle)));
+    let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), session: AtomicU64::new(0), local, models });
+    let (handle, stepped) = (core.clone(), Arc::clone(&shared));
+    let worker = super::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
+    let persona = core.manage(Persona { core: core.clone(), shared, worker, stop_test: Arc::new(AtomicBool::new(false)) });
+    let handle = core.clone();
+    popup::Action::listen_any(core, move |action| on_shortcut(&handle, action));
+    // Another models folder: what Settings shows follows it.
+    let (handle, followed) = (core.clone(), Arc::clone(&persona));
+    SettingsChanged::listen_any(core, move |_| LocalChanged(followed.local_status()).emit(&handle));
+    Ok(persona)
 }
 
 #[cfg(test)]
@@ -470,6 +458,7 @@ mod tests {
         // SAFETY: no other test reads or writes this variable.
         unsafe { std::env::remove_var("AIN_TEST_PERSONAPLEX_TOKEN") };
         assert!(target("gpu").unwrap_err().contains("AIN_TEST_PERSONAPLEX_TOKEN"), "a missing token says where it was looked for");
+        // SAFETY: no other test reads or writes this variable.
         unsafe { std::env::set_var("AIN_TEST_PERSONAPLEX_TOKEN", "abc") };
         let gpu = target("gpu").unwrap();
         assert_eq!(

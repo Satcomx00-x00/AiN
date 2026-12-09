@@ -953,12 +953,10 @@ mod tests {
 
     #[test]
     fn bundles_the_package_it_installs() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let wheel = dir.join("resources").join("personaplex").join(WHEEL);
+        // The app crate ships its `resources` folder as is: `init` looks for `personaplex/<wheel>` in it.
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ain/resources");
+        let wheel = resources.join("personaplex").join(WHEEL);
         assert!(wheel.is_file(), "missing {}: run `python -I scripts/personaplex-wheel.py`", wheel.display());
-        let config: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("tauri.conf.json")).unwrap()).unwrap();
-        let bundled = &config["bundle"]["resources"][format!("resources/personaplex/{WHEEL}")];
-        assert_eq!(bundled, &serde_json::json!(format!("personaplex/{WHEEL}")), "where `init` looks for it");
     }
 
     #[test]

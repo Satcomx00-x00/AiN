@@ -62,7 +62,7 @@ fn spawn(app: Core, live: Arc<Live<Option<Usage>>>) -> std::io::Result<()> {
         move |_, _| {
             let usage = Some(read());
             if live.set(usage.clone()) {
-                let _ = UsageChanged(usage).emit(&app);
+                UsageChanged(usage).emit(&app);
             }
         },
     )?;

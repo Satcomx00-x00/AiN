@@ -139,7 +139,7 @@ fn spawn(app: Core, shared: Arc<Shared>) -> std::io::Result<Worker<Control>> {
     super::worker::spawn("media", POLL, open, move |backend, command| {
         polls = polls.wrapping_add(1);
         if let Some(track) = shared.poll(backend, open, polls, command) {
-            let _ = TrackChanged(track).emit(&app);
+            TrackChanged(track).emit(&app);
         }
     })
 }

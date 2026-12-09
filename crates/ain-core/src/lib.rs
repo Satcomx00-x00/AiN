@@ -9,6 +9,7 @@ pub mod platform;
 pub mod popup;
 pub mod providers;
 pub mod renamed;
+pub mod secrets;
 pub mod settings;
 
 pub use core::{Core, Event, Paths};
@@ -49,6 +50,12 @@ pub struct Services {
     pub media: features::media::Media,
     pub volume: features::volume::Volume,
     pub privacy: features::privacy::Privacy,
+    #[cfg(feature = "speech")]
+    pub dictation: std::sync::Arc<features::dictation::Dictation>,
+    #[cfg(feature = "speech")]
+    pub tts: std::sync::Arc<features::tts::Tts>,
+    #[cfg(feature = "speech")]
+    pub persona: std::sync::Arc<features::persona::Persona>,
 }
 
 /// Carries over what the app had under its old name, then starts the settings and every feature.
@@ -59,10 +66,16 @@ pub fn start(paths: Paths) -> Res<Services> {
     renamed::move_autostart();
     Ok(Services {
         stats: features::stats::init()?,
-        clipboard: features::clipboard::init()?,
+        clipboard: core.manage(features::clipboard::init()?),
         media: features::media::init(&core)?,
         volume: features::volume::init(&core)?,
         privacy: features::privacy::init(&core)?,
+        #[cfg(feature = "speech")]
+        dictation: features::dictation::init(&core)?,
+        #[cfg(feature = "speech")]
+        tts: features::tts::init(&core)?,
+        #[cfg(feature = "speech")]
+        persona: features::persona::init(&core)?,
         core,
     })
 }

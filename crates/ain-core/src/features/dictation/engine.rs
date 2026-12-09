@@ -10,16 +10,14 @@ use std::{
     time::Instant,
 };
 
+use crate::Core;
 use serde_json::Value;
-use tauri::Core;
 
 use super::{Command, FEATURE, KEEP_WARM, MAX_SECONDS, Phase, Shared, chunk, deliver, lock, model};
 use crate::{
     features::microphone,
-    shell::{
-        providers::{self, Engine, Remote},
-        settings,
-    },
+    providers::{self, Engine, Remote},
+    settings,
 };
 
 /// One dictation in progress.

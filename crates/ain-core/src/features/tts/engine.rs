@@ -10,16 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::Core;
 use serde_json::Value;
-use tauri::Core;
 
 use super::{FEATURE, KEEP_WARM, Phase, Request, Shared, lock, model::Model};
 use crate::{
     features::{audio, speakers},
-    shell::{
-        providers::{self, Engine},
-        settings,
-    },
+    providers::{self, Engine},
+    settings,
 };
 
 /// The speakers keep a little audio buffered: speech is over once the queue stays empty this long.

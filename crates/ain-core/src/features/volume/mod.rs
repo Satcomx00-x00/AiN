@@ -191,10 +191,10 @@ fn spawn(app: Core, shared: Arc<Shared>) -> std::io::Result<Worker<Command>> {
         polls = polls.wrapping_add(1);
         let changes = shared.poll(backend, open, polls, command);
         if let Some(output) = changes.output {
-            let _ = OutputChanged(output).emit(&app);
+            OutputChanged(output).emit(&app);
         }
         if let Some(sources) = changes.sources {
-            let _ = SourcesChanged(sources).emit(&app);
+            SourcesChanged(sources).emit(&app);
         }
     })
 }
