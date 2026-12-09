@@ -62,7 +62,8 @@ fn lowered() -> f32 {
 pub fn options(cx: &App, canvas: Size) -> WindowOptions {
     let screen = cx.primary_display().map(|display| display.bounds());
     let left = screen.map_or(px(0.0), |screen| screen.origin.x + (screen.size.width - px(canvas.width)) / 2.0);
-    let top = screen.map_or(px(0.0), |screen| screen.origin.y) + px(lowered());
+    let inset = os::top_inset(screen.map(|screen| f32::from(screen.size.width)));
+    let top = screen.map_or(px(0.0), |screen| screen.origin.y) + px(lowered() + inset);
     WindowOptions {
         titlebar: None,
         focus: false,
@@ -90,11 +91,6 @@ impl Native {
     /// Only where the platform can watch the cursor: elsewhere nothing hides.
     pub fn set_auto_hide(&self, rule: Option<AutoHide>) {
         *self.rule.lock().unwrap_or_else(|e| e.into_inner()) = rule;
-    }
-
-    /// Finishes placing the window, once it is on screen: what can only be done to a mapped window.
-    pub fn settle(window: &mut Window) {
-        os::settle(window);
     }
 
     /// From now on, `region` (centered at the top) is where the island takes the pointer.
@@ -142,8 +138,10 @@ mod os {
     /// Nothing to shape: the cursor is watched instead (see `attach`).
     pub fn shape(_: &mut Window, _: Bounds<Pixels>) {}
 
-    /// Nothing more to place: `attach` put the window where it belongs.
-    pub fn settle(_: &mut Window) {}
+    /// Flush with the screen's top edge: the island sits above the taskbar's world.
+    pub fn top_inset(_: Option<f32>) -> f32 {
+        0.0
+    }
 
     const POLL: Duration = Duration::from_millis(16);
     /// Extra pixels around the pill that still count as inside, so leaving it is seen before the
@@ -288,7 +286,7 @@ mod os {
         connection::Connection,
         protocol::{
             shape::{ConnectionExt as _, SK, SO},
-            xproto::{AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, Rectangle},
+            xproto::{AtomEnum, ClipOrdering, ConnectionExt as _, Rectangle},
         },
         rust_connection::RustConnection,
     };
@@ -361,20 +359,22 @@ mod os {
         i32::try_from(top).ok().filter(|top| *top > 0)
     }
 
-    /// Moves an X11 island down below the desktop's top panel, if there is one.
-    fn clear_panel(window: &Window) -> Option<()> {
-        let id = x11_window(window)?;
-        let (connection, screen) = RustConnection::connect(None).ok()?;
-        let root = connection.setup().roots.get(screen)?.root;
-        let top = panel_height(&connection, root)?;
-        connection.configure_window(id, &ConfigureWindowAux::new().y(top)).ok()?;
-        connection.flush().ok()
-    }
-
-    /// An X11 island goes below the desktop's top panel. Done once the window is mapped: until
-    /// then, where it was asked to open wins over any move.
-    pub fn settle(window: &mut Window) {
-        clear_panel(window);
+    /// How far down an X11 island opens, in the screen's own (logical) pixels: below the desktop's
+    /// top panel, if there is one. `screen_width` is the screen's width in those pixels, which
+    /// tells them from the physical ones X11 counts in. A layer-shell surface needs none of this:
+    /// the compositor places it.
+    pub fn top_inset(screen_width: Option<f32>) -> f32 {
+        if !x11() {
+            return 0.0;
+        }
+        let inset = || {
+            let (connection, screen) = RustConnection::connect(None).ok()?;
+            let root = connection.setup().roots.get(screen)?;
+            let top = panel_height(&connection, root.root)? as f32;
+            let scale = screen_width.filter(|width| *width > 0.0).map_or(1.0, |width| f32::from(root.width_in_pixels) / width);
+            Some(top / scale.max(0.1))
+        };
+        inset().unwrap_or(0.0)
     }
 
     /// The window's input region does the work: nothing to watch.
@@ -398,7 +398,9 @@ mod os {
 
     pub fn shape(_: &mut Window, _: Bounds<Pixels>) {}
 
-    pub fn settle(_: &mut Window) {}
+    pub fn top_inset(_: Option<f32>) -> f32 {
+        0.0
+    }
 
     pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule) -> Option<async_channel::Receiver<Pointer>> {
         None

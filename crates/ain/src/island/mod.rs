@@ -120,7 +120,6 @@ impl Island {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let native = Native::attach(window, CANVAS);
-        window.on_next_frame(|window, _| Native::settle(window));
         let mut tasks = vec![cx.spawn(async move |this, cx| {
             // One beat per wall-clock second, just after it turns, so clocks flip on time.
             loop {
