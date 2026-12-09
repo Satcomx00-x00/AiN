@@ -18,7 +18,13 @@ impl Bezier {
     /// Progress (which may overshoot 0–1) at `time` in 0–1.
     pub fn at(self, time: f32) -> f32 {
         let Self(x1, y1, x2, y2) = self;
-        let time = time.clamp(0.0, 1.0);
+        // Exactly at rest at both ends, whatever the bisection below would round to.
+        if time <= 0.0 {
+            return 0.0;
+        }
+        if time >= 1.0 {
+            return 1.0;
+        }
         let curve = |a: f32, b: f32, t: f32| {
             let u = 1.0 - t;
             3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
