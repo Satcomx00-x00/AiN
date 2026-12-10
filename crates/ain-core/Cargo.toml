@@ -35,7 +35,7 @@ base64 = "0.23"
 # Multipart boundaries for the AI providers' uploads.
 getrandom = "0.4"
 # The time of the day where the user is, for do not disturb's hours.
-jiff = "0.2"
+jiff = "1.1"
 # Reads Windows toasts' XML, one of the notification formats.
 roxmltree = "0.21"
 # Checks the release host for a newer version, verifies its signature and installs it.
