@@ -67,7 +67,7 @@ cpal = { version = "0.18.2", features = ["pipewire"], optional = true }
 # So helper processes (pactl) end with the app, however it ends.
 libc = "0.2"
 # Dictation's Ctrl+V on Wayland through the desktop's Remote Desktop portal: nothing to install.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
 # The runtime ashpd's calls are awaited on.
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # Now playing, from MPRIS players over D-Bus.
