@@ -78,7 +78,6 @@ impl Picker {
             }
         })
         .detach();
-        popup::hide_when_left(window, cx);
         // The colors and the "paste" option follow the settings.
         cx.observe_global::<Ain>(|_, cx| cx.notify()).detach();
         Self { search, clips: Vec::new(), shown: Vec::new(), index: 0, list: ScrollHandle::new() }

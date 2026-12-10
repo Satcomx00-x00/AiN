@@ -4,9 +4,10 @@
 
 mod about;
 mod appearance;
-mod controls;
+pub(crate) mod controls;
 mod general;
 mod layout;
+mod notifications;
 mod providers;
 mod shortcuts;
 mod widgets;
@@ -31,6 +32,8 @@ const TITLE: &str = "AiN settings";
 const SIZE: (f32, f32) = (820.0, 600.0);
 const MIN_SIZE: (f32, f32) = (640.0, 480.0);
 const NAV_WIDTH: f32 = 208.0;
+/// The notification history's widget id: listed under Notifications in the menu.
+const HISTORY: &str = "notifications";
 
 /// A page of the window's menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub enum Section {
     General,
     Appearance,
     Layout,
+    Notifications,
     Shortcuts,
     Widgets,
     Providers,
@@ -46,8 +50,8 @@ pub enum Section {
 
 impl Section {
     /// In the menu's order.
-    pub const ALL: [Self; 7] =
-        [Self::General, Self::Appearance, Self::Layout, Self::Shortcuts, Self::Widgets, Self::Providers, Self::About];
+    pub const ALL: [Self; 8] =
+        [Self::General, Self::Appearance, Self::Layout, Self::Notifications, Self::Shortcuts, Self::Widgets, Self::Providers, Self::About];
 
     /// Its name in a target: what `open_settings` and `Navigate` take.
     pub fn id(self) -> &'static str {
@@ -55,6 +59,7 @@ impl Section {
             Self::General => "general",
             Self::Appearance => "appearance",
             Self::Layout => "layout",
+            Self::Notifications => "notifications",
             Self::Shortcuts => "shortcuts",
             Self::Widgets => "widgets",
             Self::Providers => "providers",
@@ -67,6 +72,7 @@ impl Section {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Layout => "Layout",
+            Self::Notifications => "Notifications",
             Self::Shortcuts => "Shortcuts",
             Self::Widgets => "Widgets",
             Self::Providers => "AI providers",
@@ -82,6 +88,9 @@ impl Section {
                 r#"<path d="M8 1.75a6.25 6.25 0 1 0 0 12.5c.9 0 1.4-.6 1.4-1.3 0-.9-.8-1.2-.8-2 0-.7.6-1.2 1.3-1.2h1.5a2.85 2.85 0 0 0 2.85-2.85C14.25 4.1 11.45 1.75 8 1.75z"/><circle cx="4.9" cy="7.4" r=".9"/><circle cx="7.2" cy="4.7" r=".9"/><circle cx="10.4" cy="5.2" r=".9"/>"#
             }
             Self::Layout => r#"<rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M2.5 7h11M7 7v6"/>"#,
+            Self::Notifications => {
+                r#"<path d="M8 2.5a4 4 0 0 0-4 4V10l-1.25 1.75h10.5L12 10V6.5a4 4 0 0 0-4-4z"/><path d="M6.6 13.5a1.5 1.5 0 0 0 2.8 0"/>"#
+            }
             Self::Shortcuts => {
                 r#"<rect x="1.75" y="4" width="12.5" height="8" rx="1.75"/><path d="M4.5 6.75h.01M7 6.75h.01M9.5 6.75h.01M12 6.75h-.5M5 9.5h6"/>"#
             }
@@ -284,23 +293,30 @@ impl Settings {
             .border_r_1()
             .border_color(theme.border)
             .child(brand)
-            .children(Section::ALL.into_iter().map(|section| {
-                let current = section == at;
-                h_flex()
-                    .id(section.id())
-                    .items_center()
-                    .gap_2p5()
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded(px(8.0))
-                    .text_sm()
-                    .cursor_pointer()
-                    .text_color(if current { foreground } else { muted })
-                    .when(current, |item| item.bg(lit).font_weight(FontWeight::MEDIUM))
-                    .when(!current, |item| item.hover(move |item| item.bg(hover)))
-                    .on_click(cx.listener(move |settings, _, window, cx| settings.show(Place::Section(section), window, cx)))
-                    .child(ui::icon(section.icon()).size(px(16.0)).text_color(if current { foreground } else { muted }))
-                    .child(section.label())
+            .children(Section::ALL.into_iter().flat_map(|section| {
+                // The history is a widget, but it's looked for under the notifications' settings: their child in the menu.
+                let history = widget::by_id(HISTORY).filter(|_| section == Section::Notifications);
+                let on_history = self.place == Place::Widget(HISTORY);
+                let item = |id: &'static str, icon: &'static str, label: &'static str, current: bool, place: Place| {
+                    h_flex()
+                        .id(id)
+                        .items_center()
+                        .gap_2p5()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(px(8.0))
+                        .text_sm()
+                        .cursor_pointer()
+                        .text_color(if current { foreground } else { muted })
+                        .when(current, |item| item.bg(lit).font_weight(FontWeight::MEDIUM))
+                        .when(!current, |item| item.hover(move |item| item.bg(hover)))
+                        .on_click(cx.listener(move |settings, _, window, cx| settings.show(place, window, cx)))
+                        .child(ui::icon(icon).size(px(16.0)).text_color(if current { foreground } else { muted }))
+                        .child(label)
+                };
+                let current = section == at && !(on_history && section == Section::Widgets);
+                let child = history.map(|meta| item("history", meta.icon, meta.label, on_history, Place::Widget(meta.id)).ml_4());
+                [Some(item(section.id(), section.icon(), section.label(), current, Place::Section(section))), child].into_iter().flatten()
             }))
     }
 }
@@ -311,6 +327,7 @@ fn page_of(place: Place, window: &mut Window, cx: &mut App) -> AnyView {
         Place::Section(Section::General) => cx.new(|cx| general::General::new(window, cx)).into(),
         Place::Section(Section::Appearance) => cx.new(|cx| appearance::Appearance::new(window, cx)).into(),
         Place::Section(Section::Layout) => cx.new(layout::Layout::new).into(),
+        Place::Section(Section::Notifications) => cx.new(|cx| notifications::Notifications::new(window, cx)).into(),
         Place::Section(Section::Shortcuts) => cx.new(shortcuts::Shortcuts::new).into(),
         Place::Section(Section::Widgets) => cx.new(widgets::List::new).into(),
         Place::Section(Section::Providers) => cx.new(|cx| providers::Providers::new(window, cx)).into(),

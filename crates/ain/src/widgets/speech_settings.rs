@@ -261,13 +261,14 @@ impl Line {
     }
 }
 
-/// What an AI feature asks of a provider: speech to text, text to speech, or a speech-to-speech
-/// server it talks with (no model to pick).
+/// What an AI feature asks of a provider: speech to text, text to speech, a speech-to-speech
+/// server it talks with (no model to pick), or a chat model working on text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Capability {
     Stt,
     Tts,
     S2s,
+    Text,
 }
 
 /// How a feature's own engine (the "" choice) is named.
@@ -288,8 +289,11 @@ fn preset_models(preset: &str, capability: Capability) -> &'static [&'static str
     match (preset, capability) {
         ("openai", Capability::Stt) => &["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"],
         ("openai", Capability::Tts) => &["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
+        ("openai", Capability::Text) => &["gpt-4.1-mini", "gpt-4o-mini", "gpt-4.1"],
         ("groq", Capability::Stt) => &["whisper-large-v3-turbo", "whisper-large-v3"],
+        ("groq", Capability::Text) => &["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
         ("mistral", Capability::Stt) => &["voxtral-mini-latest"],
+        ("mistral", Capability::Text) => &["mistral-small-latest", "mistral-medium-latest"],
         _ => &[],
     }
 }
@@ -421,7 +425,11 @@ impl Engine {
                 }
             });
         });
-        let model_hint = if capability == Capability::Stt { "whisper-1" } else { "tts-1" };
+        let model_hint = match capability {
+            Capability::Stt => "whisper-1",
+            Capability::Text => "gpt-4.1-mini",
+            Capability::Tts | Capability::S2s => "tts-1",
+        };
         let mut engine = Self {
             widget,
             capability,

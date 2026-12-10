@@ -10,6 +10,7 @@ mod geometry;
 mod greeting;
 mod island;
 mod motion;
+mod notices;
 mod options;
 mod settings;
 mod shortcuts;
@@ -56,7 +57,9 @@ fn main() {
         gpui_kit::init(cx);
         cx.set_global(app::Ain::new(services));
         island::Island::open(cx);
+        surfaces::toasts::init(cx);
         tray::init(cx);
         shortcuts::init(cx);
+        surfaces::zones::init(cx);
     });
 }

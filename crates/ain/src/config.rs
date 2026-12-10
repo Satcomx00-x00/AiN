@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use ain_core::notifications::NotificationSettings;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -58,12 +59,39 @@ pub fn default_layout() -> Layout {
     Layout {
         glance: Glances {
             left: ids(&["clock"]),
-            // Priority order, first with something to show wins: dictation, reading or a conversation
-            // in progress, a volume change pops up briefly, mic/camera use stays visible, then a
-            // running timer, what's playing, and CPU load.
-            right: ids(&["dictation", "tts", "persona", "volume", "privacy", "timer", "media", "stats"]),
+            // Priority order, first with something to show wins: dictation, a transcript, reading, a
+            // correction or a conversation in progress, a volume change pops up briefly, mic/camera
+            // use stays visible, then a running timer, what's playing, and CPU load.
+            right: ids(&[
+                "dictation",
+                "transcript",
+                "tts",
+                "spelling",
+                "persona",
+                "cockpit",
+                "volume",
+                "privacy",
+                "timer",
+                "media",
+                "stats",
+            ]),
         },
-        tabs: ids(&["media", "clock", "timer", "volume", "clipboard", "stats", "privacy", "dictation", "tts", "persona"]),
+        tabs: ids(&[
+            "media",
+            "clock",
+            "timer",
+            "volume",
+            "clipboard",
+            "stats",
+            "privacy",
+            "dictation",
+            "transcript",
+            "tts",
+            "spelling",
+            "persona",
+            "cockpit",
+            "notifications",
+        ]),
     }
 }
 
@@ -140,6 +168,8 @@ pub struct Settings {
     pub seen: Vec<String>,
     /// AI providers every AI feature may use instead of its model on this computer; read by the core.
     pub providers: Vec<Value>,
+    /// How notifications show, and which are kept quiet; the core's notification center reads them too.
+    pub notifications: NotificationSettings,
 }
 
 impl Default for Settings {
@@ -153,6 +183,7 @@ impl Default for Settings {
             options: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
             providers: Vec::new(),
+            notifications: NotificationSettings::default(),
         }
     }
 }
@@ -275,6 +306,7 @@ impl Settings {
             options: options.unwrap_or_default(),
             shortcuts: shortcuts.unwrap_or_default(),
             providers: raw.get("providers").and_then(Value::as_array).cloned().unwrap_or_default(),
+            notifications: NotificationSettings::parse(raw.get("notifications").unwrap_or(&Value::Null), &NotificationSettings::default()),
         }
     }
 
@@ -327,6 +359,8 @@ mod tests {
         settings.shortcuts.insert("clipboard.history".into(), None);
         settings.shortcuts.insert("dictation.toggle".into(), Some("Super+KeyD".into()));
         settings.providers = vec![json!({ "id": "lab", "name": "Lab", "baseUrl": "http://10.0.0.2:8000/v1" })];
+        settings.notifications.format = "toast".into();
+        settings.notifications.muted = vec!["timer".into()];
         assert_eq!(Settings::parse(&settings.to_value()), settings);
         assert_eq!(settings.to_value()["general"]["pillSize"], "large");
     }
@@ -361,8 +395,11 @@ mod tests {
         let parsed = Settings::parse(&json!({
             "layout": { "glance": { "left": ["clock"], "right": ["timer", "stats"] }, "tabs": ["clock", "stats", "stats"] },
         }));
-        assert_eq!(parsed.layout.tabs, ["clock", "stats", "dictation", "tts", "persona"]);
-        assert_eq!(parsed.layout.glance.right, ["dictation", "tts", "persona", "timer", "stats"]);
+        assert_eq!(
+            parsed.layout.tabs,
+            ["clock", "stats", "dictation", "transcript", "tts", "spelling", "persona", "cockpit", "notifications"]
+        );
+        assert_eq!(parsed.layout.glance.right, ["dictation", "transcript", "tts", "spelling", "persona", "cockpit", "timer", "stats"]);
         assert!(parsed.seen.contains(&"clipboard".to_string()) && parsed.seen.contains(&"persona".to_string()));
         // Saved again, nothing more is added.
         assert_eq!(Settings::parse(&parsed.to_value()).layout, parsed.layout);

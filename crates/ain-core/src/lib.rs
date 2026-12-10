@@ -10,6 +10,7 @@ mod error;
 pub mod features;
 pub mod island;
 pub mod net;
+pub mod notifications;
 pub mod platform;
 pub mod popup;
 pub mod providers;
@@ -57,13 +58,22 @@ pub struct Services {
     pub media: features::media::Media,
     pub volume: features::volume::Volume,
     pub privacy: features::privacy::Privacy,
+    pub palette: std::sync::Arc<features::palette::Palette>,
+    pub zones: std::sync::Arc<features::zones::Zones>,
     pub updates: std::sync::Arc<updater::Updates>,
+    pub notifications: std::sync::Arc<notifications::Notifications>,
     #[cfg(feature = "speech")]
     pub dictation: std::sync::Arc<features::dictation::Dictation>,
     #[cfg(feature = "speech")]
     pub tts: std::sync::Arc<features::tts::Tts>,
     #[cfg(feature = "speech")]
+    pub transcript: std::sync::Arc<features::transcript::Transcript>,
+    #[cfg(feature = "speech")]
+    pub spelling: std::sync::Arc<features::spelling::Spelling>,
+    #[cfg(feature = "speech")]
     pub persona: std::sync::Arc<features::persona::Persona>,
+    #[cfg(feature = "speech")]
+    pub cockpit: std::sync::Arc<features::cockpit::Cockpit>,
 }
 
 /// Carries over what the app had under its old name, then starts the settings and every feature.
@@ -84,13 +94,22 @@ pub fn start(paths: Paths) -> Res<Services> {
         media: features::media::init(&core)?,
         volume: features::volume::init(&core)?,
         privacy: features::privacy::init(&core)?,
+        palette: features::palette::init(&core)?,
+        zones: features::zones::init(&core)?,
         updates: updater::init(&core)?,
+        notifications: notifications::init(&core),
         #[cfg(feature = "speech")]
         dictation: features::dictation::init(&core)?,
         #[cfg(feature = "speech")]
         tts: features::tts::init(&core)?,
         #[cfg(feature = "speech")]
+        transcript: features::transcript::init(&core)?,
+        #[cfg(feature = "speech")]
+        spelling: features::spelling::init(&core)?,
+        #[cfg(feature = "speech")]
         persona: features::persona::init(&core)?,
+        #[cfg(feature = "speech")]
+        cockpit: features::cockpit::init(&core)?,
         core,
     })
 }

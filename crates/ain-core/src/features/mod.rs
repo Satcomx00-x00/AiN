@@ -5,15 +5,23 @@
 
 pub mod clipboard;
 #[cfg(feature = "speech")]
+pub mod cockpit;
+#[cfg(feature = "speech")]
 pub mod dictation;
 pub mod media;
+pub mod palette;
 #[cfg(feature = "speech")]
 pub mod persona;
 pub mod privacy;
+#[cfg(feature = "speech")]
+pub mod spelling;
 pub mod stats;
+#[cfg(feature = "speech")]
+pub mod transcript;
 #[cfg(feature = "speech")]
 pub mod tts;
 pub mod volume;
+pub mod zones;
 
 /// A speech feature's chosen model and how far its download is, as its `ModelChanged` event carries them.
 #[cfg(feature = "speech")]

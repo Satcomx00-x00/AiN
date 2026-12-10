@@ -213,9 +213,15 @@ pub const CATALOGUE: &[Meta] = &[
     widgets::volume::META,
     widgets::privacy::META,
     widgets::screenshot::META,
+    widgets::zones::META,
     widgets::dictation::META,
+    widgets::transcript::META,
     widgets::tts::META,
+    widgets::spelling::META,
     widgets::persona::META,
+    widgets::cockpit::META,
+    widgets::palette::META,
+    widgets::notifications::META,
 ];
 
 pub fn by_id(id: &str) -> Option<&'static Meta> {

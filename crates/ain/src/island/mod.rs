@@ -1,6 +1,7 @@
 //! The island: places the widgets per the settings, runs the one-second beat, and folds and
 //! unfolds between the pill and its panel.
 
+mod bubbles;
 mod native;
 mod reveal;
 
@@ -10,7 +11,7 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Render,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Render,
     StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, canvas, div, img, point, prelude::FluentBuilder, px,
 };
 
@@ -27,6 +28,7 @@ use crate::{
     geometry::{self, DEFAULT_HARDWARE, Hardware, Pill, Size, frame, panel_height, pill_of, size, size_for},
     greeting::{self, Extra},
     motion::{SETTLE, SPRING, Tween},
+    notices::Stage,
     ui::{self, color, faded, mix},
     widget::{self, Glance, Mark, Meta, Mounted, Tick, Tone},
 };
@@ -80,8 +82,15 @@ pub struct Island {
     chosen_greeting: String,
     /// The pending open or close, after its hover delay.
     intent: Option<Task<()>>,
+    /// The notifications on screen: the pill's own, the bubbles and the unseen dot.
+    notices: Entity<Stage>,
+    /// The bubbles that take the pointer, in the order the window knows their parts.
+    bubbles: Vec<String>,
+    /// The bubble under the pointer, where the window watches the pointer itself.
+    held: Option<String>,
     _tasks: Vec<Task<()>>,
     _settings: Subscription,
+    _notices: Subscription,
 }
 
 fn now_ms() -> u64 {
@@ -108,18 +117,26 @@ fn widens(style: &str) -> bool {
     !matches!(style, "stub" | "sliver")
 }
 
+/// What the corner toasts' window borrows from the island's: taking the pointer only where it draws.
+pub use native::Extra as Parts;
+#[cfg(windows)]
+pub use native::watch_parts;
 #[cfg(target_os = "linux")]
 pub use native::windowing;
+#[cfg(target_os = "linux")]
+pub use native::{take_input, top_inset, x11};
 
 impl Island {
     /// Opens the island's window.
     pub fn open(cx: &mut App) {
-        let options = native::options(cx, CANVAS);
-        cx.open_window(options, |window, cx| cx.new(|cx| Self::new(window, cx))).detach_and_log_err(cx);
+        let screen = cx.primary_display().map(|display| f32::from(display.bounds().size.width));
+        let canvas = bubbles::canvas(CANVAS, screen);
+        let options = native::options(cx, canvas);
+        cx.open_window(options, move |window, cx| cx.new(|cx| Self::new(canvas, window, cx))).detach_and_log_err(cx);
     }
 
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let native = Native::attach(window, CANVAS);
+    fn new(canvas: Size, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let native = Native::attach(window, canvas);
         let mut tasks = vec![cx.spawn(async move |this, cx| {
             // One beat per wall-clock second, just after it turns, so clocks flip on time.
             loop {
@@ -136,6 +153,7 @@ impl Island {
                     let heard = this.update(cx, |island, cx| match event {
                         Pointer::Over(over) => island.hover(over, cx),
                         Pointer::Shown(shown) => island.reveal(shown, cx),
+                        Pointer::Card(at) => island.over_bubble(at, cx),
                     });
                     if heard.is_err() {
                         return;
@@ -143,6 +161,7 @@ impl Island {
                 }
             }));
         }
+        let notices = Stage::shared(cx);
         let mut island = Self {
             native,
             hardware: DEFAULT_HARDWARE,
@@ -159,6 +178,10 @@ impl Island {
             greeting: None,
             chosen_greeting: cx.global::<Ain>().settings.general.greeting.clone(),
             intent: None,
+            _notices: cx.observe(&notices, |island, _, cx| island.refresh(cx)),
+            notices,
+            bubbles: Vec::new(),
+            held: None,
             _tasks: tasks,
             _settings: cx.observe_global::<Ain>(|island, cx| island.configure(cx)),
         };
@@ -251,6 +274,8 @@ impl Island {
         let spots = [&self.left, &self.right];
         self.alert = self.mounted.iter().any(|slot| slot.widget.glance(now, cx).is_some_and(|glance| glance.tone == Some(Tone::Alert)));
         self.wide = spots.iter().any(|shown| shown.as_ref().is_some_and(|(_, glance)| glance.wide));
+        // A notification in the pill widens it too.
+        self.wide |= self.notices.read(cx).display().wide();
         // Tint follows what's in focus: the open tab, or whoever speaks on the collapsed pill.
         let focus = if self.open { self.tab } else { self.right.as_ref().or(self.left.as_ref()).map(|(id, _)| *id) };
         self.ambient = focus.and_then(|id| self.slot(id)).and_then(|slot| slot.widget.ambient(cx));
@@ -303,6 +328,7 @@ impl Island {
             return;
         }
         self.open = open;
+        self.notices.update(cx, |stage, cx| stage.set_open(open, cx));
         if open {
             // Opening on an alerting tab: the island opens to that tab's panel.
             let now = now_ms();
@@ -337,6 +363,21 @@ impl Island {
             self.set_open(false, cx);
         }
         cx.notify();
+    }
+
+    /// The pointer came over a bubble (by its place among the window's parts) or left them: a
+    /// bubble's time waits while the pointer is on it.
+    fn over_bubble(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+        let now = at.and_then(|at| self.bubbles.get(at).cloned());
+        if now == self.held {
+            return;
+        }
+        let before = std::mem::replace(&mut self.held, now.clone());
+        self.notices.update(cx, |stage, cx| {
+            for (id, held) in before.iter().map(|id| (id, false)).chain(now.iter().map(|id| (id, true))) {
+                stage.hold(id, held, cx);
+            }
+        });
     }
 
     fn select(&mut self, tab: &'static str, cx: &mut Context<Self>) {
@@ -630,9 +671,19 @@ impl Render for Island {
                 "sliver" => row.px(px(0.0)).child(sliver(&self.left, &self.right, self.alert, folded.height, &look, color(palette.bg))),
                 _ => row
                     .justify_between()
+                    .when(bubbles::dotted(&self.notices, cx), |row| row.pl(px(bubbles::dot_room(folded.height, look.scale))))
                     .child(glance(self.left.as_ref().map(|(_, glance)| glance), &look))
                     .child(glance(self.right.as_ref().map(|(_, glance)| glance), &look)),
             });
+        // A notification shown in the pill takes the folded row; bubbles sit around the pill as it is now.
+        let type_ = bubbles::Type { scale: look.scale, text: look.text, fg: look.fg, muted: look.muted, track: look.track };
+        let notice = bubbles::inline(&self.notices, shape.width, row, type_, window, cx).filter(|_| pose.is_none());
+        let folded_row = notice.unwrap_or_else(|| folded_row.into_any_element());
+        let dot = bubbles::dot(&self.notices, folded.height, type_, window, cx);
+        let ear_width = geometry::ear_for(pill.scale);
+        let around = bubbles::bubbles(&self.notices, self.native.canvas(), shape, ear_width, self.native.pointer.is_some(), window, cx);
+        self.bubbles = around.ids;
+        self.native.set_extra(window, around.areas);
 
         let tabs = self.tabs(settings);
         let panel_width = self.target(cx).width.max(geometry::EXPANDED.width);
@@ -709,6 +760,7 @@ impl Render for Island {
         let extra = pose.as_ref().map(|pose| greeting_extra(&pose.extra, shape, &look));
         div()
             .size_full()
+            .relative()
             .flex()
             .justify_center()
             .items_start()
@@ -728,6 +780,8 @@ impl Render for Island {
                     .rounded_b(px(radius))
                     .when_some(pose.as_ref(), |island, pose| island.relative().top(px(pose.top)).opacity(pose.opacity).rounded(px(radius)))
                     .children(extra)
+                    .children(dot.filter(|_| pose.is_none()))
+                    .when(pose.is_none(), |island| island.relative())
                     .when(self.hidden, |island| island.opacity(0.0))
                     .when(self.native.pointer.is_none(), |island| {
                         island.on_hover(cx.listener(|island, over: &bool, _, cx| island.hover(*over, cx)))
@@ -737,6 +791,7 @@ impl Render for Island {
                     .when(unfolded > 0.0 || self.open, |island| island.child(panel)),
             )
             .child(ear(ears, false, color(palette.bg)))
+            .child(around.layer)
     }
 }
 

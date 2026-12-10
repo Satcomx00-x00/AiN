@@ -2,12 +2,12 @@
 //! is on. The app crate owns the window (it never takes the focus, so a toast can't steal what the
 //! user is typing) and sizes and places it as `place` says.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Room between the toasts and the screen's edges (and the taskbar, or GNOME's top bar), in logical px.
 pub const MARGIN: f64 = 12.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Corner {
     TopLeft,
@@ -17,6 +17,18 @@ pub enum Corner {
 }
 
 impl Corner {
+    pub const ALL: [Self; 4] = [Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight];
+
+    /// Its name in the settings.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopRight => "top-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+
     pub fn top(self) -> bool {
         matches!(self, Corner::TopLeft | Corner::TopRight)
     }

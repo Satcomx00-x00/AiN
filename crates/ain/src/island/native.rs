@@ -13,6 +13,9 @@ use crate::geometry::Size;
 type Region = Arc<Mutex<Size>>;
 /// The Hidden style's rule, when that style is chosen.
 type Rule = Arc<Mutex<Option<AutoHide>>>;
+/// The parts of the window that take the pointer besides the pill (notification bubbles), from
+/// the window's top left.
+pub type Extra = Arc<Mutex<Vec<Bounds<Pixels>>>>;
 
 /// What the platform tells about the pointer, where it watches it itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,10 +25,13 @@ pub enum Pointer {
     Over(bool),
     /// The auto-hide rule shows (true) or hides (false) the pill.
     Shown(bool),
+    /// It came over one of the extra parts (by its place in the list given to `set_extra`), or left them.
+    Card(Option<usize>),
 }
 
 pub struct Native {
     region: Region,
+    extra: Extra,
     canvas: Size,
     rule: Rule,
     /// Where the platform watches the pointer itself; elsewhere the view's own hover events say
@@ -82,9 +88,14 @@ impl Native {
     /// Takes over the freshly opened window.
     pub fn attach(window: &mut Window, canvas: Size) -> Self {
         let region: Region = Arc::new(Mutex::new(Size { width: 0.0, height: 0.0 }));
-        let rule = Rule::default();
-        let pointer = os::attach(window, canvas, Arc::clone(&region), Arc::clone(&rule));
-        Self { region, canvas, rule, pointer }
+        let (rule, extra) = (Rule::default(), Extra::default());
+        let pointer = os::attach(window, canvas, Arc::clone(&region), Arc::clone(&rule), Arc::clone(&extra));
+        Self { region, extra, canvas, rule, pointer }
+    }
+
+    /// The window's size.
+    pub fn canvas(&self) -> Size {
+        self.canvas
     }
 
     /// Hides the pill until the cursor rests on its spot, as `rule` says; `None` keeps it shown.
@@ -95,16 +106,67 @@ impl Native {
 
     /// From now on, `region` (centered at the top) is where the island takes the pointer.
     pub fn set_region(&self, window: &mut Window, region: Size) {
-        let mut current = self.region.lock().unwrap_or_else(|e| e.into_inner());
-        if *current == region {
-            return;
+        {
+            let mut current = self.region.lock().unwrap_or_else(|e| e.into_inner());
+            if *current == region {
+                return;
+            }
+            *current = region;
         }
-        *current = region;
-        let left = (self.canvas.width - region.width) / 2.0;
-        let bounds: Bounds<Pixels> = Bounds::new(point(px(left), px(0.0)), size(px(region.width), px(region.height)));
-        window.set_input_region(Some(&[bounds]));
-        os::shape(window, bounds);
+        self.take_input(window);
     }
+
+    /// From now on, `areas` (from the window's top left) take the pointer too: the bubbles.
+    pub fn set_extra(&self, window: &mut Window, areas: Vec<Bounds<Pixels>>) {
+        {
+            let mut current = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+            if *current == areas {
+                return;
+            }
+            *current = areas;
+        }
+        self.take_input(window);
+    }
+
+    /// Tells the window which parts of it take the pointer: the pill's region, then the extra ones.
+    fn take_input(&self, window: &mut Window) {
+        let region = *self.region.lock().unwrap_or_else(|e| e.into_inner());
+        let left = (self.canvas.width - region.width) / 2.0;
+        let mut parts = vec![Bounds::new(point(px(left), px(0.0)), size(px(region.width), px(region.height)))];
+        parts.extend(self.extra.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+        window.set_input_region(Some(&parts));
+        os::shape(window, &parts);
+    }
+}
+
+/// Makes `regions` the only parts of `window` that take the pointer, where the windowing system
+/// can: what any see-through window of the app needs, the corner toasts' too.
+#[cfg(target_os = "linux")]
+pub fn take_input(window: &mut Window, regions: &[Bounds<Pixels>]) {
+    window.set_input_region(Some(regions));
+    os::shape(window, regions);
+}
+
+/// How far below its screen's top an X11 window must start to clear the desktop's top panel, in
+/// the screen's own pixels (see `os::top_inset`).
+#[cfg(target_os = "linux")]
+pub fn top_inset(screen_width: Option<f32>) -> f32 {
+    os::top_inset(screen_width)
+}
+
+/// Whether windows are placed by the app (X11, or XWayland on GNOME) rather than by a Wayland compositor.
+#[cfg(target_os = "linux")]
+pub fn x11() -> bool {
+    os::x11()
+}
+
+/// Lets clicks through another see-through window of the app (the corner toasts') everywhere but
+/// on `parts`, and says which of them the cursor is over: a click-through window hears nothing of
+/// the pointer itself. The window never takes the focus, so a click on it can't steal what the
+/// user is typing.
+#[cfg(windows)]
+pub fn watch_parts(window: &mut Window, parts: Extra) -> Option<async_channel::Receiver<Option<usize>>> {
+    os::watch_parts(window, parts)
 }
 
 #[cfg(windows)]
@@ -117,17 +179,17 @@ mod os {
         Foundation::{HWND, POINT, RECT},
         Graphics::{
             Dwm::{DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute},
-            Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
+            Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
         },
         System::LibraryLoader::{GetModuleHandleA, GetProcAddress},
         UI::HiDpi::GetDpiForWindow,
         UI::WindowsAndMessaging::{
             GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+            SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
         },
     };
 
-    use super::{Pointer, Region, Rule};
+    use super::{Extra, Pointer, Region, Rule};
     use crate::{geometry::Size, island::reveal::Reveal};
 
     /// Above every window, without a taskbar button.
@@ -136,7 +198,7 @@ mod os {
     }
 
     /// Nothing to shape: the cursor is watched instead (see `attach`).
-    pub fn shape(_: &mut Window, _: Bounds<Pixels>) {}
+    pub fn shape(_: &mut Window, _: &[Bounds<Pixels>]) {}
 
     /// Flush with the screen's top edge: the island sits above the taskbar's world.
     pub fn top_inset(_: Option<f32>) -> f32 {
@@ -228,6 +290,28 @@ mod os {
         Some(region.width > 0.0 && x >= left && x < left + width && y >= rect.top as f32 && y < rect.top as f32 + height)
     }
 
+    /// Which of `areas` (logical pixels from the window's top left, each with the pill's margin
+    /// around it) the cursor is over, if any.
+    fn card_under(hwnd: HWND, areas: &[Bounds<Pixels>]) -> Option<usize> {
+        if areas.is_empty() {
+            return None;
+        }
+        let (mut cursor, mut origin) = (POINT::default(), POINT::default());
+        // SAFETY: the calls only read the cursor and the window's place into the locals they are given.
+        unsafe {
+            if GetCursorPos(&mut cursor).is_err() || !ClientToScreen(hwnd, &mut origin).as_bool() {
+                return None;
+            }
+        }
+        let scale = scale_of(hwnd);
+        let (x, y) = ((cursor.x - origin.x) as f32 / scale, (cursor.y - origin.y) as f32 / scale);
+        areas.iter().position(|area| {
+            let (left, top) = (f32::from(area.origin.x) - MARGIN, f32::from(area.origin.y) - MARGIN);
+            let (right, bottom) = (left + f32::from(area.size.width) + 2.0 * MARGIN, top + f32::from(area.size.height) + 2.0 * MARGIN);
+            x >= left && x < right && y >= top && y < bottom
+        })
+    }
+
     fn set_click_through(hwnd: HWND, through: bool) {
         let bits = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
         // SAFETY: reads and rewrites the extended style of this process's own window.
@@ -237,7 +321,46 @@ mod os {
         }
     }
 
-    pub fn attach(window: &mut Window, _: Size, region: Region, rule: Rule) -> Option<async_channel::Receiver<Pointer>> {
+    /// With no part to watch, the cursor is looked up less often.
+    const IDLE: Duration = Duration::from_millis(200);
+
+    pub fn watch_parts(window: &mut Window, parts: Extra) -> Option<async_channel::Receiver<Option<usize>>> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else { return None };
+        let hwnd = raw.hwnd.get();
+        // SAFETY: reads and rewrites the extended style of this process's own window.
+        unsafe {
+            let window = HWND(hwnd as *mut _);
+            SetWindowLongPtrW(window, GWL_EXSTYLE, GetWindowLongPtrW(window, GWL_EXSTYLE) | WS_EX_NOACTIVATE.0 as isize);
+        }
+        let (events, pointer) = async_channel::unbounded();
+        let spawned = std::thread::Builder::new().name("toasts-pointer".into()).spawn(move || {
+            let hwnd = HWND(hwnd as *mut _);
+            let (mut over, mut through) = (None, None);
+            loop {
+                let watched = parts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                std::thread::sleep(if watched.is_empty() { IDLE } else { POLL });
+                // SAFETY: only asks whether this process's window still exists.
+                if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                    return;
+                }
+                let now = card_under(hwnd, &watched);
+                if through != Some(now.is_none()) {
+                    through = Some(now.is_none());
+                    set_click_through(hwnd, now.is_none());
+                }
+                if over != now {
+                    over = now;
+                    if events.send_blocking(now).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        spawned.ok().map(|_| pointer)
+    }
+
+    pub fn attach(window: &mut Window, _: Size, region: Region, rule: Rule, extra: Extra) -> Option<async_channel::Receiver<Pointer>> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::Win32(raw) = handle.as_raw() else { return None };
         let hwnd = raw.hwnd.get();
@@ -249,6 +372,7 @@ mod os {
         let spawned = std::thread::Builder::new().name("island-pointer".into()).spawn(move || {
             let hwnd = HWND(hwnd as *mut _);
             let (mut over, mut reveal) = (None, Reveal::default());
+            let (mut card, mut through) = (None, None);
             loop {
                 std::thread::sleep(POLL);
                 let region = *region.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,10 +384,22 @@ mod os {
                 }
                 reveal = next;
                 let now = on_spot && reveal.shown;
+                // A bubble takes clicks too, without opening the island.
+                let on_card = card_under(hwnd, &extra.lock().unwrap_or_else(|e| e.into_inner()));
+                let pass = !(now || on_card.is_some());
+                if through != Some(pass) {
+                    through = Some(pass);
+                    set_click_through(hwnd, pass);
+                }
                 if over != Some(now) {
                     over = Some(now);
-                    set_click_through(hwnd, !now);
                     if events.send_blocking(Pointer::Over(now)).is_err() {
+                        return;
+                    }
+                }
+                if card != on_card {
+                    card = on_card;
+                    if events.send_blocking(Pointer::Card(on_card)).is_err() {
                         return;
                     }
                 }
@@ -291,13 +427,13 @@ mod os {
         rust_connection::RustConnection,
     };
 
-    use super::{Pointer, Region, Rule};
+    use super::{Extra, Pointer, Region, Rule};
     use crate::geometry::Size;
 
     /// Set once the app was told to use X11 (see `windowing`), or runs in an X11 session.
     pub static X11: AtomicBool = AtomicBool::new(false);
 
-    fn x11() -> bool {
+    pub fn x11() -> bool {
         X11.load(Ordering::Relaxed) || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
     }
 
@@ -328,20 +464,23 @@ mod os {
         }
     }
 
-    /// Makes `region` the only part of an X11 window that takes the pointer (its input shape).
+    /// Makes `regions` the only parts of an X11 window that take the pointer (its input shape).
     /// A Wayland surface's input region was already set through GPUI.
-    pub fn shape(window: &mut Window, region: Bounds<Pixels>) {
+    pub fn shape(window: &mut Window, regions: &[Bounds<Pixels>]) {
         let Some(id) = x11_window(window) else { return };
         let scale = window.scale_factor();
         let physical = |pixels: Pixels| (f32::from(pixels) * scale).round();
-        let rectangle = Rectangle {
-            x: physical(region.origin.x) as i16,
-            y: physical(region.origin.y) as i16,
-            width: physical(region.size.width) as u16,
-            height: physical(region.size.height) as u16,
-        };
+        let rectangles: Vec<Rectangle> = regions
+            .iter()
+            .map(|region| Rectangle {
+                x: physical(region.origin.x) as i16,
+                y: physical(region.origin.y) as i16,
+                width: physical(region.size.width) as u16,
+                height: physical(region.size.height) as u16,
+            })
+            .collect();
         let shaped = RustConnection::connect(None).map_err(|e| e.to_string()).and_then(|(connection, _)| {
-            connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[rectangle]).map_err(|e| e.to_string())?;
+            connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &rectangles).map_err(|e| e.to_string())?;
             connection.flush().map_err(|e| e.to_string())
         });
         if let Err(e) = shaped {
@@ -378,7 +517,7 @@ mod os {
     }
 
     /// The window's input region does the work: nothing to watch.
-    pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule) -> Option<async_channel::Receiver<Pointer>> {
+    pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule, _: Extra) -> Option<async_channel::Receiver<Pointer>> {
         None
     }
 }

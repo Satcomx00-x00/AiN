@@ -1,12 +1,16 @@
 //! The windows commands show up in: the small launcher-style popup (the clipboard history's
 //! picker) and the capture overlay (the screenshot editor), each on its command's shortcut.
 
+mod cockpit;
 mod editor;
 mod ink;
 mod native;
 mod overlay;
+pub mod palette;
 mod picker;
 mod popup;
+pub mod toasts;
+pub mod zones;
 
 use std::sync::Arc;
 
@@ -20,6 +24,7 @@ struct Surfaces {
     previous: Arc<Previous>,
     popup: popup::State,
     overlay: overlay::State,
+    toasts: toasts::State,
 }
 
 impl Global for Surfaces {}
@@ -28,6 +33,7 @@ impl Global for Surfaces {}
 /// under the pointer. An action has no window: its feature hears its key itself.
 pub fn show(cx: &mut App, command: &str, surface: Surface) {
     match surface {
+        Surface::Popup if command == cockpit::COMMAND => cockpit::show(cx),
         Surface::Popup => popup::show(cx, command),
         Surface::Screen => overlay::capture(cx, command),
         Surface::Action => {}

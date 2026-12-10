@@ -56,14 +56,37 @@ disappears is tested on every platform.
 | volume | Core Audio | PipeWire/PulseAudio (`pactl`) |
 | privacy | Capability Access Manager | recording streams (`pactl`) and open `/dev/video*` |
 | dictation | types the text | types it with `xdotool`, `wtype` or `ydotool`, else copies it |
-| tts (read aloud) | copies the selection (Ctrl+C), then puts the clipboard back | reads the primary selection |
+| transcript | records the default output in loopback (WASAPI, through cpal) | records the default sink through PipeWire, in-process (cpal's PipeWire host; microphones and speakers stay on ALSA) |
+| tts (read aloud), spelling | copies the selection (Ctrl+C), then puts the clipboard back | reads the primary selection |
+| spelling's correction | types it over the selection | pastes it over the selection, as dictation does |
 | paste from the popup | `SendInput` | the same tools |
+| palette | the shell's Applications folder (Start menu apps), PowerShell, `shutdown.exe` and the power API | desktop entries, the first terminal found, logind and the session manager |
+| zones | the foreground window, its frame from the DWM, `SetWindowPos` | EWMH through the X server; on GNOME's Wayland, AiN's GNOME Shell extension over D-Bus |
 | clipboard, stats, capture | both platforms | |
 
 AiN targets Windows and Linux (x64) only.
 
+Zones follow the pointer on a paced worker (`worker::spawn_paced`): every 15 ms while a window
+is pressed, every 45 ms otherwise, not at all when dragging is off. The drag itself is a state
+machine (`zones/drag.rs`) fed a `Desktop` trait, tested against a fake one; the geometry
+(`zones/layout.rs`) is plain functions. The worker only says what the overlay shows
+(`OverlayChanged`): the app's overlay window (`surfaces/zones.rs`) draws what it is sent, and
+during a drag it is shown without taking the focus from the window being dragged.
+
+GNOME on Wayland lets no app see the pointer or move another's windows, so zones ship a small GNOME
+Shell extension (`zones/gnome/`, written to the user's extensions folder from **Settings → Zones**):
+it exposes `dev.satcom.AiN.Zones` on the session bus, says when a window is being moved, and moves
+windows where it is asked. `zones/gnome.rs` is the `Desktop` that talks to it, and replaces an
+installed copy that is older than the build.
+
 The speech features (dictation, read aloud, conversation) link heavy native libraries; they sit
 behind the core's `speech` cargo feature, on by default.
+
+Transcript runs on dictation's speech model (`common::speech::models`: one source → chunker →
+recognizer pipeline shared with dictation), or on its own provider choice, and sends 8 s chunks,
+skipping silent ones. Spelling's own engine is a language model (llama.cpp, linked statically) with
+Hunspell dictionaries as its fallback; the model is downloaded on request, the dictionaries are
+compiled in from `crates/ain-core/dictionaries/`. Both sit behind the `speech` feature too.
 
 ## The app
 
@@ -106,6 +129,26 @@ glance and a tab, its options (`options.rs`: Settings draws a control for each) 
 The island sets up the widgets the layout places, calls their `tick` on each beat, asks the glance
 spots' widgets in priority order (the first with something to say wins), and redraws at once when
 a widget notifies between beats.
+
+## Notifications
+
+`ain_core::notifications` is the notification center: features post with `notify`, the hooks run
+(`run_hooks`), then the user's rules (`fate`: do not disturb, its daily hours, muted sources)
+decide whether one shows or only goes to the history (50 kept). `Display` holds what the center
+says to show and for how long, in the format picked in Settings → Notifications; the app's
+`notices.rs` keeps the one stage every window draws from:
+
+- **in the pill**: it widens to show one at a time; a dot left of the glances ripples while some
+  are newly unseen, and the Notifications tab lists the history;
+- **bubbles**, under or beside the pill (`island/bubbles.rs`): the island's window has room for
+  them, and their rectangles join the pill's input region (`Native::set_extra`);
+- **toasts**, in a corner of the screen: their own window (`surfaces/toasts.rs`), which never takes
+  the focus. It is placed in the work area with `ain_core::toasts::place` (above the taskbar or
+  GNOME's top bar; a layer on Wayland desktops that have layer-shell, placed through XWayland on
+  GNOME), and only its cards take the pointer.
+
+Bubbles and toasts share the card in `notices.rs`: the pill's colors and curve, a Close column a
+sixth of the card wide, actions beside it, and a timer that waits under the pointer.
 
 ## Adding a feature
 
