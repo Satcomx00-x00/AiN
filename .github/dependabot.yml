@@ -17,8 +17,9 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
+  # The repository's tooling (commitlint, the VM test runner) and the npm packages' builder.
   - package-ecosystem: bun
-    directories: [/ain, /npm]
+    directories: [/, /npm]
     schedule:
       interval: weekly
     # Wait a week before taking a release, so a broken or compromised one can be pulled first
@@ -28,12 +29,12 @@ updates:
     commit-message:
       prefix: chore(deps)
     groups:
-      frontend:
+      tooling:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
   - package-ecosystem: cargo
-    directory: /ain/src-tauri
+    directory: /
     schedule:
       interval: weekly
     # Wait a week before taking a release, so a broken or compromised one can be pulled first

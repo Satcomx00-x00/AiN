@@ -1,0 +1,110 @@
+[package]
+name = "ain-core"
+description = "What AiN does without a window: the features' OS backends, settings, AI providers and updates."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# The speech features (dictation, read aloud, conversation): heavy native libraries.
+default = ["speech"]
+speech = ["dep:sherpa-onnx", "dep:opus", "dep:tungstenite", "dep:cpal", "dep:tar", "dep:bzip2", "dep:sha2", "dep:spellbook", "dep:llama-cpp-2", "dep:agent-client-protocol"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+async-channel.workspace = true
+thiserror = "2"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system", "network"] }
+arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
+# Images in the clipboard history: kept as PNG, with a small thumbnail to show (arboard already uses it).
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Launch at login, and removing the entry the app had under its old name (see renamed.rs).
+auto-launch = "0.6"
+dirs = "7"
+# Features' secrets (API keys, tokens), in the system's credential store rather than settings.json.
+keyring = { version = "3.6", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
+xcap = "0.9.8"
+cpal = { version = "0.18.2", optional = true }
+ureq = { version = "3.4.2", features = ["platform-verifier"] }
+# TLS for the WebSocket (PersonaPlex): the system's trust store, or any certificate when the user says so.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+base64 = "0.23"
+# Multipart boundaries for the AI providers' uploads.
+getrandom = "0.4"
+# The time of the day where the user is, for do not disturb's hours.
+jiff = "0.2"
+# Reads Windows toasts' XML, one of the notification formats.
+roxmltree = "0.21"
+# Checks the release host for a newer version, verifies its signature and installs it.
+cargo-packager-updater = "0.2"
+# Speech recognition for dictation and speech synthesis for read aloud, from prebuilt static
+# libraries (Windows and Linux x64), taken from vendor/sherpa-onnx (see .cargo/config.toml).
+sherpa-onnx = { version = "2.0.1", optional = true }
+sha2 = { version = "0.11.1", optional = true }
+# Read aloud's voices come as .tar.bz2 archives (bzip2 in pure Rust: no C toolchain needed).
+tar = { version = "0.4.46", optional = true }
+bzip2 = { version = "0.5.2", default-features = false, features = ["libbz2-rs-sys"], optional = true }
+# Full-duplex conversation with a PersonaPlex server: a WebSocket carrying Ogg Opus audio both ways
+# (libopus built from source, statically: needs CMake).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
+opus = { version = "0.4", optional = true }
+# Spelling's dictionaries on this machine: Hunspell's .aff/.dic, read in pure Rust.
+spellbook = { version = "0.4.2", optional = true }
+# Spelling's language model on this machine: llama.cpp, built from source (needs CMake), on the CPU.
+llama-cpp-2 = { version = "0.1.160", default-features = false, optional = true }
+# The cockpit drives agent harnesses (Claude Code, Codex, OpenCode…) over the Agent Client Protocol (ADR-0002).
+agent-client-protocol = { version = "5.6.1", features = ["process"], optional = true }
+# The runtime the cockpit's harness connection runs on.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
+# Transcript records the default sink's monitor through PipeWire, in-process (no `parec`).
+cpal = { version = "0.18.2", features = ["pipewire"], optional = true }
+# So helper processes (pactl) end with the app, however it ends.
+libc = "0.2"
+# Dictation's Ctrl+V on Wayland through the desktop's Remote Desktop portal: nothing to install.
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "remote_desktop", "screencast"] }
+# The runtime ashpd's calls are awaited on.
+tokio = { version = "1", features = ["rt-multi-thread"] }
+# Now playing, from MPRIS players over D-Bus.
+mpris = "2.1"
+# Global shortcuts on Wayland, through the desktop portal (the same D-Bus library as mpris).
+dbus = "0.9"
+# Zones move other apps' windows through the X server, and read the monitors from it.
+x11rb = { version = "0.13", features = ["randr"] }
+
+[target."cfg(windows)".dependencies]
+clipboard-win = "5.4.1"
+winreg = "0.56"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_Globalization",
+    "Win32_System_Power",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Security",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

@@ -23,21 +23,15 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Node / Vite
+# Repository tooling (commitlint, the VM test runner)
 node_modules/
-dist/
-
-# Test output: coverage, Playwright's results and report
-coverage/
-test-results/
-playwright-report/
 
 # Release notes generated in CI
 RELEASE_NOTES.md
 
-# VM tests (ain/vmtest): staged builds, vendored crates, downloads; and each run's results
-ain/vmtest/.cache/
-ain/vmtest/results/
+# VM tests: staged builds, vendored crates, downloads; and each run's results
+vmtest/.cache/
+vmtest/results/
 
-# sherpa-onnx's Windows libraries, fetched there by CI: over GitHub's file limit, never committed
-ain/src-tauri/vendor/sherpa-onnx/*-win-*.tar.bz2
+# sherpa-onnx's Windows libraries, fetched there (scripts/sherpa-onnx-windows.ts): over GitHub's file limit, never committed
+vendor/sherpa-onnx/*-win-*.tar.bz2

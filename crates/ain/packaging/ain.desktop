@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AiN
+Comment=A dynamic-island style widget bar for the desktop
+Exec=ain
+Icon=ain
+Categories=Utility;
+StartupNotify=false

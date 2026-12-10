@@ -1,68 +1,49 @@
 # Updates
 
 AiN updates itself on Windows and Linux with
-[`tauri-plugin-updater`](https://v2.tauri.app/plugin/updater/). The code is in
-[`src-tauri/src/shell/updater.rs`](../ain/src-tauri/src/shell/updater.rs) (backend) and
-[`src/shell/updater.ts`](../ain/src/shell/updater.ts) (the port Settings uses).
+[`cargo-packager-updater`](https://docs.rs/cargo-packager-updater). The code is in
+[`crates/ain-core/src/updater.rs`](../crates/ain-core/src/updater.rs); Settings › About shows it
+([`crates/ain/src/settings/about.rs`](../crates/ain/src/settings/about.rs)).
 
 ## How it works
 
-```mermaid
-flowchart LR
-    subgraph CI["Release workflow (GitHub Actions)"]
-        T[tag vX.Y.Z] --> B[build per OS<br/>tauri-action]
-        K[(secret<br/>TAURI_SIGNING_PRIVATE_KEY)] -.signs.-> B
-        B --> A["release assets<br/>installers + .sig<br/>latest.json"]
-    end
-
-    subgraph App["Installed app"]
-        S[update-check thread<br/>30 s after launch, then every 6 h] --> C{newer version<br/>in latest.json?}
-        U[Settings › About<br/>tray › Check for Updates…] --> C
-        C -- no --> OK[upToDate]
-        C -- yes --> AV[available<br/>version + notes]
-        AV -- user clicks Install --> D[download installer<br/>for this OS + bundle type]
-        D --> V{signature matches<br/>pubkey in tauri.conf.json?}
-        V -- no --> F[failed]
-        V -- yes --> I[install] --> R[restart]
-    end
-
-    A -- "HTTPS GET<br/>…/releases/latest/download/latest.json" --> C
-    A -- installer URL from latest.json --> D
-```
-
-1. **Publish.** Each release build signs its installer with the private key and `tauri-action`
-   merges an entry for its platform into the release's `latest.json`:
+1. **Publish.** Each release build (`cargo packager`, in
+   [`release.yml`](../.github/workflows/release.yml)) signs its installer with the private key: a
+   `.sig` beside it. Once every build is uploaded,
+   [`make-update-manifest.py`](../.github/scripts/make-update-manifest.py) gathers them into the
+   release's `latest.json`, one entry per platform:
 
    ```json
    {
-     "version": "0.2.0",
+     "version": "0.12.0",
      "notes": "…release notes…",
-     "pub_date": "2026-10-16T12:00:00Z",
+     "pub_date": "2026-12-16T12:00:00Z",
      "platforms": {
-       "windows-x86_64": { "url": "https://…/widget_0.2.0_x64-setup.exe", "signature": "…" },
-       "linux-x86_64":   { "url": "https://…/widget_0.2.0_amd64.AppImage",  "signature": "…" }
+       "windows-x86_64": { "url": "https://…/AiN_0.12.0_x64-setup.exe", "signature": "…", "format": "nsis" },
+       "linux-x86_64":   { "url": "https://…/AiN_0.12.0_x86_64.AppImage", "signature": "…", "format": "appimage" }
      }
    }
    ```
 
-2. **Check.** The app fetches the latest release's `latest.json` from [GitHub](#release-host),
-   and compares its `version` with its own (semver). It checks on its own, but never downloads
-   without the user.
-3. **Install.** On the user's go it downloads the file for its own platform *and* bundle type,
-   verifies its signature against the public key built into the app, installs it and restarts.
+2. **Check.** The app fetches the latest release's `latest.json` from [GitHub](#release-host), and
+   compares its `version` with its own (semver). It checks on its own (30 s after launch, then
+   every 6 h), but never downloads without the user.
+3. **Install.** On the user's go it downloads the file for its own platform, verifies its
+   signature against the public key built into the app (`PUBLIC_KEY` in `updater.rs`), installs it
+   and restarts.
 
 | Platform | Installed as | What the updater does |
 | --- | --- | --- |
-| Windows | NSIS (`-setup.exe`) or MSI | runs the installer in passive mode (progress bar, no questions); per-user install, so no admin prompt |
+| Windows | NSIS (`-setup.exe`) | runs the installer in passive mode (progress bar, no questions); per-user install, so no admin prompt |
 | Linux | AppImage | replaces the AppImage file in place |
-| Linux | `.deb` / `.rpm` | installs the package with `dpkg -i` / `rpm -U`, asking for the password through `pkexec` |
+| Linux | `.deb` / `.rpm` | not updated by the app: the package manager does it |
 | any | npm / bun (under `node_modules`) | nothing: updates are off, `bun update -g @satcomx00/ain` updates it ([npm.md](npm.md)) |
 
 The state the backend reports (and emits as `UpdateChanged` on every change):
 
 ```mermaid
 stateDiagram-v2
-    [*] --> disabled: debug build or no pubkey
+    [*] --> disabled: debug build
     [*] --> idle
     idle --> checking
     upToDate --> checking
@@ -89,63 +70,45 @@ workflow only publishes a release once its builds are uploaded, so apps never se
 
 The repository must stay public: a private one would need a token shipped inside the app.
 
-## Setting it up (once)
+## The signing key
 
-Until this is done, release builds report "This build has no update key", and releases build as
-before, without `latest.json`.
-
-1. Generate the key pair (keep the private key and its password out of the repository):
-
-   ```sh
-   cd ain
-   bun tauri signer generate -w ~/.tauri/island.key
-   ```
-
-2. Put the **public** key (content of `island.key.pub`) in
-   `src-tauri/tauri.conf.json` → `plugins.updater.pubkey`, and commit it.
-3. Add the repository secrets `TAURI_SIGNING_PRIVATE_KEY` (content of `island.key`) and
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The release workflow then turns on
-   `bundle.createUpdaterArtifacts` and `tauri-action` uploads `latest.json`.
+Releases are signed with a minisign key pair; the app trusts the public half built into it
+(`PUBLIC_KEY`), the same one the Tauri app trusted, so a native release can be offered to the
+installed Tauri app as an update (it asks for the same `windows-x86_64` and `linux-x86_64`
+entries). The private half and its password are the repository secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Losing the private key means installed apps can never be updated again (they only trust the key
 they were built with): back it up.
 
-Versions released before step 3 have no updater and must be updated by hand once.
-
-## Tests in CI
+## Tests
 
 | Where | What | When |
 | --- | --- | --- |
-| [`src-tauri/tests/update_flow.rs`](../ain/src-tauri/tests/update_flow.rs) | A Tauri app (mock runtime) with the real updater plugin checks a local server: finds a newer version, downloads it, accepts a good signature, rejects a tampered file or another key's signature, ignores same or older versions; and `tauri.conf.json` ships a real key, not the test one | every CI run, on Windows and Linux (`cargo test`) |
+| `updater.rs`, `about.rs` (`#[cfg(test)]`) | The updater's states (one check or install at a time, off in debug builds), download progress, what the Updates card shows for each state, the built-in key is a minisign public key | every CI run |
 | [`check-update-manifest.py`](../.github/scripts/check-update-manifest.py) | The release's `latest.json` announces this version, has `windows-x86_64` and `linux-x86_64`, points each entry at a file of the release, and each signature verifies against the app's key | each release, while still a draft: a failure leaves it unpublished |
-| [`test-check-update-manifest.sh`](../.github/scripts/test-check-update-manifest.sh) | The checker above, against the signed fixtures | every CI run |
+| [`test-check-update-manifest.sh`](../.github/scripts/test-check-update-manifest.sh) | The checker above, against the signed fixtures (`crates/ain-core/tests/fixtures/updater/`, signed with a test-only key) | every CI run |
 
-The fixtures (`src-tauri/tests/fixtures/updater/`) are signed with a test-only key; how to
-re-sign them is at the top of `update_flow.rs`. Not covered: running the installers themselves.
+Not covered: the download-verify-install flow against a local server (the Tauri app had such a
+test on Tauri's mock runtime), and running the installers themselves.
 
 ## Testing an update by hand
 
-Without publishing anything: an old portable build reads `latest.json` from a local server
-through `AIN_UPDATE_URL` (the signature is still checked; other overrides in [configuration](configuration.md)).
-
-1. Old version, portable, allowed to read plain `http://`:
-   `tauri build --no-bundle --config '{"version":"0.1.0","plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}'`
-   and copy `target/release/ain.exe` aside.
-2. New version, signed (with `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-   set): `tauri build --bundles nsis --config '{"version":"0.2.0","bundle":{"createUpdaterArtifacts":true}}'`.
-3. Put the `-setup.exe` and a `latest.json` (its `windows-x86_64` entry: the installer's URL and
-   the content of its `.sig`) in a folder and serve it: `python -m http.server 8765`.
-4. Start the old exe with `AIN_UPDATE_URL=http://localhost:8765/latest.json`, then
-   Settings › About › Check now → Install and restart.
-
-On Windows the update always runs the NSIS installer: from a portable exe, it installs the new
-version (per user, in `%LOCALAPPDATA%`) and starts it, leaving the portable file as it was.
+Without publishing anything: an older build reads `latest.json` from a local server through
+`AIN_UPDATE_URL` (the signature is still checked; other overrides in
+[configuration](configuration.md)). Build an old and a new version (release builds:
+debug builds have updates off), sign the new installer (`cargo packager signer sign`), put it
+beside a `latest.json` whose entry carries the installer's URL and the content of its `.sig`,
+serve the folder (`python -m http.server 8765`), and start the old build with
+`AIN_UPDATE_URL=http://localhost:8765/latest.json`; then Settings › About › Check for updates →
+Install and restart.
 
 ## Not done yet
 
+- **A release cut from the native app.** `release.yml` bumps the workspace version, builds with
+  `cargo packager` (plus an `.rpm`), signs, writes and checks `latest.json`, but none of it has run
+  yet: the first native release is its first test, and it is also the one that moves installed
+  Tauri apps over. Watch it, and keep it a draft if anything looks off.
 - A notice on the island itself when an update is available (only Settings and the tray show it).
 - A setting to turn automatic checks off, or a beta channel (a second `latest.json`).
-- `requireSignedVersion` (refuses an old, validly signed release announced as new): to turn on
-  once every published release is signed by a CLI that records the version in the signature.
-- arm64 builds (Windows/Linux ARM) — each
-  new target adds its own entry to `latest.json`.
+- arm64 builds (Windows/Linux ARM) — each new target adds its own entry to `latest.json`.

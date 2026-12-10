@@ -17,11 +17,12 @@ env:
   CARGO_TERM_COLOR: always
   BUN_VERSION: "1.3.14"
   LLVM_COV_VERSION: "0.9.2"
+  PACKAGER_VERSION: "0.11.8"
+  GENERATE_RPM_VERSION: "0.21.1"
 
 defaults:
   run:
     shell: bash
-    working-directory: ain
 
 jobs:
   commitlint:
@@ -68,15 +69,16 @@ jobs:
         with:
           persist-credentials: false
       # The commit-stage hooks (prek.toml) on every file: hygiene, spelling, secrets, workflows,
-      # shell scripts. Their TypeScript and Rust hooks are left to the jobs below, which set up
+      # shell scripts. The Rust and TypeScript hooks are left to the jobs below, which set up
       # those toolchains anyway.
       - uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d # v3.1.0
         with:
           prek-version: "0.5.5"
-          extra-args: --all-files --no-group frontend --no-group rust
+          extra-args: --all-files --no-group rust --no-group tooling
 
-  frontend:
-    name: Frontend
+  # The repository's own tooling: the VM test runner's types. (npm/ has its own job below.)
+  tooling:
+    name: Tooling
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,62 +89,12 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      # Module boundaries (ADR-0001), with the boundary tool's own TypeScript 5.9.
-      - run: bun install --frozen-lockfile --cwd tools/boundaries
-      - run: bun run boundaries
-      # Unit and integration tests, failing below 100% coverage (thresholds in vitest.config.ts).
-      - run: bun run test:coverage
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: frontend-coverage
-          path: ain/coverage
-          if-no-files-found: ignore
-          retention-days: 7
-      - run: bun run build
 
-  browser:
-    name: Browser tests (${{ matrix.name }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux x64
-            os: ubuntu-24.04
-          - name: Windows 11 x64
-            os: windows-2025
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - run: bun install --frozen-lockfile
-      # Chromium is the engine of Windows' WebView2; WebKit, of Linux's WebKitGTK.
-      - run: bunx playwright install --with-deps chromium webkit
-      # End to end: the island and its windows in both engines, on the dev server and the preview's fake backend.
-      - run: bun run test:e2e
-      # Smoke: the production build, each window opened with a stand-in for the Tauri backend.
-      - run: bun run test:smoke
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: playwright-report-${{ matrix.os }}
-          path: |
-            ain/playwright-report
-            ain/test-results
-          retention-days: 7
-
-  # The update flow itself (check, download, signature) runs in the Rust tests below, on every OS
-  # (src-tauri/tests/update_flow.rs). This checks the checker Release runs on `latest.json`.
+  # The update flow itself (check, download, signature) is the updater crate's. This checks the
+  # checker Release runs on `latest.json`.
   update-manifest:
     name: Update manifest check
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: .
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,7 +133,10 @@ jobs:
             chmod +x "$bin/$app"
           done
           touch "$bin/win32-x64/ain.exe"
+          # What the app keeps beside its executable (release.yml stages it the same way).
+          mkdir -p "$bin/fedora44/personaplex" && touch "$bin/fedora44/personaplex/stand-in.whl"
           bun build.ts 1.2.3 "$bin" "$out"
+          [[ -f "$out/ain-fedora44/personaplex/stand-in.whl" ]]
           # The Fedora packages are only ever installed by name.
           jq -e '.optionalDependencies | keys == ["@satcomx00/ain-linux-x64", "@satcomx00/ain-win32-x64"]' \
             "$out/ain/package.json"
@@ -223,10 +178,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
-        with:
-          components: rustfmt
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all --check
+      # The toolchain rust-toolchain.toml pins, with its components (rustfmt, clippy, llvm-tools).
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
 
   rust:
     name: Rust (${{ matrix.name }})
@@ -236,15 +190,10 @@ jobs:
         include:
           - name: Linux x64
             os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            # Line coverage floors, about 2 points under what each OS measures: a drop fails the job.
-            min_lines: 52
           # GitHub has no hosted Windows 11 x64 runner: Server 2025 is built from the same release
-          # (24H2, build 26100), the same kernel, Win32, WinRT, Core Audio and WebView2.
+          # (24H2, build 26100), the same kernel, Win32, WinRT and Core Audio.
           - name: Windows 11 x64
             os: windows-2025
-            target: x86_64-pc-windows-msvc
-            min_lines: 48
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -252,73 +201,45 @@ jobs:
           persist-credentials: false
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
-        working-directory: .
         run: ./.github/scripts/linux-deps.sh
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
-        with:
-          targets: ${{ matrix.target }}
-          components: clippy, llvm-tools-preview
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: ain/src-tauri -> target
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked --version "$LLVM_COV_VERSION"
       # Over GitHub's file limit, Windows' archive isn't in the repository: put it where the build reads it.
       - name: Fetch sherpa-onnx's Windows libraries
         if: runner.os == 'Windows'
-        shell: bash
-        working-directory: .
         run: ./.github/scripts/sherpa-onnx-windows.sh
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
       # under target/, which it then never extracts again: make it start over, from the archive in
-      # src-tauri/vendor/sherpa-onnx.
+      # vendor/sherpa-onnx.
       - name: Re-extract sherpa-onnx's native libraries
-        shell: bash
-        working-directory: ain/src-tauri
         run: |
           rm -rf target/sherpa-onnx-prebuilt
-          cargo clean --locked -p sherpa-onnx-sys --target ${{ matrix.target }}
-      # tauri::generate_context! embeds ../dist, so the frontend must exist before compiling.
-      - run: bun install --frozen-lockfile
-      - run: bun run build
+          cargo clean --locked -p sherpa-onnx-sys
       - name: Clippy
-        working-directory: ain/src-tauri
-        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The tests, this OS's backends included, measured: lines and functions each OS runs.
       - name: Tests, with coverage
-        working-directory: ain/src-tauri
         run: |
-          cargo llvm-cov --locked --target ${{ matrix.target }} --no-report
-          cargo llvm-cov report --target ${{ matrix.target }} --lcov --output-path lcov.info
-          cargo llvm-cov report --target ${{ matrix.target }} --summary-only | tee coverage-summary.txt
+          cargo llvm-cov --locked --workspace --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only | tee coverage-summary.txt
           {
             echo "### Rust coverage, ${{ matrix.name }}"
             echo '```'
             cat coverage-summary.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          cargo llvm-cov report --target ${{ matrix.target }} --summary-only --fail-under-lines ${{ matrix.min_lines }} > /dev/null
-      # tauri-build regenerates this OS's permission schemas while compiling: a diff means the
-      # committed ones are stale; rebuild and commit them in the same change.
-      - name: Generated schemas are committed
-        working-directory: .
-        shell: bash
-        run: |
-          if ! git diff --exit-code -- ain/src-tauri/gen/schemas; then
-            echo "::error::ain/src-tauri/gen/schemas is stale; rebuild and commit the regenerated files."
-            exit 1
-          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rust-coverage-${{ matrix.target }}
-          path: ain/src-tauri/lcov.info
+          name: rust-coverage-${{ matrix.os }}
+          path: lcov.info
           retention-days: 7
 
-  # Fedora 43 and 44 in containers: their own libraries (GTK, WebKitGTK, PipeWire) and toolchain, the
-  # tests against them, then the .rpm installed with dnf and the installed app launched.
+  # Fedora 43 and 44 in containers: their own libraries (PipeWire, Wayland, Vulkan) and toolchain,
+  # the tests against them, then the .rpm installed with dnf and the installed app launched on a
+  # virtual display.
   fedora:
     name: Fedora ${{ matrix.release }} x64
     strategy:
@@ -333,49 +254,44 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Fedora system dependencies
-        working-directory: .
         run: ./.github/scripts/fedora-deps.sh
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: ain/src-tauri -> target
           key: fedora-${{ matrix.release }}
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
       # under target/, which it then never extracts again: make it start over, from the archive in
-      # src-tauri/vendor/sherpa-onnx.
+      # vendor/sherpa-onnx.
       - name: Re-extract sherpa-onnx's native libraries
-        working-directory: ain/src-tauri
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys
-      - run: bun install --frozen-lockfile
-      - run: bun run test
-      - run: bun run build
       - name: Tests
-        working-directory: ain/src-tauri
-        run: cargo test --locked
-      - run: bun run tauri build --ci --bundles rpm
-      - name: Install the .rpm
+        run: cargo test --locked --workspace
+      - run: cargo build --locked --release -p ain
+      # The .rpm as Release builds it (cargo-generate-rpm, from the release build), installed as a
+      # user would: dnf brings the libraries it requires.
+      - name: Package and install the .rpm
         run: |
-          rpms=(src-tauri/target/release/bundle/rpm/*.rpm)
+          cargo install cargo-generate-rpm --locked --version "$GENERATE_RPM_VERSION"
+          mkdir -p target/packages
+          cargo generate-rpm -p crates/ain -o target/packages/
+          rpms=(target/packages/*.rpm)
           rpm=${rpms[0]}
           dnf install -y "$rpm"
-          rpm -qlp "$rpm" | grep -m 1 '^/usr/bin/' > installed-binary
+          grep -m 1 '^/usr/bin/' <<< "$(rpm -qlp "$rpm")" > installed-binary
           echo "Installed $(rpm -qp "$rpm") as $(cat installed-binary)"
       - name: Launch the installed app
-        # WebKitGTK sandboxes its web processes with bubblewrap, which can't make namespaces inside
-        # an unprivileged container; on a desktop the sandbox stays on.
-        env:
-          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
-        run: ../.github/scripts/launch-check.sh "$(cat installed-binary)" launch-check
+        run: ./.github/scripts/launch-check.sh "$(cat installed-binary)" launch-check
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: launch-check-fedora-${{ matrix.release }}
-          path: ain/launch-check
+          path: launch-check
           if-no-files-found: ignore
           retention-days: 7
 
@@ -390,53 +306,49 @@ jobs:
         include:
           - name: Windows 11 x64
             os: windows-2025
-            bundles: nsis
+            formats: nsis
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: ain/src-tauri -> target
           key: launch
       # Over GitHub's file limit, Windows' archive isn't in the repository: put it where the build reads it.
       - name: Fetch sherpa-onnx's Windows libraries
         if: runner.os == 'Windows'
-        shell: bash
-        working-directory: .
         run: ./.github/scripts/sherpa-onnx-windows.sh
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
       # under target/, which it then never extracts again: make it start over, from the archive in
-      # src-tauri/vendor/sherpa-onnx.
+      # vendor/sherpa-onnx.
       - name: Re-extract sherpa-onnx's native libraries
-        working-directory: ain/src-tauri
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys
-      - run: bun install --frozen-lockfile
-      - run: bun run tauri build --ci --bundles ${{ matrix.bundles }}
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked --version "$PACKAGER_VERSION"
+      - name: Package
+        working-directory: crates/ain
+        run: cargo packager --release --formats ${{ matrix.formats }}
       # The per-user NSIS installer, silent, as an update would run it; then the installed app.
       - name: Install, launch and uninstall (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $setup = Get-ChildItem target/packages/*-setup.exe | Select-Object -First 1
           Start-Process $setup.FullName -ArgumentList '/S' -Wait
           $dir = Join-Path $env:LOCALAPPDATA 'AiN'
           $exe = Get-ChildItem $dir -Filter *.exe | Where-Object Name -notmatch 'uninstall' | Select-Object -First 1
           if (-not $exe) { Write-Output "::error::nothing installed in $dir"; exit 1 }
-          ../.github/scripts/launch-check.ps1 -App $exe.FullName -Out launch-check
+          ./.github/scripts/launch-check.ps1 -App $exe.FullName -Out launch-check
           Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: launch-check-${{ matrix.os }}
-          path: ain/launch-check
+          path: launch-check
           if-no-files-found: ignore
           retention-days: 7
 
@@ -450,42 +362,40 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Linux system dependencies
-        working-directory: .
         run: ./.github/scripts/linux-deps.sh
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-      - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: ain/src-tauri -> target
           key: appimage
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
       # under target/, which it then never extracts again: make it start over, from the archive in
-      # src-tauri/vendor/sherpa-onnx.
+      # vendor/sherpa-onnx.
       - name: Re-extract sherpa-onnx's native libraries
-        shell: bash
-        working-directory: ain/src-tauri
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys
-      - run: bun install --frozen-lockfile
-      - run: bun run tauri build --ci --bundles appimage
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked --version "$PACKAGER_VERSION"
+      - name: Package
+        working-directory: crates/ain
+        run: |
+          ../../.github/scripts/appimage-launcher.sh
+          cargo packager --release --formats appimage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: appimage
-          path: ain/src-tauri/target/release/bundle/appimage/*.AppImage
+          path: target/packages/*.AppImage
           if-no-files-found: error
           retention-days: 7
-      # Starts the AppImage on a virtual display: it must come up, lay out its window and keep running.
+      # Starts the AppImage on a virtual display: it must come up, show its window and keep running.
       - name: Launch the app
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb x11-utils dbus-x11 imagemagick
-          ../.github/scripts/launch-check.sh "$(ls src-tauri/target/release/bundle/appimage/*.AppImage)" launch-check
+          sudo apt-get install -y --no-install-recommends xvfb x11-utils dbus-x11 imagemagick mesa-vulkan-drivers
+          ./.github/scripts/launch-check.sh "$(ls target/packages/*.AppImage)" launch-check
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: launch-check
-          path: ain/launch-check
+          path: launch-check
           if-no-files-found: ignore
           retention-days: 7

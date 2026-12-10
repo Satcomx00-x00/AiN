@@ -1,0 +1,480 @@
+//! Conversation: talk with NVIDIA PersonaPlex, a full-duplex speech-to-speech model, as with a
+//! person. It listens while it speaks, so the user can interrupt it, and it backchannels. The model
+//! (7B, a GPU with 24 GB) runs on this computer, where the app installs and runs PersonaPlex's
+//! server (`local.rs`), or on a server one of the AI providers points to, with its token. Settings
+//! also pick the voice it speaks with and the role it plays.
+//!
+//! A worker thread owns the microphone and the speakers; each conversation gets a thread that holds
+//! the server's WebSocket (`link.rs`), carrying Ogg Opus audio both ways (`codec.rs`, `ogg.rs`).
+
+mod codec;
+mod link;
+mod local;
+mod ogg;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use self::local::{Launch, Local, Place};
+pub use self::local::{LocalInfo, Setup, Weights};
+use crate::common::{download, live::Live, lock, microphone, speakers, worker::Worker};
+use crate::{
+    Core, Event, Res, platform,
+    popup::{self, ActionKind},
+    providers, secrets,
+    settings::{self, SettingsChanged},
+};
+
+const FEATURE: &str = "persona";
+/// The command whose shortcut starts and ends a conversation.
+const COMMAND: &str = "persona.talk";
+const TICK: Duration = Duration::from_millis(100);
+/// How long the server on this computer stays up, its model loaded, once no conversation uses it.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+/// The voices PersonaPlex ships: natural and varied, female and male.
+pub const VOICES: &[&str] = &[
+    "NATF0", "NATF1", "NATF2", "NATF3", "NATM0", "NATM1", "NATM2", "NATM3", "VARF0", "VARF1", "VARF2", "VARF3", "VARF4", "VARM0", "VARM1",
+    "VARM2", "VARM3", "VARM4",
+];
+const DEFAULT_VOICE: &str = "NATF2";
+pub const DEFAULT_PROMPT: &str =
+    "You are a wise and friendly assistant. Answer questions or give advice in a clear, engaging and brief way.";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    /// Starting PersonaPlex on this computer (the first time, downloading its weights): its last
+    /// line of output.
+    Starting {
+        line: String,
+    },
+    /// Reaching the server, which then takes the voice and the persona.
+    Connecting,
+    /// Talking: how loud the user is (0–1), whether the voice is speaking, and its last words.
+    Live {
+        level: f32,
+        speaking: bool,
+        said: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// The conversation's phase, sent on every change (the level updates up to 20×/s while live).
+#[derive(Debug, Clone, Serialize)]
+pub struct PhaseChanged(pub Phase);
+impl crate::Event for PhaseChanged {}
+
+/// PersonaPlex on this computer was installed or removed, its weights downloaded, or its server
+/// started or stopped.
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalChanged(pub LocalInfo);
+impl crate::Event for LocalChanged {}
+
+/// A test start of PersonaPlex on this computer: its server's last line while it starts.
+#[derive(Debug, Clone, Serialize)]
+pub struct TestProgress(pub String);
+impl crate::Event for TestProgress {}
+
+/// `toggle` starts a conversation, or ends the one going on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Command {
+    Toggle,
+    Stop,
+}
+
+/// Shared between the commands, the worker and the conversation's thread.
+struct Shared {
+    phase: Live<Phase>,
+    /// Bumped by every start and stop, so a stale conversation hangs up.
+    session: AtomicU64,
+    local: Arc<Local>,
+    /// The models folder, unless the settings pick another.
+    models: PathBuf,
+}
+
+impl Shared {
+    fn publish(&self, app: &Core, phase: Phase) {
+        if self.phase.set(phase.clone()) {
+            PhaseChanged(phase).emit(app);
+        }
+    }
+}
+
+/// PersonaPlex's folder on this computer: in the models folder the settings pick.
+fn place(settings: &Value, models: &Path) -> Place {
+    let chosen = settings::option(settings, FEATURE, "modelDir").and_then(Value::as_str);
+    Place(download::base_in(chosen, models).join("personaplex"))
+}
+
+/// Where a conversation goes.
+#[derive(Debug, PartialEq)]
+enum Endpoint {
+    /// The server the app runs on this computer.
+    ThisComputer { cpu_offload: bool },
+    /// The AI provider's server, with its token.
+    Provider(link::Target),
+}
+
+/// The persona and the server the settings ask for: this computer, or the AI provider the "engine"
+/// option picks.
+fn wanted(settings: &Value) -> Result<(link::Persona, Endpoint), String> {
+    let text = |key, default: &str| {
+        let value = settings::option(settings, FEATURE, key).and_then(Value::as_str).map_or("", str::trim);
+        if value.is_empty() { default.to_string() } else { value.to_string() }
+    };
+    let voice = text("voice", DEFAULT_VOICE);
+    let voice = if VOICES.contains(&voice.as_str()) { voice } else { DEFAULT_VOICE.to_string() };
+    let persona = link::Persona { voice, prompt: text("prompt", DEFAULT_PROMPT) };
+    let endpoint = match providers::provider(settings, FEATURE)? {
+        Some(provider) => {
+            Endpoint::Provider(link::Target { url: link::address(&provider.base_url, &persona)?, token: provider.auth.token()? })
+        }
+        None => Endpoint::ThisComputer {
+            cpu_offload: settings::option(settings, FEATURE, "cpuOffload").and_then(Value::as_bool).unwrap_or(false),
+        },
+    };
+    Ok((persona, endpoint))
+}
+
+/// The server to talk to: the provider's, or the one on this computer once started.
+fn reach(
+    shared: &Shared,
+    place: &Place,
+    persona: &link::Persona,
+    endpoint: Endpoint,
+    go_on: &dyn Fn() -> bool,
+    report: &mut dyn FnMut(Phase),
+) -> Result<link::Target, String> {
+    let cpu_offload = match endpoint {
+        Endpoint::Provider(target) => return Ok(target),
+        Endpoint::ThisComputer { cpu_offload } => cpu_offload,
+    };
+    report(Phase::Starting { line: String::new() });
+    // The weights are gated: Hugging Face wants the token of a user who accepted their license.
+    let token = secrets::get(FEATURE, "hfToken").ok().flatten();
+    let port =
+        shared.local.serve(place, &Launch { token, cpu_offload }, go_on, &mut |line| report(Phase::Starting { line: line.into() }))?;
+    Ok(link::Target { url: link::address(&format!("ws://127.0.0.1:{port}"), persona)?, token: None })
+}
+
+/// A conversation going on: its devices, open until it ends.
+struct Call {
+    _mic: cpal::Stream,
+    _speakers: cpal::Stream,
+    /// Until the conversation's thread is done.
+    running: Arc<AtomicBool>,
+}
+
+/// The worker's state: the conversation going on, if any.
+#[derive(Default)]
+struct Line {
+    call: Option<Call>,
+}
+
+impl Line {
+    fn step(&mut self, app: &Core, shared: &Arc<Shared>, command: Option<Command>) {
+        match command {
+            Some(Command::Toggle) if self.call.is_some() => self.hang_up(app, shared),
+            Some(Command::Toggle) => self.dial(app, shared),
+            Some(Command::Stop) => self.hang_up(app, shared),
+            // The thread ended (failed, or the server left): let the devices go.
+            None => {
+                if self.call.as_ref().is_some_and(|c| !c.running.load(Ordering::SeqCst)) {
+                    self.call = None;
+                }
+                if self.call.is_some() { shared.local.touch() } else { shared.local.let_cold_go(IDLE) }
+            }
+        }
+    }
+
+    fn dial(&mut self, app: &Core, shared: &Arc<Shared>) {
+        let fail = |message| shared.publish(app, Phase::Error { message });
+        let current = settings::current(app);
+        let (persona, endpoint) = match wanted(&current) {
+            Ok(wanted) => wanted,
+            Err(message) => return fail(message),
+        };
+        let place = place(&current, &shared.models);
+        let mic = microphone::Captured::default();
+        let (mic_stream, mic_rate) = match microphone::open(microphone::chosen(&current).as_deref(), Arc::clone(&mic)) {
+            Ok(s) => s,
+            Err(message) => return fail(message),
+        };
+        let queue = speakers::Queue::default();
+        let (speaker_stream, speaker_rate) = match speakers::open(Arc::clone(&queue)) {
+            Ok(s) => s,
+            Err(message) => return fail(message),
+        };
+        let id = shared.session.fetch_add(1, Ordering::SeqCst) + 1;
+        let running = Arc::new(AtomicBool::new(true));
+        let ends = link::Ends { mic, mic_rate, speakers: queue, speaker_rate };
+        let (app2, shared2, running2) = (app.clone(), Arc::clone(shared), Arc::clone(&running));
+        let talk = move || {
+            let current = || shared2.session.load(Ordering::SeqCst) == id;
+            let mut report = |phase| {
+                // No one to hear yet while the server starts: what the microphone took is dropped.
+                if matches!(phase, Phase::Starting { .. }) {
+                    lock(&ends.mic).clear();
+                }
+                if current() {
+                    shared2.publish(&app2, phase);
+                }
+            };
+            let result = reach(&shared2, &place, &persona, endpoint, &current, &mut report)
+                .and_then(|target| link::run(&target, &ends, current, report));
+            if current() {
+                shared2.publish(&app2, result.map_or_else(|message| Phase::Error { message }, |()| Phase::Idle));
+            }
+            running2.store(false, Ordering::SeqCst);
+        };
+        if let Err(e) = std::thread::Builder::new().name("persona-link".into()).spawn(talk) {
+            return fail(e.to_string());
+        }
+        self.call = Some(Call { _mic: mic_stream, _speakers: speaker_stream, running });
+    }
+
+    fn hang_up(&mut self, app: &Core, shared: &Shared) {
+        shared.session.fetch_add(1, Ordering::SeqCst);
+        self.call = None;
+        shared.publish(app, Phase::Idle);
+    }
+}
+
+/// A spoken conversation with PersonaPlex. `PhaseChanged` follows a conversation; `LocalChanged`
+/// the copy on this computer; `TestProgress` a test start.
+pub struct Persona {
+    core: Core,
+    shared: Arc<Shared>,
+    worker: Worker<Command>,
+    /// Set to give up on a test start.
+    stop_test: Arc<AtomicBool>,
+}
+
+impl Persona {
+    fn place(&self) -> Place {
+        place(&settings::current(&self.core), &self.shared.models)
+    }
+
+    pub fn state(&self) -> Phase {
+        self.shared.phase.get()
+    }
+
+    pub fn control(&self, command: Command) -> Res<()> {
+        self.worker.send(command)
+    }
+
+    /// PersonaPlex on this computer: its folder, whether it is installed, and whether it runs.
+    pub fn local_status(&self) -> LocalInfo {
+        self.shared.local.info(&self.place())
+    }
+
+    /// Installs PersonaPlex on this computer, in the background.
+    pub fn install_local(&self) -> Res<()> {
+        Ok(self.shared.local.install(self.place())?)
+    }
+
+    /// Downloads PersonaPlex's weights on this computer, in the background, with the user's Hugging Face
+    /// token (they are gated).
+    pub fn download_model(&self) -> Res<()> {
+        let token = secrets::get(FEATURE, "hfToken").ok().flatten();
+        Ok(self.shared.local.download(self.place(), token)?)
+    }
+
+    /// Stops a download of the weights; the next one resumes it.
+    pub fn cancel_download(&self) {
+        self.shared.local.cancel_download();
+    }
+
+    /// Starts PersonaPlex's server on this computer as a conversation would, with the same settings,
+    /// reporting its progress (`TestProgress`): answers with the port it listens on, or why it didn't
+    /// start (with the end of its log). It then stays up like after a conversation. It waits for
+    /// the server: call it off the main thread.
+    pub fn test_local(&self) -> Res<u16> {
+        let current = settings::current(&self.core);
+        let launch = Launch {
+            token: secrets::get(FEATURE, "hfToken").ok().flatten(),
+            cpu_offload: settings::option(&current, FEATURE, "cpuOffload").and_then(Value::as_bool).unwrap_or(false),
+        };
+        let stop = &self.stop_test;
+        stop.store(false, Ordering::SeqCst);
+        self.shared
+            .local
+            .serve(&self.place(), &launch, &|| !stop.load(Ordering::SeqCst), &mut |line| TestProgress(line.into()).emit(&self.core))
+            .map_err(crate::Error::msg)
+    }
+
+    /// Gives up on a test start.
+    pub fn stop_test(&self) {
+        self.stop_test.store(true, Ordering::SeqCst);
+    }
+
+    /// Stops an install, a download or the server, and deletes PersonaPlex and its weights from
+    /// this computer. Deleting takes a while: call it off the main thread.
+    pub fn remove_local(&self) -> Res<()> {
+        Ok(self.shared.local.remove(&self.place())?)
+    }
+
+    /// Shows PersonaPlex's folder.
+    pub fn open_local_dir(&self) -> Res<()> {
+        let dir = self.place().0;
+        std::fs::create_dir_all(&dir)?;
+        Ok(platform::reveal(&dir)?)
+    }
+
+    /// The server holds the GPU: it goes with the app. Call it as the app quits.
+    pub fn shut_down(&self) {
+        self.shared.local.stop();
+    }
+}
+
+/// What a shortcut event means for the conversation: each press starts or ends one.
+pub fn command_for(kind: ActionKind) -> Option<Command> {
+    match kind {
+        ActionKind::Press | ActionKind::Tap => Some(Command::Toggle),
+        ActionKind::Release => None,
+    }
+}
+
+fn on_shortcut(app: &Core, action: &popup::Action) {
+    if action.command != COMMAND {
+        return;
+    }
+    if let Some(command) = command_for(action.kind)
+        && let Err(e) = app.state::<Persona>().and_then(|persona| persona.worker.send(command))
+    {
+        eprintln!("island: persona: {e}");
+    }
+}
+
+/// The bundled package, where the installed app keeps its resources; for a binary run where it was
+/// built (not installed: Linux looks in /usr/lib/AiN), beside it, where the resources were copied.
+fn bundled_wheel(resources: PathBuf, exe: Option<PathBuf>) -> PathBuf {
+    let installed = resources.join("personaplex").join(local::WHEEL);
+    let beside = exe.as_deref().and_then(Path::parent).map(|dir| dir.join("personaplex").join(local::WHEEL));
+    match beside {
+        Some(beside) if !installed.is_file() && beside.is_file() => beside,
+        _ => installed,
+    }
+}
+
+pub fn init(core: &Core) -> std::io::Result<Arc<Persona>> {
+    let models = core.paths().data.join("models");
+    let handle = core.clone();
+    let wheel = bundled_wheel(core.paths().resources.clone(), std::env::current_exe().ok());
+    let local = Arc::new(Local::new(&place(&settings::current(core), &models), wheel, move |info| LocalChanged(info).emit(&handle)));
+    let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), session: AtomicU64::new(0), local, models });
+    let (handle, stepped) = (core.clone(), Arc::clone(&shared));
+    let worker = crate::common::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
+    let persona = core.manage(Persona { core: core.clone(), shared, worker, stop_test: Arc::new(AtomicBool::new(false)) });
+    let handle = core.clone();
+    popup::Action::listen_any(core, move |action| on_shortcut(&handle, action));
+    // Another models folder: what Settings shows follows it.
+    let (handle, followed) = (core.clone(), Arc::clone(&persona));
+    SettingsChanged::listen_any(core, move |_| LocalChanged(followed.local_status()).emit(&handle));
+    Ok(persona)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn each_press_starts_or_ends_a_conversation() {
+        assert_eq!(command_for(ActionKind::Press), Some(Command::Toggle));
+        assert_eq!(command_for(ActionKind::Tap), Some(Command::Toggle));
+        assert_eq!(command_for(ActionKind::Release), None);
+    }
+
+    #[test]
+    fn talks_to_this_computer_with_the_persona_set() {
+        let with = |options: Value| wanted(&json!({ "options": { "persona": options } })).unwrap();
+        let (persona, endpoint) = with(json!({ "voice": "VARM3", "prompt": "Be brief.", "cpuOffload": true }));
+        assert_eq!((persona.voice.as_str(), persona.prompt.as_str()), ("VARM3", "Be brief."));
+        assert_eq!(endpoint, Endpoint::ThisComputer { cpu_offload: true });
+        let (persona, endpoint) = with(json!({ "voice": "nobody", "prompt": " " }));
+        assert_eq!((persona.voice.as_str(), persona.prompt.as_str()), (DEFAULT_VOICE, DEFAULT_PROMPT));
+        assert_eq!(endpoint, Endpoint::ThisComputer { cpu_offload: false });
+        assert_eq!(wanted(&json!({})).unwrap().1, endpoint);
+    }
+
+    #[test]
+    fn finds_the_bundled_package_installed_or_beside_the_binary() {
+        let dir = std::env::temp_dir().join(format!("ain-wheel-{}", std::process::id()));
+        let (resources, bin) = (dir.join("usr-lib"), dir.join("bin"));
+        let wheel = |root: &Path| root.join("personaplex").join(local::WHEEL);
+        let exe = Some(bin.join("ain"));
+        assert_eq!(bundled_wheel(resources.clone(), exe.clone()), wheel(&resources), "neither: the installed place, to say it's missing");
+        std::fs::create_dir_all(wheel(&bin).parent().unwrap()).unwrap();
+        std::fs::write(wheel(&bin), "").unwrap();
+        assert_eq!(bundled_wheel(resources.clone(), exe.clone()), wheel(&bin), "not installed: beside the binary");
+        std::fs::create_dir_all(wheel(&resources).parent().unwrap()).unwrap();
+        std::fs::write(wheel(&resources), "").unwrap();
+        assert_eq!(bundled_wheel(resources.clone(), exe), wheel(&resources), "installed: the installed one");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keeps_personaplex_in_the_models_folder_chosen() {
+        let models = Path::new("/data/models");
+        assert_eq!(place(&json!({}), models).0, models.join("personaplex"));
+        let elsewhere = std::env::temp_dir();
+        let settings = json!({ "options": { "persona": { "modelDir": elsewhere.to_str() } } });
+        assert_eq!(place(&settings, models).0, elsewhere.join("personaplex"));
+    }
+
+    #[test]
+    fn talks_to_the_ai_provider_chosen_with_its_token() {
+        let settings = |engine: &str| {
+            json!({
+                "providers": [
+                    { "id": "gpu", "name": "GPU box", "baseUrl": "https://gpu.example.com/", "auth": { "kind": "env", "name": "AIN_TEST_PERSONAPLEX_TOKEN" } },
+                    { "id": "lab", "name": "Lab", "baseUrl": "http://10.0.0.2:8998" }
+                ],
+                "options": { "persona": { "engine": engine, "voice": "NATM1", "prompt": "Hi" } }
+            })
+        };
+        let target = |engine| match wanted(&settings(engine)).map(|w| w.1) {
+            Ok(Endpoint::Provider(target)) => Ok(target),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        let lab = target("lab").unwrap();
+        assert_eq!((lab.url.as_str(), lab.token), ("ws://10.0.0.2:8998/api/chat?voice_prompt=NATM1.pt&text_prompt=Hi", None));
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { std::env::remove_var("AIN_TEST_PERSONAPLEX_TOKEN") };
+        assert!(target("gpu").unwrap_err().contains("AIN_TEST_PERSONAPLEX_TOKEN"), "a missing token says where it was looked for");
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { std::env::set_var("AIN_TEST_PERSONAPLEX_TOKEN", "abc") };
+        let gpu = target("gpu").unwrap();
+        assert_eq!(
+            (gpu.url.as_str(), gpu.token.as_deref()),
+            ("wss://gpu.example.com/api/chat?voice_prompt=NATM1.pt&text_prompt=Hi", Some("abc"))
+        );
+        assert!(target("gone").unwrap_err().contains("is gone"));
+    }
+
+    #[test]
+    fn phases_serialize_for_the_page() {
+        let live = serde_json::to_value(Phase::Live { level: 0.5, speaking: true, said: "Hi".into() }).unwrap();
+        assert_eq!(live, json!({ "phase": "live", "level": 0.5, "speaking": true, "said": "Hi" }));
+        assert_eq!(serde_json::to_value(Phase::Connecting).unwrap(), json!({ "phase": "connecting" }));
+        let starting = Phase::Starting { line: "Fetching 4 files".into() };
+        assert_eq!(serde_json::to_value(starting).unwrap(), json!({ "phase": "starting", "line": "Fetching 4 files" }));
+    }
+}

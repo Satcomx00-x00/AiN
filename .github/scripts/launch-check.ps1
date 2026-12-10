@@ -1,6 +1,6 @@
 # Starts the installed app on Windows and checks that it comes up for real:
 #   - the process starts and stays alive;
-#   - it shows a visible top-level window, which proves WebView2 loaded and the frontend ran.
+#   - it shows a visible top-level window: the island reached the screen.
 # Writes the app's windows (with their sizes) and a screenshot to OUT, for the workflow to upload.
 #
 # Usage: launch-check.ps1 -App <path to AiN.exe> [-Out launch-check] [-Wait 60] [-Stay 10]
@@ -62,7 +62,7 @@ for ($i = 0; $i -lt $Wait; $i++) {
   if ($windows.Count -gt 0) { break }
   Start-Sleep -Seconds 1
 }
-if ($windows.Count -eq 0) { Fail "no visible window after ${Wait}s: the web view or the frontend didn't start" }
+if ($windows.Count -eq 0) { Fail "no visible window after ${Wait}s: the island didn't open" }
 Write-Output "The app shows its windows: $($windows -join ', ')"
 
 # Let it run: a few beats of every widget, against the system as it is.

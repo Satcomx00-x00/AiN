@@ -10,7 +10,8 @@ system stats, clipboard history and more, then folds back when you leave.
 [![CI](https://github.com/Satcomx00-x00/AiN/actions/workflows/ci.yml/badge.svg)](https://github.com/Satcomx00-x00/AiN/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Satcomx00-x00/AiN?include_prereleases&sort=semver)](https://github.com/Satcomx00-x00/AiN/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-native-DEA584?logo=rust&logoColor=white)
+![GPUI](https://img.shields.io/badge/UI-GPUI-7C3AED)
 
 <img src="img/now-playing.png" alt="The island unfolded on the Now playing tab" width="720">
 
@@ -94,8 +95,7 @@ Changes apply immediately and are saved automatically.
 
 ## Features
 
-Everything below is **built in**: it comes with the app, nothing to install. [Plugins](#plugins) made by others
-add to it, from the community store.
+Everything below is **built in**: it comes with the app, nothing to install.
 
 ✅ works · ⚠️ works, with the limit noted · — doesn't apply
 
@@ -159,18 +159,7 @@ desktop asks once to allow them, then keeps them in its own keyboard settings, w
 
 ### Plugins
 
-The app can load widgets, startup animations and pill styles from a plugins folder (**Settings → Plugins**), on
-every OS. None ship with it: install them from the **community store** at the bottom of that page, or drop a file
-in the folder yourself.
-
-The store is [`store.yaml`](https://github.com/Satcomx00-x00/AiN/blob/store/store.yaml) on the `store` branch, read
-over the internet, so new plugins show up without a new release. Other stores (a fork's, a company's) can be added next to it, in
-**Settings → Plugins** ([more stores](docs/plugins.md#more-stores)). To write one, start from the
-[`plugin-template`](https://github.com/Satcomx00-x00/AiN/tree/plugin-template) branch (a clock), or
-[`plugin-template-calendar`](https://github.com/Satcomx00-x00/AiN/tree/plugin-template-calendar) for one that signs in
-to an online account (Google Calendar), read
-[writing a plugin](docs/plugins.md) and the examples in `ain/examples/plugins/`, then open a pull request against
-the `store` branch to list it.
+Third-party plugins and the plugin store are suspended for now: the native app ships its built-in widgets only.
 
 ## Shortcuts
 
@@ -196,7 +185,7 @@ Every build is x64. Pick one way to install:
 
 | Way | Windows | Linux |
 | --- | --- | --- |
-| [Releases](https://github.com/Satcomx00-x00/AiN/releases) | `.msi`, or NSIS `-setup.exe` (per-user, no admin) | `.deb`, `.rpm`, `.AppImage` |
+| [Releases](https://github.com/Satcomx00-x00/AiN/releases) | NSIS `-setup.exe` (per-user, no admin) | `.deb`, `.rpm`, `.AppImage` |
 | npm / bun ([details](npm/README.md)) | `@satcomx00/ain` | `@satcomx00/ain` (AppImage), or `@satcomx00/ain-fedora43` / `-fedora44` |
 
 ```sh
@@ -216,11 +205,11 @@ refuses to start when an installer already put AiN on the machine.
 
 | Install | Needs |
 | --- | --- |
-| Windows (any) | Windows 10 or 11 x64, and [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) (built into Windows 11 and up-to-date Windows 10; the installers fetch it if missing, the npm package doesn't) |
-| `.deb` | Ubuntu 24.04+ or Debian 13+ (built on Ubuntu 24.04). `apt install ./AiN_*.deb` pulls WebKitGTK 4.1, GTK 3 and `libgtk-layer-shell0` |
-| `.rpm` | Fedora 40+ or another rpm distro of the same age. `dnf install ./AiN-*.rpm` pulls `webkit2gtk4.1`, `gtk-layer-shell` and `libayatana-appindicator-gtk3` |
-| `.AppImage`, `@satcomx00/ain-linux-x64` | Any distro with glibc 2.39+ (Ubuntu 24.04, Fedora 40, Debian 13 or newer). It carries WebKitGTK; it needs FUSE 2 (`libfuse2t64` on Ubuntu/Debian, `fuse-libs` on Fedora) and `gtk-layer-shell` |
-| `@satcomx00/ain-fedora43`, `@satcomx00/ain-fedora44` | That Fedora release, with: `sudo dnf install webkit2gtk4.1 gtk-layer-shell libayatana-appindicator-gtk3 alsa-lib` |
+| Windows (any) | Windows 10 or 11 x64 |
+| `.deb` | Ubuntu 24.04+ or Debian 13+ (built on Ubuntu 24.04), installed with `apt install ./<file>.deb` |
+| `.rpm` | Fedora 40+ or another rpm distro of the same age. `dnf install ./ain-*.rpm` pulls the libraries the app links (ALSA, PipeWire, xkbcommon, Vulkan, fontconfig…) |
+| `.AppImage`, `@satcomx00/ain-linux-x64` | Any distro with glibc 2.39+ (Ubuntu 24.04, Fedora 40, Debian 13 or newer), a Vulkan driver, and FUSE 2 (`libfuse2t64` on Ubuntu/Debian, `fuse-libs` on Fedora) |
+| `@satcomx00/ain-fedora43`, `@satcomx00/ain-fedora44` | That Fedora release. A Workstation install has the libraries the app links; on a minimal one: `sudo dnf install alsa-lib pipewire-libs libxkbcommon-x11 libxcb libwayland-client vulkan-loader fontconfig freetype` |
 | npm / bun (all) | Node.js 18+ or Bun, for the `ain` command |
 
 On Linux, the tray icon needs a tray: GNOME shows it only with the
@@ -229,7 +218,7 @@ What dictation, the clipboard picker and read aloud need on top is [below](#perm
 
 > [!IMPORTANT]
 > Up to v0.1.2 the app was called **widget**. AiN installs as a new app: quit the old one, start AiN once (it brings
-> over your settings, plugins, downloaded speech models and launch-at-login choice), then uninstall **widget**.
+> over your settings, downloaded speech models and launch-at-login choice), then uninstall **widget**.
 
 ### Permissions and helper tools
 
@@ -250,60 +239,55 @@ See [docs/offline.md](docs/offline.md): servers with a self-signed or internal c
 
 ## Development
 
-Requirements: [Bun](https://bun.sh) 1.3+, Rust stable, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS
-(on Debian/Ubuntu: `.github/scripts/linux-deps.sh`; on Fedora: `.github/scripts/fedora-deps.sh`).
+AiN is a native Rust app drawn with [GPUI](https://www.gpui.rs/) through [GPUI Kit](https://gpui-kit.com/), in a Cargo
+workspace at the repository root.
+
+Requirements: Rust (the version and components in `rust-toolchain.toml`, which `rustup` installs by itself), CMake and
+a C++ compiler (libopus and llama.cpp are built from source), clang (for the bindings to llama.cpp), and on Linux the
+system libraries in `.github/scripts/linux-deps.sh` (Debian/Ubuntu) or `.github/scripts/fedora-deps.sh` (Fedora).
+[Bun](https://bun.sh) 1.3+ is only for the repository's tooling: commitlint, the VM tests, the npm packages.
 
 On Fedora, the system libraries to build the app are:
 
 ```sh
-sudo dnf install gcc-c++ cmake pkgconf-pkg-config clang clang-devel \
-    webkit2gtk4.1-devel gtk3-devel gtk-layer-shell-devel \
-    libayatana-appindicator-gtk3-devel librsvg2-devel openssl-devel \
-    alsa-lib-devel libxdo-devel dbus-devel pipewire-devel wayland-devel \
-    mesa-libgbm-devel mesa-libEGL-devel libxcb-devel libXrandr-devel file patchelf
+sudo dnf install gcc-c++ cmake pkgconf-pkg-config clang clang-devel openssl-devel \
+    alsa-lib-devel dbus-devel pipewire-devel wayland-devel mesa-libgbm-devel mesa-libEGL-devel \
+    libxcb-devel libXrandr-devel libX11-devel libX11-xcb libxkbcommon-devel libxkbcommon-x11-devel \
+    fontconfig-devel freetype-devel vulkan-loader-devel file patchelf
 ```
 
 `fedora-deps.sh` installs these plus what CI needs to package the `.rpm` and launch-check it (`rpm-build`, Xvfb, …);
 keep the two in step.
 
-The build needs no network beyond the package registries (npm, crates.io): sherpa-onnx's prebuilt
-libraries for Linux x64 are in the repository, in `ain/src-tauri/vendor/sherpa-onnx`, where its build
-script reads them (`SHERPA_ONNX_ARCHIVE_DIR` in `ain/src-tauri/.cargo/config.toml`). Windows' archive
-is over GitHub's 100 MB file limit: put it in that folder before building
-(`.github/scripts/sherpa-onnx-windows.sh` fetches it and checks it against `SHA256SUMS`).
+The build needs no network beyond the crate registry (crates.io): sherpa-onnx's prebuilt libraries for Linux x64 are
+in the repository, in `vendor/sherpa-onnx`, where its build script reads them (`SHERPA_ONNX_ARCHIVE_DIR` in
+`.cargo/config.toml`). Windows' archive is over GitHub's 100 MB file limit: put it in that folder before building
+(`bun scripts/sherpa-onnx-windows.ts`, or `.github/scripts/sherpa-onnx-windows.sh` from Git Bash, fetches it and checks
+it against `SHA256SUMS`; `make` does it for you).
 
 ```sh
-cd ain
-bun install
-bun run tauri dev      # run the app
-bun run typecheck      # tsc
-bun run test           # unit and integration tests (vitest)
-bun run tauri build    # local bundle
+cargo run -p ain                                    # run the app (or: make)
+cargo test --workspace                              # every test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+cargo packager --release                            # installers, from crates/ain (needs cargo-packager)
 ```
 
-Tests:
+`make` wraps these (`make run`, `make release`, `make test`, `make check`): see the [`Makefile`](Makefile).
 
-| Command | What it runs |
+To try a build beside an installed AiN without touching its settings:
+
+| Variable | What it does |
 | --- | --- |
-| `bun run test` | Unit tests next to the code (`src/**/*.test.ts`), plus the integration flows in `src/integration`: the real island and settings page on fake system services |
-| `bun run test:coverage` | The same, with a coverage report in `coverage/`; fails below 100% |
-| `bun run test:e2e` | End-to-end tests in Chromium (`e2e/`): the island, settings, clipboard popup and capture editor on the dev server, with real layout, pointer and animations |
-| `bun run test:smoke` | Smoke tests (`smoke/`): builds, then opens each window of the production build with a stand-in for the Tauri backend |
-| `bun run screenshots` | Retakes the README's pictures of the pill styles, sizes, startup animation and appearance settings (`screenshots/`), into `img/` |
+| `AIN_HOME=<folder>` | Keeps settings and data under that folder instead of the system's |
+| `AIN_ISLAND_TOP=<px>` | Puts the island that much lower on the screen |
+| `AIN_TRY_COMMAND=<id>` | Runs a shortcut command (e.g. `clipboard.history`) two seconds after start |
+| `AIN_TRY_SETTINGS=<place>` | Opens the settings window at a place (e.g. `notifications`, `widgets:clock`) two seconds after start |
+| `AIN_TRY_NOTIFICATION=1` | Shows the sample notification of Settings → Notifications three seconds after start |
+| `AIN_TRY_TAB=<id>` | Opens the island on a widget's tab (e.g. `clock`, or `more` for the More list) after start, and keeps it open whatever the pointer does |
 
-The browser tests run in Chromium (the engine of Windows' WebView2) and WebKit (the engine of Linux's
-WebKitGTK). Install them once: `bunx playwright install chromium webkit`.
-
-The whole strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43 and 44, all x64), is in
+The whole test strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43 and 44, all x64), is in
 [docs/testing.md](docs/testing.md).
-
-Rust checks (from `ain/src-tauri`):
-
-```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test             # also regenerates the TypeScript bindings: commit them
-```
 
 How the code is organized, and how to add a feature: [docs/architecture.md](docs/architecture.md).
 Every built-in URL and folder can be overridden by an `AIN_*` environment variable: [docs/configuration.md](docs/configuration.md).
@@ -312,14 +296,13 @@ Every built-in URL and folder can be overridden by an `AIN_*` environment variab
 
 | Path | Content |
 | --- | --- |
-| `ain/src/sdk/` | The plugin API, shared by built-in features and third-party plugins |
-| `ain/src/shell/` | The app itself: island host, layout, settings, shortcuts and each window's entry point |
-| `ain/src/features/` | One folder per feature (UI side), each with its generated `bindings.ts` |
-| `ain/src-tauri/src/manifest.rs` | Every IPC command and event, listed once |
-| `ain/src-tauri/src/shell/` | Native side of the app: island window, popup, capture, settings, tray, plugin folder |
-| `ain/src-tauri/src/features/` | Native side of each feature, with one backend per OS (`windows.rs`, `linux.rs`) |
-| `ain/src-tauri/vendor/sherpa-onnx/` | sherpa-onnx's prebuilt static libraries, as published upstream, with their `SHA256SUMS` |
-| `ain/examples/plugins/` | Example third-party plugins: a widget, a startup animation, a pill style |
+| `crates/ain-core/` | What AiN does without a window: each feature with one backend per OS (`windows.rs`, `linux.rs`), settings, secrets, AI providers, screen captures, updates |
+| `crates/ain/` | The app: the island and its window on each platform, the widgets, the Settings window, the tray icon and global shortcuts; packaging metadata in its `Cargo.toml` |
+| `vendor/sherpa-onnx/` | sherpa-onnx's prebuilt static libraries, as published upstream, with their `SHA256SUMS` |
+| `npm/` | The npm packages (`@satcomx00/ain` and one per platform), built from a release's binaries: [docs/npm.md](docs/npm.md) |
+| `vmtest/` | The app on real Fedora desktops, in Proxmox VMs (see its README) |
+| `scripts/` | Helpers: the commit-msg hook's linter, fetching sherpa-onnx's Windows archive, building the PersonaPlex wheel |
+| `package.json` (`ain-tools`) | Repository tooling only: commitlint and the VM test runner |
 | `cliff.toml` | [git-cliff](https://git-cliff.org) changelog configuration |
 | `.github/workflows/` | CI and release pipelines |
 
@@ -335,6 +318,7 @@ They are linted in CI, and for pull requests the title is linted too, since it b
 
 ```sh
 prek install --prepare-hooks
+bun install        # commitlint, for the commit-msg hook
 ```
 
 Hooks only run where the change is, and keep the slow ones for `git push`:
@@ -342,8 +326,8 @@ Hooks only run where the change is, and keep the slow ones for `git push`:
 | | Every commit (staged files) | Every push (files in the pushed commits) |
 | --- | --- | --- |
 | Anywhere | whitespace, line endings, large files, merge markers, private keys, secrets (gitleaks), spelling (typos) | |
-| `ain/src` | `tsc` | the Vitest tests that import what changed |
-| `ain/src-tauri` | `cargo fmt` (fixes) | `cargo clippy`, `cargo test` (which also regenerates the bindings) |
+| `crates` | `cargo fmt` (fixes) | `cargo clippy`, `cargo test` |
+| `vmtest` | `tsc` | |
 | `.github/workflows` | actionlint, zizmor | |
 | Commit message | commitlint | |
 
@@ -355,22 +339,30 @@ To skip one hook once: `PREK_SKIP=cargo-test git push`. Configuration: [`prek.to
 
 Every push to `main` and every pull request runs:
 
-- commit message linting (commitlint)
-- frontend: typecheck, unit and integration tests, production build
-- browser tests: end-to-end tests and smoke tests of the production build, in Chromium and WebKit
-- Rust: `rustfmt`, then `clippy -D warnings` and `cargo test` on Linux and Windows (x64), and a check that the
-  committed TypeScript bindings match the Rust code
-- an AppImage build, uploaded as a workflow artifact, then launched on a virtual display: it must start, lay out its
-  window and keep running (`.github/scripts/launch-check.sh`)
+- commit message linting (commitlint) and the repository's hooks (prek)
+- `rustfmt`, then `clippy -D warnings` and `cargo test` with coverage on Linux and Windows (x64)
+- the tests again on Fedora 43 and 44, in containers, against their own libraries; the `.rpm` built, installed with
+  `dnf` and the installed app launched there
+- the packaged app installed and launched on Windows (NSIS installer), and an AppImage built, uploaded as a workflow
+  artifact and launched on a virtual display: each must start, show its window and keep running
+  (`.github/scripts/launch-check*`)
+- the npm packages built from stand-in binaries, installed from their tarballs and run
+- the checker of the update manifest, against signed fixtures
 
-Releases are continuous: every green CI run on `main` (a merged pull request, a push) can cut one.
+The whole strategy is in [docs/testing.md](docs/testing.md).
+
+Releases are continuous: every green CI run on `main` (a merged pull request, a push) can cut one. Pull requests
+never release: only CI runs of pushes to this repository's `main` are considered.
 
 1. git-cliff reads the Conventional Commits since the last tag. Only `feat`, `fix`, `perf` and breaking changes
    (`feat!:`, `BREAKING CHANGE:`) release; `docs`, `ci`, `chore`, `refactor`, `test`… wait for the next one.
 2. It derives the bump (pre-1.0: a feature or a breaking change bumps the minor, anything else the patch), updates
-   `package.json`, `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and pushes the tag.
-3. The app is built for Windows and Linux (x64).
-4. The release is published with the changelog section as its notes.
+   the workspace version in `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and pushes
+   the tag.
+3. The app is built and packaged for Windows and Linux (x64) with `cargo packager` (plus an `.rpm`), each installer
+   signed for the updater.
+4. The release is published with the changelog section as its notes and its update manifest (`latest.json`, see
+   [docs/updates.md](docs/updates.md)); then, when npm publishing is on, the npm packages ([docs/npm.md](docs/npm.md)).
 
 Commits merged while CI runs are released together, by the run of the newest one. To release anyway, or to pick
 the bump (`major` for 1.0.0), use **Actions → Release → Run workflow** on `main`: CI then runs first, as a gate.

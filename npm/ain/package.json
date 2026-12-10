@@ -9,7 +9,7 @@
     "url": "git+https://github.com/Satcomx00-x00/AiN.git",
     "directory": "npm/ain"
   },
-  "keywords": ["desktop", "widget", "dynamic-island", "tauri"],
+  "keywords": ["desktop", "widget", "dynamic-island", "gpui"],
   "type": "module",
   "bin": {
     "ain": "bin/ain.js"

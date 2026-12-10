@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Tests check-update-manifest.py against the signed fixtures of the updater's Rust tests: it must
+# Tests check-update-manifest.py against fixtures signed with a test-only key: it must
 # accept a good manifest and reject a tampered file, a missing one and a missing platform.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-fixtures="$here/../../ain/src-tauri/tests/fixtures/updater"
+fixtures="$here/../../crates/ain-core/tests/fixtures/updater"
 # PYTHON: an interpreter with the `cryptography` package.
 check() { "${PYTHON:-python3}" "$here/check-update-manifest.py" "$@" > /dev/null; }
 work="$(mktemp -d)"
@@ -48,3 +48,9 @@ manifest 1.0.0 update.bin
 printf 'x' >> "$work/update.bin"
 expect_fail "$work/latest.json" "$work" "$fixtures/test.key.pub" 1.0.0 test-x86_64
 echo "ok  rejects a tampered file"
+
+# The app's own key, read from its source: the release's files aren't signed with the test key.
+manifest 1.0.0 update.bin
+cp "$fixtures/update.bin" "$work/update.bin"
+expect_fail "$work/latest.json" "$work" "$here/../../crates/ain-core/src/updater.rs" 1.0.0 test-x86_64
+echo "ok  reads the app's key from its source (and refuses the test key's signature with it)"

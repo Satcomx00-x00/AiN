@@ -1,0 +1,4 @@
+[toolchain]
+channel = "1.100.1"
+# What the hooks and CI run besides the compiler: cargo fmt, cargo clippy, cargo llvm-cov.
+components = ["rustfmt", "clippy", "llvm-tools-preview"]

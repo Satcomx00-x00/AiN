@@ -7,15 +7,16 @@ Fails unless `latest.json`:
 - points each entry at a file of the release (found in the assets folder);
 - carries, for each, a signature that verifies against the app's public key.
 
-Signatures are minisign's (what `tauri signer` makes), base64-encoded once more by Tauri.
+Signatures are minisign's (what `cargo packager signer` makes), base64-encoded once more.
 
-Entries point at a file either by name (`…/releases/download/<tag>/<name>`) or, as tauri-action
-writes them when uploading to a draft, by asset id
-(`https://api.github.com/repos/<owner>/<repo>/releases/assets/<id>`, which the updater downloads
-with `Accept: application/octet-stream`). For those, set ASSET_IDS to a JSON file mapping each
-asset id to its file name.
+Entries point at a file either by name (`…/releases/download/<tag>/<name>`) or by asset id
+(`https://api.github.com/repos/<owner>/<repo>/releases/assets/<id>`). For those, set ASSET_IDS to
+a JSON file mapping each asset id to its file name.
 
-Usage: check-update-manifest.py MANIFEST ASSETS_DIR PUBKEY_FILE_OR_TAURI_CONF VERSION PLATFORM...
+The public key is read from a file holding it alone, or from the app's source
+(`crates/ain-core/src/updater.rs`, its `PUBLIC_KEY`).
+
+Usage: check-update-manifest.py MANIFEST ASSETS_DIR PUBKEY_FILE_OR_UPDATER_RS VERSION PLATFORM...
 Needs the `cryptography` package.
 """
 
@@ -33,7 +34,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 def lines(tauri_b64: str) -> list[str]:
-    """A Tauri key or signature: base64 of minisign's text file."""
+    """A key or signature as the app takes them: base64 of minisign's text file."""
     return base64.b64decode(tauri_b64).decode().splitlines()
 
 
@@ -69,8 +70,11 @@ def file_name(url: str, asset_ids: dict[str, str]) -> str | None:
 
 def load_pubkey(path: Path) -> str:
     text = path.read_text().strip()
-    if path.suffix == ".json":
-        return json.loads(text)["plugins"]["updater"]["pubkey"]
+    if path.suffix == ".rs":
+        found = re.search(r'PUBLIC_KEY: &str\s*=\s*"([A-Za-z0-9+/=]+)"', text)
+        if not found:
+            raise ValueError(f"no PUBLIC_KEY in {path}")
+        return found.group(1)
     return text
 
 

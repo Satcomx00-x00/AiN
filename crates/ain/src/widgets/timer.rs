@@ -1,0 +1,380 @@
+//! A countdown: a ring that fills as time runs out, start/pause, reset, presets and "+1m".
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_kit::{
+    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
+};
+
+use crate::{
+    app::Ain,
+    draw,
+    options::{Field, Kind},
+    ui::{self, Look, mix},
+    widget::{Glance, Meta, Tick, Tone, Widget, mount},
+};
+
+pub const META: Meta = Meta {
+    glance: true,
+    tab: true,
+    options: &[Field::new(
+        "minutes",
+        "Starting duration",
+        Kind::Number { default: 5.0, min: 1.0, max: 180.0, step: 1.0, unit: "min", boxed: false },
+    )],
+    ..Meta::new(
+        "timer",
+        "Timer",
+        "A countdown.",
+        r#"<circle cx="8" cy="9" r="5.25"/><path d="M8 9V6.5M6.5 1.75h3M12.25 4.25l1-1"/>"#,
+        |cx| {
+            mount(cx, |cx| {
+                let minutes = cx.global::<Ain>().settings.number(META.id, "minutes", 5.0);
+                let minutes = if minutes.is_finite() { minutes.clamp(1.0, 180.0).round() as u64 } else { 5 };
+                Timer { state: State::Idle { duration: minutes * MIN } }
+            })
+        },
+    )
+};
+
+/// One minute, in milliseconds like every duration here.
+const MIN: u64 = 60_000;
+/// The longest countdown: a day.
+const MAX: u64 = 24 * 60 * MIN;
+/// Durations offered as chips, in minutes.
+const PRESETS: [u64; 4] = [1, 5, 10, 25];
+/// The ring's width and height.
+const RING: f32 = 84.0;
+
+const PLAY: &str =
+    r#"<path d="M5.25 3.4v9.2a.6.6 0 0 0 .9.5l7.3-4.6a.6.6 0 0 0 0-1L6.15 2.9a.6.6 0 0 0-.9.5z" fill="currentColor" stroke="none"/>"#;
+const PAUSE: &str = r#"<path d="M5.5 3.5v9M10.5 3.5v9" stroke-width="2.25"/>"#;
+const RESET: &str = r#"<path d="M3.25 8a4.75 4.75 0 1 0 1.4-3.36M3.25 2.75v2.5h2.5"/>"#;
+const CHECK: &str = r#"<path d="M3.5 8.5l3 3 6-7" stroke-width="2"/>"#;
+
+/// Where the countdown stands. Durations are in milliseconds, instants in Unix milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Ready to count `duration` down.
+    Idle {
+        duration: u64,
+    },
+    Running {
+        duration: u64,
+        ends_at: u64,
+    },
+    Paused {
+        duration: u64,
+        left: u64,
+    },
+    /// Time is up, until dismissed.
+    Done {
+        duration: u64,
+    },
+}
+
+impl State {
+    /// The whole countdown, as the ring's caption shows it.
+    pub fn duration(self) -> u64 {
+        match self {
+            Self::Idle { duration } | Self::Running { duration, .. } | Self::Paused { duration, .. } | Self::Done { duration } => duration,
+        }
+    }
+}
+
+/// Time left to count.
+pub fn remaining(state: State, now: u64) -> u64 {
+    match state {
+        State::Running { ends_at, .. } => ends_at.saturating_sub(now),
+        State::Paused { left, .. } => left,
+        State::Idle { duration } => duration,
+        State::Done { .. } => 0,
+    }
+}
+
+/// How much of the countdown has gone by, 0–1.
+pub fn progress(state: State, now: u64) -> f32 {
+    match state {
+        State::Done { .. } => 1.0,
+        _ if state.duration() == 0 => 0.0,
+        _ => 1.0 - remaining(state, now) as f32 / state.duration() as f32,
+    }
+}
+
+/// A running countdown that reached its end is done.
+pub fn settle(state: State, now: u64) -> State {
+    match state {
+        State::Running { duration, ends_at } if ends_at <= now => State::Done { duration },
+        _ => state,
+    }
+}
+
+/// What the main button does: start, pause, resume, or dismiss a finished countdown.
+pub fn toggle(state: State, now: u64) -> State {
+    match state {
+        State::Idle { duration } if duration > 0 => State::Running { duration, ends_at: now + duration },
+        State::Idle { .. } => state,
+        State::Paused { duration, left } => State::Running { duration, ends_at: now + left },
+        State::Running { duration, .. } => State::Paused { duration, left: remaining(state, now) },
+        State::Done { duration } => State::Idle { duration },
+    }
+}
+
+/// Adds `ms` to the countdown, whatever it is doing; never more than a day is left to count.
+pub fn add(state: State, ms: u64, now: u64) -> State {
+    match state {
+        State::Idle { duration } => State::Idle { duration: (duration + ms).min(MAX) },
+        State::Running { duration, ends_at } => State::Running { duration: duration + ms, ends_at: (ends_at + ms).min(now + MAX) },
+        State::Paused { duration, left } => State::Paused { duration: duration + ms, left: (left + ms).min(MAX) },
+        State::Done { .. } => State::Idle { duration: ms },
+    }
+}
+
+/// A duration as "m:ss" or "h:mm:ss", a started second counting as a whole one.
+pub fn fmt(ms: u64) -> String {
+    let total = ms.div_ceil(1000);
+    let (hours, minutes, seconds) = (total / 3600, (total % 3600) / 60, total % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
+/// What the pill says: nothing while idle, the time left with a ring otherwise.
+pub fn glance_of(state: State, now: u64) -> Option<Glance> {
+    match state {
+        State::Idle { .. } => None,
+        State::Done { .. } => Some(Glance { progress: Some(1.0), tone: Some(Tone::Alert), ..Glance::text("Done") }),
+        State::Paused { left, .. } => {
+            Some(Glance { progress: Some(progress(state, now)), tone: Some(Tone::Muted), ..Glance::text(fmt(left)) })
+        }
+        State::Running { .. } => Some(Glance { progress: Some(progress(state, now)), ..Glance::text(fmt(remaining(state, now))) }),
+    }
+}
+
+/// The big text inside the ring.
+pub fn time_text(state: State, now: u64) -> String {
+    if matches!(state, State::Done { .. }) { "Done".into() } else { fmt(remaining(state, now)) }
+}
+
+/// The caption under it.
+pub fn sub_text(state: State) -> String {
+    match state {
+        State::Idle { .. } => "ready".into(),
+        State::Done { duration } => format!("{} up", fmt(duration)),
+        _ => format!("of {}", fmt(state.duration())),
+    }
+}
+
+/// The main button's icon: what a click would do.
+fn main_icon(state: State) -> &'static str {
+    match state {
+        State::Idle { .. } | State::Paused { .. } => PLAY,
+        State::Running { .. } => PAUSE,
+        State::Done { .. } => CHECK,
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+pub struct Timer {
+    state: State,
+}
+
+impl Timer {
+    fn set(&mut self, next: State, cx: &mut Context<Self>) {
+        self.state = next;
+        cx.notify();
+    }
+}
+
+impl Widget for Timer {
+    fn glance(&self, now: u64, _: &App) -> Option<Glance> {
+        // Settled here too: the pill may ask between two beats.
+        glance_of(settle(self.state, now), now)
+    }
+
+    fn tick(&mut self, tick: Tick, cx: &mut Context<Self>) {
+        self.state = settle(self.state, tick.now);
+        if tick.visible {
+            cx.notify();
+        }
+    }
+}
+
+/// A pill-shaped choice under the main buttons; `pressed` marks the one in effect.
+fn chip(id: (&'static str, u64), label: String, pressed: bool, look: &Look) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let (hover, fg) = (look.hover, look.fg);
+    let chip =
+        ui::button(id, look).h(px(28.0)).px(px(12.0)).py(px(0.0)).rounded_full().text_size(px(12.0)).child(SharedString::from(label));
+    if pressed {
+        chip.bg(look.accent_soft).text_color(mix(look.palette.fg, look.palette.accent, 0.35)).hover(|chip| chip)
+    } else {
+        chip.bg(look.faint).text_color(look.muted).hover(move |chip| chip.bg(hover).text_color(fg))
+    }
+}
+
+impl Render for Timer {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let now = now_ms();
+        self.state = settle(self.state, now);
+        let state = self.state;
+        let idle = matches!(state, State::Idle { .. });
+
+        let fill = match state {
+            State::Paused { .. } => look.muted,
+            State::Done { .. } => look.done,
+            _ => look.accent,
+        };
+        let ring = div().relative().size(px(RING)).flex_none().child(draw::ring(progress(state, now), RING, 5.0, look.track, fill)).child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(19.0))
+                        .line_height(px(22.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(look.fg)
+                        .child(SharedString::from(time_text(state, now))),
+                )
+                .child(div().text_size(px(10.5)).line_height(px(13.0)).text_color(look.muted).child(SharedString::from(sub_text(state)))),
+        );
+
+        // The main button is the accent color when a click starts the countdown, quiet while it
+        // runs, and the "done" color when time is up.
+        let main = ui::round_button("main", 44.0, &look);
+        let main = match state {
+            State::Running { .. } => main.bg(look.hover).child(ui::icon(main_icon(state)).size(px(16.0)).text_color(look.fg)),
+            State::Done { .. } => {
+                main.bg(look.done).hover(|main| main).child(ui::icon(main_icon(state)).size(px(16.0)).text_color(look.on_accent))
+            }
+            _ => {
+                let lit = mix(0xffffff, look.palette.accent, 0.2);
+                main.bg(look.accent)
+                    .hover(move |main| main.bg(lit))
+                    .child(ui::icon(main_icon(state)).size(px(16.0)).text_color(look.on_accent))
+            }
+        }
+        .on_click(cx.listener(|timer, _, _, cx| timer.set(toggle(timer.state, now_ms()), cx)));
+
+        // Reset has nothing to do while the countdown is ready: it is dimmed and takes no click.
+        let reset = ui::round_button("reset", 36.0, &look).child(ui::icon(RESET).size(px(16.0)).text_color(look.fg));
+        let reset = if idle {
+            reset.opacity(0.35).cursor_default().hover(|reset| reset)
+        } else {
+            reset.on_click(cx.listener(|timer, _, _, cx| timer.set(State::Idle { duration: timer.state.duration() }, cx)))
+        };
+
+        let presets = PRESETS.into_iter().map(|minutes| {
+            chip(("preset", minutes), format!("{minutes}m"), state == State::Idle { duration: minutes * MIN }, &look)
+                .on_click(cx.listener(move |timer, _, _, cx| timer.set(State::Idle { duration: minutes * MIN }, cx)))
+        });
+        let plus = chip(("plus", 1), "+1m".into(), false, &look)
+            .on_click(cx.listener(|timer, _, _, cx| timer.set(add(timer.state, MIN, now_ms()), cx)));
+
+        div().flex().items_center().gap(px(16.0)).child(ring).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(div().flex().items_center().gap(px(6.0)).child(main).child(reset))
+                .child(div().flex().flex_wrap().items_center().gap(px(6.0)).children(presets).child(plus)),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_000_000;
+
+    #[test]
+    fn has_nothing_left_once_done_and_no_progress_without_a_duration() {
+        assert_eq!(remaining(State::Done { duration: MIN }, 0), 0);
+        assert_eq!(progress(State::Idle { duration: 0 }, 0), 0.0);
+        assert_eq!(progress(State::Done { duration: MIN }, 0), 1.0);
+        assert_eq!(progress(State::Running { duration: 4 * MIN, ends_at: NOW + 3 * MIN }, NOW), 0.25);
+    }
+
+    #[test]
+    fn goes_back_to_its_duration_when_a_finished_timer_is_dismissed() {
+        assert_eq!(toggle(State::Done { duration: MIN }, 0), State::Idle { duration: MIN });
+    }
+
+    #[test]
+    fn does_not_start_without_a_duration() {
+        assert_eq!(toggle(State::Idle { duration: 0 }, NOW), State::Idle { duration: 0 });
+    }
+
+    #[test]
+    fn adds_time_before_starting_and_while_paused_up_to_a_day() {
+        assert_eq!(add(State::Idle { duration: 5 * MIN }, MIN, 0), State::Idle { duration: 6 * MIN });
+        assert_eq!(add(State::Idle { duration: MAX }, MIN, 0), State::Idle { duration: MAX });
+        assert_eq!(add(State::Paused { duration: 5 * MIN, left: 2 * MIN }, MIN, 0), State::Paused { duration: 6 * MIN, left: 3 * MIN });
+        assert_eq!(
+            add(State::Running { duration: 5 * MIN, ends_at: NOW + 2 * MIN }, MIN, NOW),
+            State::Running { duration: 6 * MIN, ends_at: NOW + 3 * MIN }
+        );
+        assert_eq!(
+            add(State::Running { duration: MAX, ends_at: NOW + MAX }, MIN, NOW),
+            State::Running { duration: MAX + MIN, ends_at: NOW + MAX }
+        );
+        assert_eq!(add(State::Done { duration: 5 * MIN }, MIN, 0), State::Idle { duration: MIN });
+    }
+
+    #[test]
+    fn formats_a_duration_rounding_a_started_second_up() {
+        assert_eq!(fmt(0), "0:00");
+        assert_eq!(fmt(5 * MIN), "5:00");
+        assert_eq!(fmt(59_001), "1:00");
+        assert_eq!(fmt(61 * MIN + 5_000), "1:01:05");
+    }
+
+    #[test]
+    fn starts_ready_and_says_nothing_on_the_pill() {
+        let state = State::Idle { duration: 5 * MIN };
+        assert_eq!((time_text(state, NOW).as_str(), sub_text(state).as_str(), main_icon(state)), ("5:00", "ready", PLAY));
+        assert_eq!(glance_of(state, NOW), None);
+    }
+
+    #[test]
+    fn picks_a_preset_adds_a_minute_and_counts_down_once_started() {
+        let state = add(State::Idle { duration: 10 * MIN }, MIN, NOW);
+        assert_eq!(time_text(state, NOW), "11:00");
+        assert_ne!(state, State::Idle { duration: 10 * MIN });
+        let running = toggle(state, NOW);
+        assert_eq!((main_icon(running), sub_text(running).as_str()), (PAUSE, "of 11:00"));
+        let later = NOW + MIN;
+        assert_eq!(time_text(settle(running, later), later), "10:00");
+        assert_eq!(glance_of(running, later).map(|glance| (glance.text.to_string(), glance.tone)), Some(("10:00".into(), None)));
+        let paused = toggle(running, later);
+        assert_eq!(paused, State::Paused { duration: 11 * MIN, left: 10 * MIN });
+        assert_eq!((main_icon(paused), glance_of(paused, later).and_then(|glance| glance.tone)), (PLAY, Some(Tone::Muted)));
+        // Resuming counts what was left from now on.
+        assert_eq!(toggle(paused, later + 5 * MIN), State::Running { duration: 11 * MIN, ends_at: later + 15 * MIN });
+    }
+
+    #[test]
+    fn says_when_time_is_up() {
+        let running = toggle(State::Idle { duration: MIN }, NOW);
+        assert_eq!(settle(running, NOW + MIN - 1), running);
+        let done = settle(running, NOW + MIN);
+        assert_eq!(done, State::Done { duration: MIN });
+        assert_eq!((time_text(done, NOW + MIN).as_str(), sub_text(done).as_str(), main_icon(done)), ("Done", "1:00 up", CHECK));
+        let glance = glance_of(done, NOW + MIN);
+        assert_eq!(
+            glance.map(|glance| (glance.text.to_string(), glance.progress, glance.tone)),
+            Some(("Done".into(), Some(1.0), Some(Tone::Alert)))
+        );
+    }
+}
