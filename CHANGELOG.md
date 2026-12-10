@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.22.0](https://github.com/Satcomx00-x00/AiN/compare/v0.21.0..v0.22.0) - 2026-12-10
+
+### Features
+
+- [**breaking**] Rebuild AiN natively with GPUI ([#75](https://github.com/Satcomx00-x00/AiN/pull/75)) ([a3a7c3d](https://github.com/Satcomx00-x00/AiN/commit/a3a7c3d73afb33335220f4eb5a0a1d1e8d8f545b))
 ## [0.21.0](https://github.com/Satcomx00-x00/AiN/compare/v0.20.1..v0.21.0) - 2026-12-07
 
 ### Features

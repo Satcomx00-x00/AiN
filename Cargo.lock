@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "ain"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "ain-core",
  "async-channel",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "ain-core"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "agent-client-protocol",
  "arboard",
