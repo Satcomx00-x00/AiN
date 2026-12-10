@@ -5,7 +5,11 @@
 # interactive tests fail in confusing ways; this file says which piece is missing.
 
 ensure_app
-check E01 "GNOME runs a user shell (not the greeter)" 'pgrep -af "gnome-shell --mode=user" >/dev/null' "$(pgrep -af gnome-shell | head -2 | tr '\n' ' ')"
+# The desktop user's own shell: GNOME 50 starts it with --mode=user, GNOME 49 with no mode at all;
+# the greeter's runs as gdm, with --mode=gdm.
+check E01 "GNOME runs a user shell (not the greeter)" \
+  'pgrep -u "$(id -u)" -x gnome-shell >/dev/null && ! pgrep -u "$(id -u)" -af gnome-shell | grep -q -- "--mode=gdm"' \
+  "$(pgrep -af gnome-shell | head -2 | tr '\n' ' ')"
 check E02 "the Wayland socket exists" '[ -S "$XDG_RUNTIME_DIR/wayland-0" ]' "missing $XDG_RUNTIME_DIR/wayland-0"
 check E03 "XWayland is up and we can read it" 'xdotool getdisplaygeometry >/dev/null 2>&1' "$(xdotool getdisplaygeometry 2>&1)"
 mine=$(loginctl list-sessions --no-legend | awk -v u="$(id -u)" '$2 == u && $4 == "seat0" { print $1; exit }')
