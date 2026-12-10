@@ -9,7 +9,7 @@ start_app
 pid=$(app_pid)
 w=$(island)
 fold_island
-geom "$w"
+pill "$w"
 base_cx=$((X + WIDTH / 2))
 base_windows=$(window_count)
 resources "$pid"
@@ -45,11 +45,11 @@ metric S03 windows_end "$(window_count)"
 grew S04 "memory stays bounded over the soak" "$RSS_KB" "$rss0" $((256 * 1024))
 grew S04B "the app's whole cgroup stays bounded" "$CGROUP_MB" "$cg0" 512
 grew S05 "no file descriptor leak" "$FD_COUNT" "$fd0" 32
-grew S05B "no leaked WebKit process" "$PROCESS_COUNT" "$proc0" 4
+grew S05B "no leaked helper process" "$PROCESS_COUNT" "$proc0" 4
 grew S06 "no thread leak" "$THREAD_COUNT" "$th0" 16
 
 fold_island
-geom "$w"
+pill "$w"
 check S07 "the island is still centered" '[ $((X + WIDTH / 2 - SW / 2)) -ge -2 ] && [ $((X + WIDTH / 2 - SW / 2)) -le 2 ]' "x=$X w=$WIDTH"
 check S08 "the island keeps its centre" '[ $((X + WIDTH / 2)) -ge $((base_cx - 2)) ] && [ $((X + WIDTH / 2)) -le $((base_cx + 2)) ]' "before=${base_cx}px, now=$((X + WIDTH / 2))px (${WIDTH}px at $X)"
 check S09 "no window was left open" '[ "$(window_count)" -le "$base_windows" ]' "before=$base_windows now=$(window_count)"
@@ -59,6 +59,6 @@ check S11 "no panic or crash during the soak" '! grep -qiE "panicked at|segmenta
 
 # It still answers after the soak: a hover opens it, a click opens Settings.
 open_island || true
-check S12 "still opens on hover after the soak" 'is_open "$(island)"' "$(geom "$(island)" 2>/dev/null; echo "${WIDTH}x$HEIGHT")"
+check S12 "still opens on hover after the soak" 'is_open "$(island)"' "$(pill "$(island)" 2>/dev/null; echo "${WIDTH}x$HEIGHT")"
 fold_island
 shot stability

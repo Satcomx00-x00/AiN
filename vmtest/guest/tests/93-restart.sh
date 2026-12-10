@@ -16,7 +16,7 @@ for round in 1 2 3; do
   metric "S31-$round" restart_seconds "$elapsed"
   check "S30-$round" "restart $round brings the app back" 'app_alive' "$(app_log | tail -3 | tr '\n' ' ')"
   w=$(island)
-  geom "$w"
+  pill "$w"
   check "S32-$round" "restart $round comes back folded" '[ "$HEIGHT" -le 50 ]' "${WIDTH}x$HEIGHT"
   check "S33-$round" "restart $round is centered" '[ $((X + WIDTH / 2 - SW / 2)) -ge -2 ] && [ $((X + WIDTH / 2 - SW / 2)) -le 2 ]' "x=$X w=$WIDTH"
   check "S34-$round" "restart $round leaves one process" '[ "$(pgrep -fc "$BIN")" -le 1 ]' "processes: $(pgrep -fc "$BIN")"

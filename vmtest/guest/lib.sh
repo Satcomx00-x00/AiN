@@ -7,8 +7,13 @@
 #   LOOK <id> <what> [<shot>]     to be judged on a screenshot
 # and gets a screenshot of the VM's screen with `shot <name>`.
 #
-# AiN's island is an X11 window (XWayland) on GNOME, so xdotool can read it; the pointer and keys go
-# through ydotool (the kernel's uinput), as a real mouse and keyboard would.
+# AiN is an X11 client (XWayland) on GNOME, so xdotool can read its windows; the pointer and keys go
+# through uinput (guest/ain-pointer.c, ydotool), as a real mouse and keyboard would.
+#
+# The app is native (GPUI): its windows have no titles but Settings', so they are told apart by
+# what they are (`window_role`): the island's window is one fixed, see-through canvas at the top
+# centre of the screen whose input shape follows the pill; the popup, the toasts and the overlays
+# each have their own size and place.
 
 XDG_RUNTIME_DIR=/run/user/$(id -u)
 XAUTHORITY=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name ".mutter-Xwaylandauth.*" 2>/dev/null | head -1)
@@ -18,6 +23,10 @@ export XDG_RUNTIME_DIR XAUTHORITY WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 DBUS_SESS
 export YDOTOOL_SOCKET=$XDG_RUNTIME_DIR/.ydotool_socket
 BIN=~/vmtest/ain
 UNIT=vmtest-ain
+# The X11 class of every window of the app: its application id (`app_id` in the window options).
+# shellcheck disable=SC2034  # used by the tests
+APP_CLASS=dev.satcom.ain
+APP_CLASS_RE='^dev[.]satcom[.]ain$'
 read -r SW SH < <(xdotool getdisplaygeometry)
 
 # The Gtk clipboard helpers need PyGObject; a mise-installed python may lack it, the system one has it.
@@ -77,16 +86,44 @@ app_pid() { systemctl --user show -p MainPID --value "$UNIT" 2>/dev/null; }
 # What the app printed since it was last started.
 app_log() { journalctl --user --no-pager -o cat _SYSTEMD_INVOCATION_ID="$(systemctl --user show -p InvocationID --value "$UNIT")"; }
 
-# The island: the app's visible X11 window that isn't one of its other windows. A window can be
-# briefly unmapped while GNOME switches views (the overview hides it): wait a moment for it.
+# The sizes the app's windows are told apart by, in logical pixels (the test VMs' screens are not
+# scaled). Follow the source when it changes: the island's canvas (crates/ain/src/island/mod.rs
+# CANVAS; island/bubbles.rs widens it, up to the screen's width, for the bubbles beside the pill),
+# the open panel's width (geometry.rs EXPANDED), the popup (surfaces/popup.rs SIZE), the toasts'
+# window (surfaces/toasts.rs WIDTH).
+ISLAND_W=840 ISLAND_H=404 PANEL_W=420 POPUP_W=460 POPUP_H=440 TOASTS_W=324
+
+# app_xids: the app's visible X11 windows, whatever they are.
+app_xids() { xdotool search --onlyvisible --class "$APP_CLASS_RE" 2>/dev/null; }
+# wgeom WINDOW: sets WX WY WW WH to the window's own place and size on screen.
+wgeom() {
+  # shellcheck disable=SC2034  # xdotool's --shell output sets them all
+  local X Y WIDTH HEIGHT SCREEN WINDOW
+  [ -n "$1" ] || return 1
+  eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)" || return 1
+  [ -n "$WIDTH" ] || return 1
+  WX=$X WY=$Y WW=$WIDTH WH=$HEIGHT
+}
+# window_role WINDOW: what a window of the app is: island, settings, popup, toasts, cover (an
+# overlay over a whole screen or its work area: the zones picker, the capture editor) or other.
+window_role() {
+  local WX WY WW WH
+  wgeom "$1" || { echo gone; return 1; }
+  if [ "$(xdotool getwindowname "$1" 2>/dev/null)" = "AiN settings" ]; then echo settings
+  elif [ "$WW" -ge "$ISLAND_W" ] && [ "$WH" = "$ISLAND_H" ]; then echo island
+  elif [ "$WW" = "$POPUP_W" ] && [ "$WH" = "$POPUP_H" ]; then echo popup
+  elif [ "$WW" -ge $((SW - 2)) ] && [ "$WH" -ge $((SH * 3 / 4)) ]; then echo cover
+  elif [ "$WW" = "$TOASTS_W" ]; then echo toasts
+  else echo other; fi
+}
+
+# The island: the app's window that is its canvas. A window can be briefly unmapped while GNOME
+# switches views (the overview hides it): wait a moment for it.
 island() {
-  local w i name
+  local w i
   for i in 1 2 3 4 5; do
-    for w in $(xdotool search --onlyvisible --pid "$(app_pid)" 2>/dev/null); do
-      name=$(xdotool getwindowname "$w" 2>/dev/null)
-      case "$name" in "AiN settings" | "AiN notifications" | "AiN" | "AiN capture") continue ;; esac
-      echo "$w"
-      return 0
+    for w in $(app_xids); do
+      [ "$(window_role "$w")" = island ] && { echo "$w"; return 0; }
     done
     sleep 0.2
   done
@@ -109,26 +146,34 @@ leave_overview() {
   wait_for 5 '! overview_active'
 }
 
-# focus_island: makes the app window the active/focused one. GNOME doesn't always hand focus to
-# a window the runner's synthetic input created; an unfocused web view can keep drawing while
-# ignoring pointer events, so the click/hover never reaches its page.
-focus_island() {
-  local w
-  w=$(island) || return 1
-  # No --sync: mutter can ignore an activation for a skip-taskbar window, and xdotool would wait
-  # for the property forever. Set the X11 input focus too, so the web view is the focused client.
-  xdotool windowactivate "$w" 2>/dev/null || true
-  xdotool windowfocus "$w" 2>/dev/null || true
-}
-# Starts the app as the user's session would, and waits for the island to be laid out: folded to the
-# pill (before the frontend runs, the window has a default size).
+# Starts the app as the user's session would, and waits for the island to be laid out: its window
+# up, its input shaped to the folded pill. APP_ENV (an array of NAME=VALUE) is set for the app:
+# the development hooks of the README (AIN_TRY_COMMAND, AIN_TRY_TAB, AIN_TRY_SETTINGS…).
+APP_ENV=()
+#
+# The guests are meant to be offline (README), and the tests count on it: an install that can't
+# work must say why. On a network that does reach the internet the app is started as if it
+# didn't: every address it or the tools it runs (uv, pip) would fetch from is a closed local port,
+# so nothing is ever downloaded, an update, a model or PersonaPlex's gigabytes.
+NOWHERE=http://127.0.0.1:9
+OFFLINE_ENV=(
+  "AIN_GITHUB_URL=$NOWHERE" "AIN_GITHUB_RAW_URL=$NOWHERE" "AIN_STORE_URL=$NOWHERE/store.yaml" "AIN_HF_URL=$NOWHERE"
+  "AIN_TTS_MODELS_URL=$NOWHERE" "AIN_TORCH_INDEX_URL=$NOWHERE" "HF_ENDPOINT=$NOWHERE" "UV_INDEX_URL=$NOWHERE"
+  "UV_DEFAULT_INDEX=$NOWHERE" "UV_OFFLINE=1" "PIP_INDEX_URL=$NOWHERE" "http_proxy=$NOWHERE" "https_proxy=$NOWHERE"
+  "HTTP_PROXY=$NOWHERE" "HTTPS_PROXY=$NOWHERE" "all_proxy=$NOWHERE" "ALL_PROXY=$NOWHERE"
+)
 launch_app() {
+  local e env=()
   leave_overview
-  systemd-run --user --unit="$UNIT" --collect "$BIN" >/dev/null 2>&1
-  # The frontend attaches its pointer listeners after the startup animation (2.3 s for "hello",
-  # with a 6 s limit): on a software-rendered VM that lands later than the folded window does.
-  wait_for 60 'w=$(island) && [ -n "$w" ] && is_folded "$w"' && sleep 5
-  focus_island
+  for e in "${OFFLINE_ENV[@]}" "${APP_ENV[@]}"; do env+=("--setenv=$e"); done
+  systemd-run --user --unit="$UNIT" --collect "${env[@]}" "$BIN" >/dev/null 2>&1
+  # AIN_TRY_TAB holds the island open: there is no folded pill to wait for.
+  if [[ " ${APP_ENV[*]} " == *" AIN_TRY_TAB="* ]]; then
+    wait_for 60 'w=$(island) && [ -n "$w" ] && is_open "$w"'
+  else
+    wait_for 60 'w=$(island) && [ -n "$w" ] && is_folded "$w"'
+  fi
+  sleep 1
   answer_shortcuts_dialog
 }
 # answer_shortcuts_dialog: the GlobalShortcuts portal shows gnome-control-center's "Add Keyboard
@@ -139,6 +184,20 @@ launch_app() {
 answer_shortcuts_dialog() {
   local i x y top
   grant_dconf && return 0
+  # The pointer first: on GNOME 50 the dialog opens at the top centre of the screen, its Add button
+  # at the right end of its header, half under the pill; Enter there edits the first shortcut
+  # instead of adding them all. The click lands right of the pill's input, on the button.
+  if pointer_ready; then
+    for top in 22 44; do
+      for x in $((SW / 2 + 226)) $((SW / 2 + 210)); do
+        pointer_move "$x" "$top"
+        sleep 0.2
+        pointer_click
+        sleep 1
+        grant_dconf && return 0
+      done
+    done
+  fi
   for i in 1 2 3; do
     chord "$KEY_A" "$KEY_ALT"
     sleep 1.2
@@ -146,12 +205,17 @@ answer_shortcuts_dialog() {
     keys "$KEY_ENTER"
     sleep 1.2
     grant_dconf && return 0
+    # What Enter may have opened instead (the shortcut editor of a row).
+    keys "$KEY_ESC"
+    sleep 0.5
     keys "$KEY_TAB"; sleep 0.2; keys "$KEY_ENTER"
     sleep 1.2
     grant_dconf && return 0
+    keys "$KEY_ESC"
+    sleep 0.5
   done
   # No portal at all: the app logged why, and there is no dialog to click.
-  app_log | grep -q "island: shortcuts:" && return 1
+  app_log | grep -q "ain: shortcut for " && return 1
   if pointer_ready; then
     for top in 20 40 60 80 $((SH / 2 - 370)) $((SH / 2 - 350)) $((SH / 2 - 330)) $((SH / 2 - 310)); do
       [ "$top" -lt 0 ] && continue
@@ -192,44 +256,38 @@ start_app() {
   stop_app
   seed_shortcut_grant
   rm -rf ~/.config/dev.satcom.ain ~/.cache/dev.satcom.ain
-  # The defaults with the startup animation off: its listeners attach after a promise that can stall
-  # on a software-rendered VM, leaving the island inert. The runner generates this from the source.
+  # The test settings (the runner writes them: the startup animation off, the tabs the tests
+  # click), with SETTINGS_EXTRA (JSON) merged over them when a test wants something else.
   mkdir -p ~/.config/dev.satcom.ain
-  [ -f ~/vmtest/guest/settings.test.json ] && cp ~/vmtest/guest/settings.test.json ~/.config/dev.satcom.ain/settings.json
+  "$PYTHON" - ~/vmtest/guest/settings.test.json "${SETTINGS_EXTRA:-}" > ~/.config/dev.satcom.ain/settings.json <<'PY'
+import json, sys
+def merge(a, b):
+    for k, v in b.items():
+        a[k] = merge(a[k], v) if isinstance(v, dict) and isinstance(a.get(k), dict) else v
+    return a
+try:
+    base = json.load(open(sys.argv[1]))
+except OSError:
+    base = {}
+print(json.dumps(merge(base, json.loads(sys.argv[2] or "{}")), indent=2))
+PY
   # Its data too, but for the downloaded models: they're big, and sent from the host (no internet).
   find ~/.local/share/dev.satcom.ain -mindepth 1 -maxdepth 1 ! -name models -exec rm -rf {} + 2>/dev/null
   launch_app
-  ensure_interactive
-}
-# ensure_interactive: hover must open the island. A start can still be inert (the web view drew
-# but takes no pointer events); one more start is the recovery. Leaves the island folded.
-ensure_interactive() {
-  local i
-  for i in 1 2; do
-    open_island >/dev/null 2>&1 && {
-      fold_island >/dev/null 2>&1
-      return 0
-    }
-    stop_app
-    seed_shortcut_grant
-    launch_app
-  done
-  return 1
 }
 # restart_app: the app again with the settings it has, as a user would (no wipe).
-restart_app() { stop_app; seed_shortcut_grant; launch_app; ensure_interactive; }
+restart_app() { stop_app; seed_shortcut_grant; launch_app; }
 ensure_app() { { app_running && [ -n "$(island)" ]; } || start_app; }
 app_alive() { app_running && [ -n "$(island)" ]; }
 
 # ---------- the pointer and the island ----------
 
-# geom WINDOW: sets X Y WIDTH HEIGHT to the part of WINDOW that takes input (its X11 input shape's
-# bounds), on screen. The island's window keeps one size: its input follows the pill.
-geom() {
-  [ -n "$1" ] || return 1
-  eval "$(xdotool getwindowgeometry --shell "$1")" || return 1
-  local dx dy
-  read -r dx dy WIDTH HEIGHT < <("$PYTHON" -c "
+# shape_rects WINDOW: the rectangles of WINDOW's X11 input shape, one "X Y WIDTH HEIGHT" a line,
+# from the window's top left, as the X server keeps them: in bands from the top down, so parts
+# that touch or overlap come back cut differently than the app set them. A window that takes no
+# input at all prints nothing; one that was never shaped prints its whole area.
+shape_rects() {
+  "$PYTHON" -c "
 import ctypes, sys
 x11, xext = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXext.so.6')
 class Rect(ctypes.Structure): _fields_ = [('x', ctypes.c_short), ('y', ctypes.c_short), ('w', ctypes.c_ushort), ('h', ctypes.c_ushort)]
@@ -238,13 +296,41 @@ xext.XShapeGetRectangles.restype = ctypes.POINTER(Rect)
 xext.XShapeGetRectangles.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
 d, n, order = x11.XOpenDisplay(None), ctypes.c_int(), ctypes.c_int()
 r = xext.XShapeGetRectangles(d, int(sys.argv[1]), 2, ctypes.byref(n), ctypes.byref(order))  # ShapeInput
-rs = [r[i] for i in range(n.value)]
-if not rs: sys.exit(print(0, 0, 0, 0))
-l, t = min(q.x for q in rs), min(q.y for q in rs)
-print(l, t, max(q.x + q.w for q in rs) - l, max(q.y + q.h for q in rs) - t)" "$1")
-  X=$((X + dx)) Y=$((Y + dy))
+for i in range(n.value): print(r[i].x, r[i].y, r[i].w, r[i].h)" "$1" 2>/dev/null
+}
+# geom WINDOW: sets X Y WIDTH HEIGHT to the part of WINDOW that takes input (its X11 input shape's
+# bounds), on screen; 0 0 when it takes none. The island's window keeps one size: its input
+# follows the pill, and the notification bubbles around it.
+geom() {
+  local WX WY WW WH
+  wgeom "$1" || return 1
+  read -r X Y WIDTH HEIGHT < <(shape_rects "$1" | awk '
+    NR == 1 { l = $1; t = $2; r = $1 + $3; b = $2 + $4 }
+    { if ($1 < l) l = $1; if ($2 < t) t = $2; if ($1 + $3 > r) r = $1 + $3; if ($2 + $4 > b) b = $2 + $4 }
+    END { if (NR) print l, t, r - l, b - t; else print 0, 0, 0, 0 }')
+  X=$((WX + X)) Y=$((WY + Y))
 }
 under() { xdotool getmouselocation --shell | sed -n 's/^WINDOW=//p'; }
+# unmanaged WINDOW: whether the window manager leaves the window alone (X11's override-redirect):
+# GNOME then keeps it above its own windows, on every workspace, and lists it nowhere.
+unmanaged() {
+  "$PYTHON" -c "
+import ctypes, sys
+x11 = ctypes.CDLL('libX11.so.6')
+class Attributes(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_int) for n in ('x', 'y', 'width', 'height', 'border_width', 'depth')] + [
+        ('visual', ctypes.c_void_p), ('root', ctypes.c_ulong), ('klass', ctypes.c_int), ('bit_gravity', ctypes.c_int),
+        ('win_gravity', ctypes.c_int), ('backing_store', ctypes.c_int), ('backing_planes', ctypes.c_ulong),
+        ('backing_pixel', ctypes.c_ulong), ('save_under', ctypes.c_int), ('colormap', ctypes.c_ulong),
+        ('map_installed', ctypes.c_int), ('map_state', ctypes.c_int), ('all_event_masks', ctypes.c_long),
+        ('your_event_mask', ctypes.c_long), ('do_not_propagate_mask', ctypes.c_long), ('override_redirect', ctypes.c_int),
+        ('screen', ctypes.c_void_p)]
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XGetWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(Attributes)]
+a = Attributes()
+ok = x11.XGetWindowAttributes(x11.XOpenDisplay(None), int(sys.argv[1]), ctypes.byref(a))
+sys.exit(0 if ok and a.override_redirect else 1)" "$1" 2>/dev/null
+}
 
 # ---------- the pointer: absolute through uinput ----------
 # ydotool moves a relative mouse, which a desktop accelerates: on some machines a long move is
@@ -283,11 +369,18 @@ pointer_click() {
   pointer_ready || return 1
   printf 'click\n' | timeout 1 tee "$POINTER_FIFO" >/dev/null 2>&1 || true
 }
+# wheel NOTCHES: turns the wheel where the pointer is: down the page when negative, up when
+# positive. Only with the absolute pointer (ydotool's wheel isn't the same on every version).
+wheel() {
+  pointer_ready || return 1
+  printf 'wheel %s\n' "$1" | timeout 3 tee "$POINTER_FIFO" >/dev/null 2>&1 || true
+  sleep 0.6
+}
 LAST_X=${LAST_X:-$((SW / 2))}
 LAST_Y=${LAST_Y:-$((SH / 2))}
 
-# point X Y: the absolute pointer, with a short glide so the web view sees motion; a single jump
-# from outside is not a hover it acts on. Falls back to the relative ydotool path.
+# point X Y: the absolute pointer, with a short glide as a hand moves (the island opens on a
+# hover that lasts, not on a jump across it). Falls back to the relative ydotool path.
 point() {
   local x=$1 y=$2 i px=${LAST_X:-$((SW / 2))} py=${LAST_Y:-$((SH / 2))}
   if pointer_ready; then
@@ -340,7 +433,7 @@ glide_to() {
     sleep 0.03
   done
 }
-# hover_click X Y: onto X Y within the open island, a rest (the web view wants the hover), a click.
+# hover_click X Y: onto X Y within the open island, a rest, a click.
 hover_click() {
   glide_to "$1" "$2"
   sleep 0.3
@@ -357,26 +450,33 @@ hover_click() {
   click
 }
 
-is_open() { geom "$1" && [ "$HEIGHT" -gt 100 ]; }
-# The folded pill is ~48 logical px plus the 8 px input margin; the open panel is >200. The exact
-# boundary depends on the pill size and style, so anything under 100 px is folded.
-is_folded() { geom "$1" && [ "$HEIGHT" -lt 100 ]; }
-# The pointer on the island, which opens; true once it has. The web view may still be attaching
-# its listeners, and the input shape follows the open animation, which is slow on software
-# rendering: keep the pointer on the pill and give each attempt time.
+# pill WINDOW: sets X Y WIDTH HEIGHT to the pill's own input: the first rectangle of the island's
+# input shape, which the X server keeps from the top down, so the notification bubbles under the
+# pill don't count. (One that overlaps the pill's margin cuts that rectangle short of the margin.)
+pill() {
+  local WX WY WW WH
+  wgeom "$1" || return 1
+  read -r X Y WIDTH HEIGHT < <(shape_rects "$1" | head -1)
+  [ -n "$WIDTH" ] || return 1
+  X=$((WX + X)) Y=$((WY + Y))
+}
+# The open panel is 188 px tall and more (the folded row, then the tab's panel); the folded pill
+# is 32 px plus the 8 px input margin, whatever its width. Anything under 100 px is folded.
+is_open() { pill "$1" && [ "$HEIGHT" -gt 100 ]; }
+is_folded() { pill "$1" && [ "$HEIGHT" -gt 0 ] && [ "$HEIGHT" -lt 100 ]; }
+# The pointer on the island, which opens; true once it has. The input shape follows the open
+# animation, which is slow on software rendering: keep the pointer on the pill and give each
+# attempt time.
 open_island() {
   local w i cx cy
   w=$(island) || return 1
   [ -n "$w" ] || return 1
   is_open "$w" && return 0
-  # The soak clicks and folds many times; GNOME may have moved the focus. The page ignores pointer
-  # events while unfocused, so focus the window before asking it to open.
-  focus_island >/dev/null 2>&1 || true
   for _ in 1 2 3; do
-    geom "$w" || return 1
+    pill "$w" || return 1
     cx=$((X + WIDTH / 2)) cy=$((Y + HEIGHT / 2))
     reach "$cx" "$cy"
-    # A hand never stops dead: a few small moves over the pill, which the web view's hover wants.
+    # A hand never stops dead: a few small moves over the pill.
     for i in 1 2 3 4 5; do
       if pointer_ready; then
         pointer_move "$cx" $((cy + 4))
@@ -390,8 +490,7 @@ open_island() {
       sleep 0.06
     done
     wait_for 2 "is_open $w" && return 0
-    # A click focuses the window and opens the island (its click listener). On a desktop that
-    # doesn't deliver hover to an unfocused web view, this is what a user does to make it answer.
+    # A click on the pill opens the island too: what a user does when a hover didn't.
     if pointer_ready; then
       pointer_move "$cx" "$cy"
       sleep 0.2
@@ -408,8 +507,8 @@ open_island() {
   done
   return 1
 }
-# The island open, a second hover if the first didn't take: on a busy host the web view can miss
-# the first one. A test's clicks then land on the island, never on the desktop behind it.
+# The island open, a second hover if the first didn't take. A test's clicks then land on the
+# island, never on the desktop behind it.
 open_island_sure() { open_island || { fold_island; open_island; }; }
 # The pointer away, down out of the island as a hand would; true once the island has folded.
 # Not a jump: XWayland only sees the pointer over X11 windows, so the island must see it cross its
@@ -418,7 +517,7 @@ fold_island() {
   local w i
   w=$(island) || return 1
   [ -n "$w" ] || return 1
-  geom "$w" || return 1
+  pill "$w" || return 1
   reach $((X + WIDTH / 2)) $((Y + HEIGHT / 2))
   local cx=$((X + WIDTH / 2)) cy=$((Y + HEIGHT / 2))
   if pointer_ready; then
@@ -439,23 +538,50 @@ fold_island() {
 # The open island's tab bar, left to right; settings.test.json puts these first, in this order.
 # Update it when the default layout changes; 30-tabs' screenshots show what each click opened.
 TABS=(media clock timer volume clipboard stats privacy dictation tts persona)
-# Where they are in the open island's input area: the input region carries the pointer margin
-# (crates/ain/src/island/native.rs MARGIN), so the visible panel starts that far in and the
-# measured centres shift by it. These were measured on the Tauri app's island (an 8 px margin). First tab's centre, the gap in tenths of a pixel, the bar's height,
-# the settings gear from the right. Re-measure if the panel's width or the margin changes.
-# shellcheck disable=SC2034  # used by the tests
-TAB_X=52 TAB_DX10=300 BAR_Y=42 GEAR_FROM_RIGHT=106
-
-# tab NAME: opens the island and clicks that tab.
-tab() {
-  local i w
-  for i in "${!TABS[@]}"; do [ "${TABS[$i]}" = "$1" ] && break; done
-  [ "${TABS[$i]}" = "$1" ] || { echo "no tab $1 in TABS" >&2; return 1; }
-  open_island_sure || return 1
+# How many tabs the bar holds: ten at most (island/mod.rs MAX_TABS), then one More tab for the
+# rest; settings.test.json places fourteen widgets, so the bar shows ten and More.
+TAB_SLOTS=11
+# The open panel, as crates/ain/src/island/mod.rs lays it out: PANEL_W wide, centered in the
+# island's window, under the folded row (32 px at the Normal size). Inside its 16 px padding, a
+# 32 px tall head: the tab bar (3 px padding, equal tabs), a 6 px gap, the Settings gear (32 px),
+# a 6 px gap, Quit (32 px). Changing the pill's size or the panel's layout changes these.
+ROW_H=32 PAD=16 HEAD_H=32 BAR_PAD=3 BUTTON=32 HEAD_GAP=6
+# panel_origin: sets PX PY to the open panel's top left on screen (the pill's, at the window's top).
+panel_origin() {
+  local w WX WY WW WH
   w=$(island) || return 1
-  [ -n "$w" ] || return 1
-  geom "$w" || return 1
-  hover_click $((X + TAB_X + i * TAB_DX10 / 10)) $((Y + BAR_Y))
+  wgeom "$w" || return 1
+  PX=$((WX + (WW - PANEL_W) / 2)) PY=$WY
+}
+# tab_point INDEX: sets TX TY to the middle of that tab of the bar (0 is the first; TAB_SLOTS - 1
+# is More when there is one).
+tab_point() {
+  local bar
+  panel_origin || return 1
+  bar=$((PANEL_W - 2 * PAD - 2 * (BUTTON + HEAD_GAP) - 2 * BAR_PAD))
+  TX=$((PX + PAD + BAR_PAD + ($1 * 2 + 1) * bar / (2 * TAB_SLOTS)))
+  TY=$((PY + ROW_H + HEAD_H / 2))
+}
+# gear_point: sets TX TY to the middle of the Settings gear. Quit is the button right of it: a
+# click 38 px too far right ends the app.
+gear_point() {
+  panel_origin || return 1
+  TX=$((PX + PANEL_W - PAD - BUTTON - HEAD_GAP - BUTTON / 2))
+  TY=$((PY + ROW_H + HEAD_H / 2))
+}
+
+# tab NAME: opens the island and clicks that tab ("more" is the More tab, after the bar's ten).
+tab() {
+  local i
+  if [ "$1" = more ]; then
+    i=$((TAB_SLOTS - 1))
+  else
+    for i in "${!TABS[@]}"; do [ "${TABS[$i]}" = "$1" ] && break; done
+    [ "${TABS[$i]}" = "$1" ] || { echo "no tab $1 in TABS" >&2; return 1; }
+  fi
+  open_island_sure || return 1
+  tab_point "$i" || return 1
+  hover_click "$TX" "$TY"
   sleep 1
 }
 # cycle_tabs ROUNDS: opens the island and clicks every tab, then folds it, ROUNDS times.
@@ -469,11 +595,21 @@ cycle_tabs() {
 
 # ---------- the settings window ----------
 
-settings_shown() { xdotool search --onlyvisible --name "^AiN settings$" >/dev/null 2>&1; }
+# settings_window: the app's settings window (its own X11 window, not the frame GNOME draws
+# around it, which carries the same title), when it is on screen.
+settings_window() {
+  local w
+  for w in $(app_xids); do
+    [ "$(xdotool getwindowname "$w" 2>/dev/null)" = "AiN settings" ] && { echo "$w"; return 0; }
+  done
+  return 1
+}
+settings_shown() { settings_window >/dev/null; }
 # How GNOME holds the settings windows that exist: "Iconic" for created but never shown.
 settings_state() {
   local s states=""
-  for s in $(xdotool search --name "^AiN settings$" 2>/dev/null); do
+  for s in $(xdotool search --class "$APP_CLASS_RE" 2>/dev/null); do
+    [ "$(xdotool getwindowname "$s" 2>/dev/null)" = "AiN settings" ] || continue
     states+="$(xprop -id "$s" WM_STATE | sed -n 's/.*window state: //p') "
   done
   echo "${states:-no window}"
@@ -481,8 +617,8 @@ settings_state() {
 # gear: opens the island and clicks the settings gear.
 gear() {
   open_island_sure || return 1
-  geom "$(island)" || return 1
-  hover_click $((X + WIDTH - GEAR_FROM_RIGHT)) $((Y + BAR_Y))
+  gear_point || return 1
+  hover_click "$TX" "$TY"
 }
 # cycle_settings ROUNDS: opens Settings with the gear and closes it as a user does, ROUNDS times.
 cycle_settings() {
@@ -499,8 +635,10 @@ cycle_settings() {
 # session; GNOME then shows no decorated X11 window at all.
 settings_close() {
   local s
-  for s in $(xdotool search --name "^AiN settings$" 2>/dev/null); do xdotool windowquit "$s" 2>/dev/null; done
-  wait_for 10 '! xdotool search --name "^AiN settings$" >/dev/null 2>&1'
+  for s in $(xdotool search --class "$APP_CLASS_RE" 2>/dev/null); do
+    [ "$(xdotool getwindowname "$s" 2>/dev/null)" = "AiN settings" ] && xdotool windowquit "$s" 2>/dev/null
+  done
+  wait_for 10 '! settings_shown'
 }
 
 # ---------- other apps ----------
@@ -512,6 +650,26 @@ import sys, gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, 
 w=Gtk.Window(); w.show()
 GLib.timeout_add(800, lambda: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(sys.argv[1], -1) and False)
 GLib.timeout_add(5000, Gtk.main_quit); Gtk.main()" "$1" 2>/dev/null
+}
+# copy_image_wayland WIDTH HEIGHT: a native Wayland app puts a picture on the clipboard, one flat
+# colour (pink), and keeps it for six seconds.
+copy_image_wayland() {
+  GDK_BACKEND=wayland timeout 8 "$PYTHON" -c "
+import sys, gi; gi.require_version('Gtk','3.0'); gi.require_version('GdkPixbuf','2.0')
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+picture = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, int(sys.argv[1]), int(sys.argv[2])); picture.fill(0xff2d8cff)
+w=Gtk.Window(); w.show()
+GLib.timeout_add(800, lambda: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(picture) and False)
+GLib.timeout_add(6000, Gtk.main_quit); Gtk.main()" "$1" "$2" 2>/dev/null
+}
+# clipboard_image: the size of the picture the clipboard holds ("WIDTHxHEIGHT"), whichever app owns
+# it; fails when it holds none. Read as an X11 client, like clipboard_text.
+clipboard_image() {
+  GDK_BACKEND=x11 timeout 5 "$PYTHON" -c "
+import sys, gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk, Gdk
+picture = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_image()
+if picture is None: sys.exit(1)
+print(f'{picture.get_width()}x{picture.get_height()}')" 2>/dev/null
 }
 # copy_x11 TEXT: the same from an X11 client, as AiN is on GNOME (in the background for 10 s).
 copy_x11() {
@@ -548,20 +706,25 @@ chord() {
 # shellcheck disable=SC2034  # used by the tests
 KEY_CTRL=29 KEY_ALT=56 KEY_SHIFT=42 KEY_SUPER=125 KEY_ESC=1 KEY_C=46 KEY_V=47 KEY_HOME=102 KEY_END=107
 # shellcheck disable=SC2034  # used by the tests
-KEY_A=30 KEY_B=48 KEY_D=32 KEY_H=35 KEY_O=24 KEY_R=19 KEY_S=31 KEY_T=20 KEY_Z=44 KEY_SPACE=57
+KEY_A=30 KEY_B=48 KEY_D=32 KEY_E=18 KEY_H=35 KEY_J=36 KEY_K=37 KEY_O=24 KEY_R=19 KEY_S=31 KEY_T=20 KEY_X=45 KEY_Z=44 KEY_SPACE=57
 # shellcheck disable=SC2034  # used by the tests
-KEY_LEFT=105 KEY_RIGHT=106 KEY_ENTER=28 KEY_TAB=15
+KEY_LEFT=105 KEY_RIGHT=106 KEY_UP=103 KEY_DOWN=108 KEY_ENTER=28 KEY_TAB=15 KEY_1=2 KEY_BACKSPACE=14
+# A key code names a key by its place (where a US keyboard has that letter), while the desktop
+# binds a shortcut to what the key types. The test VMs' layout is French: A and Z are where a US
+# keyboard has Q and W, so Ctrl+Alt+Super+Z is pressed on the key at W's place. The other letters
+# the tests use are at the same place on both.
+case "$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null | sed -n "s/^[^']*'[^']*', *'\([a-z]*\).*/\1/p")" in
+  fr | be)
+    # shellcheck disable=SC2034  # used by the tests
+    KEY_A=16 KEY_Z=17
+    ;;
+esac
 
 # ---------- the app's windows ----------
 # app_windows: one line per visible window of the app: id, then its title.
 app_windows() {
-  local w name
-  for w in $(xdotool search --onlyvisible --pid "$(app_pid)" 2>/dev/null); do
-    name=$(xdotool getwindowname "$w" 2>/dev/null)
-    # The notification surface is a transparent always-mapped web view, not a window a test opened.
-    case "$name" in "AiN notifications") continue ;; esac
-    printf '%s\t%s\n' "$w" "$name"
-  done
+  local w
+  for w in $(app_xids); do printf '%s\t%s\n' "$w" "$(xdotool getwindowname "$w" 2>/dev/null)"; done
 }
 # window_count: how many visible windows the app has.
 window_count() { app_windows | wc -l; }
@@ -585,7 +748,7 @@ window_title() { xdotool getwindowname "$1" 2>/dev/null; }
 window_width() { xdotool getwindowgeometry --shell "$1" 2>/dev/null | sed -n 's/^WIDTH=//p'; }
 window_height() { xdotool getwindowgeometry --shell "$1" 2>/dev/null | sed -n 's/^HEIGHT=//p'; }
 # window_visible WINDOW: whether the app shows that window now.
-window_visible() { xdotool search --onlyvisible --pid "$(app_pid)" 2>/dev/null | grep -qx "$1"; }
+window_visible() { app_xids | grep -qx "$1"; }
 # wait_window_gone SECONDS WINDOW: until the app hides it.
 wait_window_gone() {
   local end=$((SECONDS + $1))
@@ -602,17 +765,12 @@ wait_window_gone() {
 # dialog (a Wayland window xdotool cannot see) by keyboard: Enter, then Tab+Enter, until the
 # shortcut works. shortcuts_granted reports the portal permission store entry, when GNOME keeps one.
 shortcut_popup() {
-  # The portal delivers a shortcut to the app, but the popup it shows needs the app focused to map
-  # and take the pointer; after another shortcut's Escape the focus may have moved.
-  focus_island >/dev/null 2>&1 || true
   for _ in 1 2; do
     snapshot_windows
     chord "$KEY_B" "$KEY_SUPER" "$KEY_SHIFT"
     wait_new_window 8 || continue
     SHORTCUT_WINDOW=$NEW_WINDOW
-    if [ "$(window_title "$NEW_WINDOW")" = "AiN" ] && [ "$(window_width "$NEW_WINDOW")" -ge 300 ]; then
-      return 0
-    fi
+    [ "$(window_role "$NEW_WINDOW")" = popup ] && return 0
     SHORTCUT_WINDOW=
   done
   return 1
@@ -639,6 +797,43 @@ shortcuts_granted() {
   timeout 5 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
     --object-path /org/freedesktop/impl/portal/PermissionStore \
     --method org.freedesktop.impl.portal.PermissionStore.Lookup global-shortcuts dev.satcom.ain >/dev/null 2>&1
+}
+
+# allow_screenshots: answers the desktop's question about screenshots before it is asked. The
+# Screenshot portal asks the user once per app and keeps the answer (a "no" too, without asking
+# again); an app outside a sandbox is the one with no name there.
+allow_screenshots() {
+  local app
+  for app in "" dev.satcom.ain; do
+    timeout 5 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore       --object-path /org/freedesktop/impl/portal/PermissionStore       --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "$app" "['yes']" >/dev/null 2>&1
+  done
+}
+
+# ---------- zones ----------
+# Zones act on the window the user is in, which on GNOME's Wayland only GNOME Shell can name and
+# move: AiN's extension does (the runner installs it, as Settings → Zones would), over D-Bus.
+# zones_helper: whether the extension answers.
+zones_helper() {
+  timeout 3 gdbus call --session --dest dev.satcom.AiN.Zones --object-path /dev/satcom/AiN/Zones \
+    --method dev.satcom.AiN.Zones.Version 2>/dev/null | grep -q "[0-9]"
+}
+# The frame of the window that has the focus, as GNOME Shell has it: "X Y WIDTH HEIGHT".
+focused_frame() {
+  local id
+  id=$(timeout 3 gdbus call --session --dest dev.satcom.AiN.Zones --object-path /dev/satcom/AiN/Zones \
+    --method dev.satcom.AiN.Zones.Focused 0 2>/dev/null | sed -n 's/.*uint64 \([0-9]*\).*/\1/p')
+  [ -n "$id" ] && [ "$id" != 0 ] || return 1
+  timeout 3 gdbus call --session --dest dev.satcom.AiN.Zones --object-path /dev/satcom/AiN/Zones \
+    --method dev.satcom.AiN.Zones.Frame "$id" 2>/dev/null | sed -n 's/^(true, \(-\{0,1\}[0-9]*\), \(-\{0,1\}[0-9]*\), \([0-9]*\), \([0-9]*\))$/\1 \2 \3 \4/p'
+}
+# pointer_down / pointer_up: the left button held, for a drag (the absolute pointer only).
+pointer_down() {
+  pointer_ready || return 1
+  printf 'down\n' | timeout 1 tee "$POINTER_FIFO" >/dev/null 2>&1 || true
+}
+pointer_up() {
+  pointer_ready || return 1
+  printf 'up\n' | timeout 1 tee "$POINTER_FIFO" >/dev/null 2>&1 || true
 }
 
 editor_open() {

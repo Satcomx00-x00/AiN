@@ -11,6 +11,7 @@
 //   down        left button down
 //   up          left button up
 //   click       left button down, then up
+//   wheel N     the wheel, N notches: down the page when negative, up when positive
 //
 // Usage: ain-pointer FIFO UID GID WIDTH HEIGHT
 #define _GNU_SOURCE
@@ -54,6 +55,9 @@ static int open_device(int width, int height) {
   ioctl(uinput, UI_SET_EVBIT, EV_ABS);
   ioctl(uinput, UI_SET_ABSBIT, ABS_X);
   ioctl(uinput, UI_SET_ABSBIT, ABS_Y);
+  // A wheel beside the absolute axes, as a virtual machine's tablet has.
+  ioctl(uinput, UI_SET_EVBIT, EV_REL);
+  ioctl(uinput, UI_SET_RELBIT, REL_WHEEL);
 
   memset(&abs, 0, sizeof abs);
   abs.code = ABS_X;
@@ -90,7 +94,7 @@ static int open_device(int width, int height) {
 }
 
 static void command(const char *line, int width, int height) {
-  int x, y;
+  int x, y, notches;
 
   if (sscanf(line, "move %d %d", &x, &y) == 2) {
     if (x < 0)
@@ -116,6 +120,13 @@ static void command(const char *line, int width, int height) {
     usleep(50000);
     emit(EV_KEY, BTN_LEFT, 0);
     emit(EV_SYN, SYN_REPORT, 0);
+  } else if (sscanf(line, "wheel %d", &notches) == 1) {
+    // One notch a report, with a pause: a burst would be read as one fast flick.
+    for (int i = 0; i < abs(notches); i++) {
+      emit(EV_REL, REL_WHEEL, notches < 0 ? -1 : 1);
+      emit(EV_SYN, SYN_REPORT, 0);
+      usleep(15000);
+    }
   }
 }
 

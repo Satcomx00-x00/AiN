@@ -59,9 +59,11 @@ To look at the app without touching an installed one, see the `AIN_HOME`, `AIN_I
 ## On a real desktop (VM tests)
 
 `vmtest/` is the layer CI cannot run: the built app on real GNOME Wayland desktops in Proxmox,
-driven with the kernel's input device (`ydotool`) and read through XWayland. It covers what an
-Xvfb launch check cannot: hover and fold, tabs, click-through, clipboard between Wayland and X11,
-typing into a native Wayland app, window rules, and the desktop's global-shortcut portal. Its
+driven with the kernel's input devices (uinput) and read through XWayland. It covers what an
+Xvfb launch check cannot: hover and fold, tabs, click-through, text and pictures copied between
+Wayland and X11, typing into a native Wayland app, the popups taking the keyboard, notifications
+in the pill, as bubbles and as toasts, zones moving a window through AiN's GNOME Shell extension,
+how the windows stand with GNOME, and the desktop's global-shortcut portal. Its
 stability files soak the island and measure memory, file descriptors and threads over time; its
 shortcut file presses the real default shortcuts and checks the window or action each opens. See
 [vmtest/README.md](../vmtest/README.md) for the targets (Fedora 43/44 clones, and the

@@ -45,7 +45,7 @@ metric X57 fd_end "$FD_COUNT"
 metric X57 thread_end "$THREAD_COUNT"
 grew X57 "memory stays bounded across the firings" "$RSS_KB" "$rss0" $((128 * 1024))
 grew X57B "the app's whole cgroup stays bounded" "$CGROUP_MB" "$cg0" 256
-grew X57C "no leaked WebKit process" "$PROCESS_COUNT" "$proc0" 4
+grew X57C "no leaked helper process" "$PROCESS_COUNT" "$proc0" 4
 grew X58 "no file descriptor leak across the firings" "$FD_COUNT" "$fd0" 24
 grew X59 "no thread leak across the firings" "$THREAD_COUNT" "$th0" 12
 check X60 "no panic across the firings" '! grep -qiE "panicked at|segmentation fault|core dumped" <<<"$(app_log)"' \

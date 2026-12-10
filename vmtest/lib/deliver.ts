@@ -161,6 +161,37 @@ export async function restoreState(guest: Guest, dir: string): Promise<void> {
   );
 }
 
+/**
+ * AiN's GNOME Shell extension for zones, as the Install button of Settings → Zones puts it in
+ * place: the files of the source under test in the user's extensions folder, and the extension
+ * turned on. GNOME on Wayland lets no app name the focused window or move another's, so zones
+ * do nothing there without it. Returns true when it was installed or changed: GNOME Shell loads
+ * extensions at login only, so the session must start again.
+ */
+export async function ensureZonesHelper(guest: Guest): Promise<boolean> {
+  const out = await guest.ok(
+    `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+     src=${REMOTE}/src/crates/ain-core/src/features/zones/gnome
+     [ -f $src/extension.js ] || exit 0
+     uuid=$(sed -n 's/.*"uuid": *"\\([^"]*\\)".*/\\1/p' $src/metadata.json)
+     [ -n "$uuid" ] || exit 0
+     to=$HOME/.local/share/gnome-shell/extensions/$uuid
+     if ! cmp -s $src/extension.js "$to/extension.js" || ! cmp -s $src/metadata.json "$to/metadata.json"; then
+       mkdir -p "$to" && cp $src/extension.js $src/metadata.json "$to/" && echo changed
+     fi
+     enabled=$(gsettings get org.gnome.shell enabled-extensions)
+     case "$enabled" in
+       *"'$uuid'"*) ;;
+       "@as []" | "[]") gsettings set org.gnome.shell enabled-extensions "['$uuid']" && echo changed ;;
+       *) gsettings set org.gnome.shell enabled-extensions "\${enabled%]}, '$uuid']" && echo changed ;;
+     esac
+     [ "$(gsettings get org.gnome.shell disable-user-extensions)" = true ] && gsettings set org.gnome.shell disable-user-extensions false && echo changed
+     exit 0`,
+    "installing the zones helper",
+  );
+  return out.includes("changed");
+}
+
 /** The test scripts (vmtest/guest), replacing the previous run's. */
 export async function sendGuestScripts(guest: Guest, app: string): Promise<void> {
   await guest.ok(`rm -rf ${REMOTE}/guest`);
@@ -174,13 +205,18 @@ export async function sendGuestScripts(guest: Guest, app: string): Promise<void>
  * The animation is off because the desktop tests need the island interactive from the first
  * second; it has its own unit tests. The glance spots are the app's defaults
  * (crates/ain/src/config.rs, `default_layout`): a layout is only read when it is whole. The tabs
- * are the order guest/lib.sh's TABS expects, then the widgets it doesn't click.
+ * are the order guest/lib.sh's TABS expects, then the widgets it doesn't click: with ten in the
+ * bar, those four are behind the More tab. `seen` names every widget placed: one a settings file
+ * doesn't say it knows is new to it, and the app puts it where its default layout has it,
+ * whatever the tabs say.
  */
+const TABS = ["media", "clock", "timer", "volume", "clipboard", "stats", "privacy", "dictation", "tts", "persona", "transcript", "spelling", "cockpit", "notifications"];
 const TEST_SETTINGS = {
   general: { greeting: "none" },
+  seen: [...TABS, "screenshot", "palette", "zones"],
   layout: {
-    glance: { left: ["clock"], right: ["dictation", "tts", "persona", "volume", "privacy", "timer", "media", "stats"] },
-    tabs: ["media", "clock", "timer", "volume", "clipboard", "stats", "privacy", "dictation", "tts", "persona", "transcript", "spelling", "notifications"],
+    glance: { left: ["clock"], right: ["dictation", "transcript", "tts", "spelling", "persona", "cockpit", "volume", "privacy", "timer", "media", "stats"] },
+    tabs: TABS,
   },
 };
 
@@ -200,6 +236,36 @@ export async function ensureCmake(guest: Guest, host: Host): Promise<void> {
      ln -sf ~/.local/opt/${basename(tarball, ".tar.gz")}/bin/cmake ~/.local/bin/cmake && rm /tmp/${basename(tarball)}`,
     "installing CMake",
   );
+}
+
+/** Where a pinned Rust toolchain is installed on the guest. */
+const rustHome = (version: string) => `$HOME/.local/opt/rust-${version}`;
+
+/**
+ * The Rust toolchain the revision pins, installed for the desktop user from the release's own
+ * installers: the template's toolchain is whatever was stable when it was made, and a guest can't
+ * be counted on to fetch another. Kept between runs; one version per folder.
+ */
+export async function ensureRust(guest: Guest, host: Host, version: string): Promise<boolean> {
+  const home = rustHome(version);
+  const have = await guest.sh(`[ "$(${home}/bin/rustc --version 2>/dev/null | cut -d' ' -f2)" = ${version} ] && [ -x ${home}/bin/cargo ] && ls ${home}/lib/rustlib/x86_64-unknown-linux-gnu/lib/libstd-*.rlib >/dev/null 2>&1`);
+  if (have.code === 0) return false;
+  const tarballs = await host.rust(version);
+  // Not /tmp: it is memory on Fedora, and the compiler's archive unpacks to several hundred MB.
+  const tmp = `${REMOTE}/tmp-rust`;
+  await guest.ok(`rm -rf ${tmp} ${home} && mkdir -p ${tmp}`);
+  for (const tarball of tarballs) {
+    const name = basename(tarball);
+    // `upload` quotes its path, so no ~: relative to the home folder SSH starts in.
+    await guest.upload(tarball, `${tmp.replace("~/", "")}/${name}`);
+    await guest.ok(
+      `cd ${tmp} && tar -xJf ${name} && rm ${name} &&
+       ./${basename(name, ".tar.xz")}/install.sh --prefix=${home} --disable-ldconfig >/dev/null && rm -rf ./${basename(name, ".tar.xz")}`,
+      `installing ${name}`,
+    );
+  }
+  await guest.ok(`rm -rf ${tmp} && ${home}/bin/rustc --version && ${home}/bin/cargo --version`, "checking the Rust toolchain");
+  return true;
 }
 
 /** Brings the guest's vendor folder to the stage's crates, sending only those it lacks. Returns how many were sent. */
@@ -228,13 +294,30 @@ export async function sendSource(guest: Guest, stage: Stage): Promise<void> {
  * source's own vendor/sherpa-onnx. Built in the guest's own target folder, kept between runs: it
  * holds the dependencies already built. Returns the build's output.
  */
-export async function build(guest: Guest): Promise<string> {
+export async function build(guest: Guest, rust?: string): Promise<string> {
+  const toolchain = rust ? `export PATH=${rustHome(rust)}/bin:$PATH RUSTC=${rustHome(rust)}/bin/rustc` : "";
   const script = `${ENV}
+${toolchain}
 set -o pipefail
 target=$HOME/vmtest/target
 export CARGO_TARGET_DIR=$target
+# Libraries the template has without their development package: the linker wants the plain
+# lib<name>.so name, which only that package brings. A folder of our own gives it.
+libs=$HOME/vmtest/syslibs
+mkdir -p "$libs"
+for name in xkbcommon-x11 xkbcommon vulkan; do
+  [ -e "/usr/lib64/lib$name.so" ] && continue
+  so=$(ls /usr/lib64/lib$name.so.[0-9] 2>/dev/null | head -1)
+  [ -n "$so" ] && ln -sf "$so" "$libs/lib$name.so"
+done
+export LIBRARY_PATH=$libs\${LIBRARY_PATH:+:$LIBRARY_PATH}
 cd ${REMOTE}/src
-cargo build --release --locked --offline -p ain \\
+# A compiler at work on GPUI takes well over a gigabyte: as many at once as the memory holds, or
+# the build swaps itself to a halt on a test VM's 4 GB.
+jobs=$(awk '/MemTotal/ { print int($2 / 1500000) }' /proc/meminfo)
+[ "$jobs" -ge 1 ] || jobs=1
+[ "$jobs" -le "$(nproc)" ] || jobs=$(nproc)
+cargo build --release --locked --offline -p ain -j "$jobs" \\
   --config 'source.crates-io.replace-with="vendored"' \\
   --config "source.vendored.directory=\\"$HOME/vmtest/vendor\\"" 2>&1 | grep -vE '^\\s+(Compiling|Downloaded|Checking) '
 status=\${PIPESTATUS[0]}

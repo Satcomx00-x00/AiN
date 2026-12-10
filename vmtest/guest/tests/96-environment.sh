@@ -11,7 +11,7 @@ check E03 "XWayland is up and we can read it" 'xdotool getdisplaygeometry >/dev/
 mine=$(loginctl list-sessions --no-legend | awk -v u="$(id -u)" '$2 == u && $4 == "seat0" { print $1; exit }')
 check E04 "our session is the one on seat0" '[ -n "$mine" ] && [ "$(loginctl show-seat seat0 -p ActiveSession --value)" = "$mine" ]' \
   "seat0=$(loginctl show-seat seat0 -p ActiveSession --value) ours=${mine:-none}"
-check E05 "mutter's X11 frame helper is running" 'pgrep -x mutter-x11-frames >/dev/null' "$(pgrep -af mutter-x11-frames | head -2 | tr '\n' ' ')"
+check E05 "mutter's X11 frame helper is running" 'pgrep -f "/mutter-x11-frames" >/dev/null' "$(pgrep -af mutter-x11-frames | head -2 | tr '\n' ' ')"
 check E06 "the session is unlocked and awake" '! screen_locked' "the lock screen is up"
 
 check E10 "ydotool's socket is there" '[ -S "$YDOTOOL_SOCKET" ]' "$YDOTOOL_SOCKET"

@@ -50,8 +50,15 @@ target needs a desktop user reachable over SSH (here `satcom`), a GNOME Wayland 
 and `ydotool`'s daemon with its socket in that user's runtime folder; see
 [A direct VM](#a-direct-vm).
 
-The templates are Silverblue desktops prepared for AiN: auto-login, no lock screen, the build and
-runtime libraries, Rust through mise, `ydotool` usable by the user. Their Proxmox notes say how.
+The templates are Silverblue desktops prepared for AiN: auto-login, no lock screen, a compiler and
+the libraries' headers, `ydotool` usable by the user. Their Proxmox notes say how. What a template
+lacks for the revision under test, the runner brings (see [Offline guests](#offline-guests)): the
+templates need not be remade when the toolchain moves.
+
+A clone has the template's 2 cores and 4 GB. The first build of the native app (GPUI, llama.cpp,
+thin LTO) takes over an hour on that and swaps; give the test VM more for it in Proxmox (8 cores
+and 8 GB build it in 12 minutes), which the runner leaves as it finds. The template's own Tauri
+build (`~/dev/AiN/ain/src-tauri/target`, 4 GB) can go when the clone's 30 GB disk runs short.
 
 ## A direct VM
 
@@ -124,17 +131,24 @@ the scripts fall back to ydotool's relative moves.
 
 Before each target, the runner writes `guest/settings.test.json` (`TEST_SETTINGS` in
 [lib/deliver.ts](lib/deliver.ts)): `general.greeting` set to `"none"`, the default glance spots,
-and the tab order in `TABS` (media, clock, timer, volume, clipboard, stats, privacy, dictation,
-tts, persona, …); the app fills in its defaults for the rest. `start_app` copies it after wiping
-the app's folders, so every test drives the same layout. The startup animation is off so the
-island is interactive from the first second; it has its own unit tests.
+the tab order in `TABS` (media, clock, timer, volume, clipboard, stats, privacy, dictation,
+tts, persona, then four more behind the More tab), and every widget named in `seen` (a widget a
+settings file doesn't know is placed where the default layout has it, whatever the tabs say); the
+app fills in its defaults for the rest. `start_app` writes it after wiping the app's folders, so
+every test drives the same layout; a test that needs another setting merges it over these
+(`SETTINGS_EXTRA='{"notifications":{"format":"toast"}}'`), and one that needs a development hook
+of the README names it in `APP_ENV` (`APP_ENV=(AIN_TRY_TAB=clock)`). The startup animation is
+off so the island is interactive from the first second; it has its own unit tests.
 
 The **GlobalShortcuts grant** is seeded before each start from `guest/shortcuts.dconf`, the
 defaults the build binds. The portal then binds them without showing its "Add Keyboard Shortcuts"
-dialog — a Wayland window above the island that would take its clicks, and whose Add button's
-mnemonic and position vary with gnome-control-center. `answer_shortcuts_dialog` still handles the
-dialog (keyboard first, then clicking the header's Add) when the fixture no longer matches, e.g.
-after a shortcut is added. The runner backs up and restores the desktop's own grant after the run.
+dialog — a Wayland window under the island, at the top of the screen, whose Add button's
+mnemonic and position vary with gnome-control-center. When a command gets or loses a default
+shortcut, the fixture no longer matches and the dialog shows at every start: answer it once on a
+test VM (`reset_shortcut_grant`, start the app, click Add) and save
+`dconf dump /org/gnome/settings-daemon/global-shortcuts/` as the new fixture.
+`answer_shortcuts_dialog` handles the dialog when nothing is stored at all (clicking the header's
+Add, then the keyboard). The runner backs up and restores the desktop's own grant after the run.
 
 ## Stability and shortcuts
 
@@ -142,13 +156,18 @@ The suite is more than one check per feature; it also runs the app hard and meas
 
 | File | What it proves |
 |---|---|
+| `15-locale` | dates and times in the session's locale; `AIN_TRY_TAB` opens a tab without the pointer |
+| `40-click-through` | only the pill takes the pointer: clicks elsewhere in the island's window reach a window under it |
+| `50-clipboard` | text and a picture copied by a Wayland app land in the history; its popup puts a clip back |
+| `65-palette` | the command palette takes the keyboard, finds an app and starts it |
 | `91-stability` | 20 hover/open/tab/fold cycles: still alive, centered, one window, bounded memory, file descriptors and threads |
 | `92-rapid` | rapid open/fold at the island's edge and quick tab clicks: no crash, no stale window, no drift |
 | `93-restart` | three stop/start cycles with settings kept: folded, centered, one process, Settings still opens |
 | `94-shortcut-soak` | the clipboard shortcut fired ten times: popup each time, no leftover window, no leak |
-| `95-shortcuts` | the real global shortcuts through GNOME's portal: popup commands, zones, capture, action commands, and the grant surviving a restart |
+| `95-shortcuts` | the real global shortcuts through GNOME's portal: popup commands, the zones picker moving a window (through AiN's GNOME Shell extension), capture, action commands, and the grant surviving a restart |
 | `96-environment` | the desktop itself: GNOME on seat0, XWayland, ydotool, and the GlobalShortcuts / RemoteDesktop / Screenshot portals |
-| `97-window-rules` | GNOME window state: above, sticky, skip-taskbar, shaped input; Settings is an ordinary window |
+| `97-window-rules` | how the windows stand with GNOME: the island unmanaged (above, on every workspace, in no list) with shaped input; Settings an ordinary window, under the island |
+| `98-notifications` | the sample notification in the pill, as a bubble and as a toast: shown, taking the pointer only where drawn, gone when its time is up |
 
 Numbers are reported with `metric ID NAME VALUE` and collected in the summary's **Metrics** table
 (and in `results.json`), so a leak shows as a trend across runs even while the checks still pass.
@@ -170,25 +189,33 @@ reads that directive (300 s otherwise).
 The VMs have no internet, so everything comes from this machine, cached in `vmtest/.cache`:
 
 1. **The revision**: a detached worktree at the commit under test (by default `git stash create`'s
-   snapshot of the working tree's tracked files: untracked files aren't tested). Guests build it
-   with `cargo build --release -p ain`.
+   snapshot of the working tree's tracked files: untracked files aren't tested, but for the guest
+   scripts, which are sent from the working tree as they are). Guests build it with
+   `cargo build --release -p ain`.
 2. **Crates**: `cargo vendor` once per `Cargo.lock`; each guest is sent only the crates it lacks.
-3. **Tools**: CMake (for libopus) from Kitware, checked against its SHA-256. sherpa-onnx's
-   libraries come with the source (`vendor/sherpa-onnx`): the build downloads nothing.
+3. **Rust**: the toolchain `rust-toolchain.toml` pins, as the release's own installers (`rustc`,
+   `cargo`, `rust-std`) from static.rust-lang.org, each checked against its SHA-256, installed
+   for the desktop user in `~/.local/opt/rust-<version>`. The template's own Rust (whatever was
+   stable when it was made) is left alone.
+4. **Tools**: CMake (for libopus and llama.cpp) from Kitware, checked against its SHA-256.
+   sherpa-onnx's libraries come with the source (`vendor/sherpa-onnx`): the build downloads nothing.
+5. **Libraries without their development package**: the native app links `libxkbcommon-x11`,
+   which the templates have (GNOME needs it) without the `-devel` package's `lib….so` name. The
+   build gives the linker that name from a folder of its own (`~/vmtest/syslibs`, on
+   `LIBRARY_PATH`). A library the template doesn't have at all still needs a new template
+   (`.github/scripts/fedora-deps.sh` lists them).
 
-The guest builds in its own target folder (`~/vmtest/target`), kept between runs. Rust and the
-system libraries are the template's: a revision needing a newer toolchain (`rust-toolchain.toml`)
-or other libraries (`.github/scripts/fedora-deps.sh`) needs new templates.
+The guest builds in its own target folder (`~/vmtest/target`), kept between runs.
 
-> [!IMPORTANT]
-> The templates were prepared for the Tauri app. The native app needs the toolchain of
-> `rust-toolchain.toml` and GPUI's libraries (`libxkbcommon-x11-devel`, `vulkan-loader-devel`,
-> `fontconfig-devel`…) in them. The guest scripts (`guest/lib.sh`, `guest/tests/`) are still the
-> ones written against the Tauri app's windows: how the island is told from the app's other
-> windows (by their titles), the tabs' and the gear's positions (`TAB_X`, `TAB_DX10`, `BAR_Y`,
-> `GEAR_FROM_RIGHT`), the waits written for a web view, the process counts that expected WebKit's
-> helpers. Paths and the build are native; those measurements must be redone on a VM before a run
-> means anything.
+After the build, the runner installs AiN's GNOME Shell extension for zones from the source under
+test, as the Install button of Settings → Zones does, and restarts the session the first time
+(GNOME loads extensions at login): on GNOME's Wayland, zones do nothing without it. Never on a
+direct VM, whose extensions are its user's.
+
+The test VMs' network may well reach the internet, whatever this section's title says. The tests
+count on the app being offline all the same (an install that can't work must say why, and nothing
+may download gigabytes): `launch_app` starts it with every address it or its tools would fetch
+from set to a closed local port (`OFFLINE_ENV` in [guest/lib.sh](guest/lib.sh)).
 
 ## The desktop
 
@@ -209,9 +236,9 @@ prints its results, one line each. Helpers come from [guest/lib.sh](guest/lib.sh
 
 ```bash
 # Clicking the stats tab shows CPU and memory.
-ensure_app                     # the app running (start_app: restart from the default settings)
-tab stats                      # open the island and click a tab (names in TABS)
-geom "$(island)"               # the island's X Y WIDTH HEIGHT
+ensure_app                     # the app running (start_app: restart from the test settings)
+tab stats                      # open the island and click a tab (names in TABS, or "more")
+pill "$(island)"               # the pill's X Y WIDTH HEIGHT (the island's input, on screen)
 check T20 "stays open" '[ "$HEIGHT" -gt 100 ]' "${WIDTH}x$HEIGHT"
 shot stats                     # the VM's screen, saved as shots/stats.png
 look T21 "CPU and RAM bars show" stats
@@ -224,17 +251,30 @@ fold_island
 - `wait_for SECONDS CONDITION` rather than `sleep`: GNOME and the app take their time,
   more on a busy host.
 - The pointer: `reach X Y` onto the island, `glide_to`/`hover_click` within it, `point X Y`
-  elsewhere, `under` (the X11 window under it); keys: `keys CODE...` (Linux key codes, the same
-  whatever the keyboard layout), `chord KEYCODE MODIFIER...` for a global shortcut.
-- The app: `start_app` (default settings), `restart_app` (settings kept), `stop_app`, `app_alive`,
-  `resources PID` (RSS, file descriptors, threads), `cycle_tabs N`, `cycle_settings N`, `gear`.
-- The app's windows: `app_windows`, `window_count`, `snapshot_windows` then `wait_new_window`
-  (sets `NEW_WINDOW`), `window_title`, `window_visible`, `wait_window_gone`.
+  elsewhere, `click`; keys: `keys CODE...` (Linux key codes, the same whatever the keyboard
+  layout), `chord KEYCODE MODIFIER...` for a global shortcut.
+- The app: `start_app` (the test settings, plus `SETTINGS_EXTRA`, with `APP_ENV`), `restart_app`
+  (settings kept), `stop_app`, `app_alive`, `app_log`, `resources PID` (RSS, file descriptors,
+  threads), `cycle_tabs N`, `cycle_settings N`, `gear`.
+- The app's windows have no titles but Settings': they are found by their X11 class and told
+  apart by what they are. `island`, `settings_window`, `window_role WINDOW` (island, settings,
+  popup, toasts, cover), `app_windows`, `window_count`, `snapshot_windows` then
+  `wait_new_window` (sets `NEW_WINDOW`), `window_visible`, `wait_window_gone`, `unmanaged WINDOW`.
+- Geometry: `wgeom WINDOW` (the window itself: `WX WY WW WH`), `geom WINDOW` (the part that takes
+  the pointer: its input shape's bounds), `pill WINDOW` (the pill's own part of it),
+  `shape_rects WINDOW` (every rectangle), `panel_origin`, `tab_point INDEX`, `gear_point`.
 - Move as a hand does: XWayland sees the pointer only over X11 windows, so the island notices it
-  leave only if it crosses its edge (`fold_island` glides out), and the web view wants a little
-  motion before a hover or a click counts.
-- Each file should stand alone (`ensure_app`, `open_island`/`fold_island`), so `--tests` can pick any.
+  leave only if it crosses its input's edge (`fold_island` glides out), and it opens on a hover
+  that lasts, not on a jump across it.
+- A click through a see-through window is proved by what is under it: `guest/target.py` opens an
+  X11 window that logs the presses it gets (see `40-click-through`).
+- Each file should stand alone (`ensure_app`, `open_island`/`fold_island`), so `--tests` can pick
+  any; one that starts the app with `AIN_TRY_TAB` stops it at its end (that island never folds).
 - A file that soaks starts with `# timeout: 900`: the runner allows that many seconds instead of 300.
 
-The island's tab positions (`TABS`, `TAB_X`, `TAB_DX10`) follow the default layout: update them
-when it changes. The screenshots of `30-tabs` show what each click opened.
+The island's window is one fixed, see-through canvas (840 × 404, widened up to the screen's width
+for the bubbles beside the pill); the pill and the open panel are drawn at its top centre, and
+`guest/lib.sh` places the tabs and the gear from the panel's layout in
+`crates/ain/src/island/mod.rs` (`PANEL_W`, `PAD`, `HEAD_H`, `TAB_SLOTS`…), at the Normal pill size
+on an unscaled screen. The tabs (`TABS`, `TAB_SLOTS`) follow the test settings: update
+them when the layout or the panel changes. The screenshots of `30-tabs` show what each click opened.

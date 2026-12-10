@@ -8,12 +8,12 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { build, backupState, ensureCmake, framesHelperDied, quietDesktop, REMOTE, reboot, restoreState, screenLocked, sendGuestScripts, sendSource, sendTestSettings, syncVendor, waitDesktop } from "./lib/deliver.ts";
+import { build, backupState, ensureCmake, ensureRust, ensureZonesHelper, framesHelperDied, quietDesktop, REMOTE, reboot, restoreState, screenLocked, sendGuestScripts, sendSource, sendTestSettings, syncVendor, waitDesktop } from "./lib/deliver.ts";
 import { Guest } from "./lib/guest.ts";
 import { sleep } from "./lib/proc.ts";
 import { loadCa, loadToken, Pve } from "./lib/pve.ts";
 import { type Check, failed, type Metric, parseLine, parseMetric, type TargetResult, writeReports } from "./lib/report.ts";
-import { Host, missingTools, type Stage, type Vendor } from "./lib/stage.ts";
+import { Host, missingTools, pinnedRust, type Stage, type Vendor } from "./lib/stage.ts";
 import { PROXMOX, type Target, TARGETS, VM_TAG } from "./targets.ts";
 
 const USAGE = `Usage: bun run vmtest [options]
@@ -144,13 +144,20 @@ async function runTarget(t: Target): Promise<TargetResult> {
     await sendTestSettings(guest);
     if (stage && vendor) {
       await ensureCmake(guest, host);
+      const rust = pinnedRust(stage.app);
+      if (rust && (await ensureRust(guest, host, rust))) log(`Rust ${rust} installed`);
       const sent = await syncVendor(guest, host, vendor, t.name);
       log(`crates: ${sent} sent, ${vendor.crates.size - sent} already there`);
       await sendSource(guest, stage);
       log("building");
       const b = Date.now();
-      appendFileSync(logFile, await build(guest));
+      appendFileSync(logFile, await build(guest, rust));
       log(`built in ${Math.round((Date.now() - b) / 1000)} s`);
+      // Never on a direct VM: its extensions are its user's own.
+      if (!t.direct && (await ensureZonesHelper(guest))) {
+        log("the zones helper (AiN's GNOME Shell extension) installed: restarting the session");
+        await reboot(guest);
+      }
     } else {
       await guest.ok(`test -x ${REMOTE}/ain`, "no build on the VM yet (run once without --no-build)");
     }

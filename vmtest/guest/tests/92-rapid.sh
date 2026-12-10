@@ -8,7 +8,7 @@ start_app
 pid=$(app_pid)
 w=$(island)
 fold_island
-geom "$w"
+pill "$w"
 base_cx=$((X + WIDTH / 2))
 base_windows=$(window_count)
 resources "$pid"
@@ -21,7 +21,7 @@ cycles=15
 started=$SECONDS
 for ((i = 1; i <= cycles; i++)); do
   open_island_sure || break
-  # Leave and come back without resting: the web view gets hover events while the window folds.
+  # Leave and come back without resting: the island gets hover events while it folds.
   fold_island >/dev/null 2>&1 || true
 done
 elapsed=$((SECONDS - started))
@@ -31,9 +31,9 @@ check S20 "survives $cycles rapid open/fold cycles" 'app_alive' "$(app_log | tai
 
 # Every tab, one after the other, with only the click's own rest: no window left over, no crash.
 open_island_sure || true
-geom "$(island)"
-for ((i = 0; i < ${#TABS[@]}; i++)); do
-  hover_click $((X + TAB_X + i * TAB_DX10 / 10)) $((Y + BAR_Y))
+for ((i = 0; i < TAB_SLOTS; i++)); do
+  tab_point "$i" || break
+  hover_click "$TX" "$TY"
   sleep 0.15
 done
 sleep 1
@@ -43,7 +43,7 @@ check S23 "no panic during the races" '! grep -qiE "panicked at|segmentation fau
   "$(grep -iE "panicked at|segmentation fault|core dumped" <<<"$(app_log)" | head -2 | tr '\n' ' ')"
 
 fold_island
-geom "$w"
+pill "$w"
 check S24 "the island keeps its centre" '[ $((X + WIDTH / 2)) -ge $((base_cx - 2)) ] && [ $((X + WIDTH / 2)) -le $((base_cx + 2)) ]' "before=${base_cx}px, now=$((X + WIDTH / 2))px (${WIDTH}px at $X)"
 check S25 "still centered after the races" '[ $((X + WIDTH / 2 - SW / 2)) -ge -2 ] && [ $((X + WIDTH / 2 - SW / 2)) -le 2 ]' "x=$X w=$WIDTH"
 resources "$pid"
@@ -52,5 +52,5 @@ metric S26 cgroup_mb_end "$CGROUP_MB"
 metric S26 processes_end "$PROCESS_COUNT"
 grew S26 "memory stays bounded through the races" "$RSS_KB" "$rss0" $((256 * 1024))
 grew S26B "the app's whole cgroup stays bounded" "$CGROUP_MB" "$cg0" 512
-grew S26C "no leaked WebKit process" "$PROCESS_COUNT" "$proc0" 4
+grew S26C "no leaked helper process" "$PROCESS_COUNT" "$proc0" 4
 shot rapid

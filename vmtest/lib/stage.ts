@@ -27,6 +27,16 @@ export interface Vendor {
   readonly crates: ReadonlyMap<string, string>;
 }
 
+/** What a build needs of a Rust release; its other components (docs, clippy…) stay on the server. */
+const RUST_COMPONENTS = ["rustc", "cargo", "rust-std"] as const;
+
+/** The toolchain a checkout pins in rust-toolchain.toml (`channel = "1.2.3"`), if it pins a release. */
+export function pinnedRust(app: string): string | undefined {
+  const file = join(app, "rust-toolchain.toml");
+  if (!existsSync(file)) return undefined;
+  return /^\s*channel\s*=\s*"(\d+\.\d+\.\d+)"/m.exec(readFileSync(file, "utf8"))?.[1];
+}
+
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 
 export class Host {
@@ -97,6 +107,25 @@ export class Host {
       if (!want || sha256(data) !== want) throw new Error(`${name}: checksum mismatch`);
       return data;
     });
+  }
+
+  /**
+   * The Rust toolchain a revision asks for (rust-toolchain.toml), as the three installers a build
+   * needs (rustc, cargo, the standard library), each checked against the SHA-256 published beside it.
+   */
+  rust(version: string): Promise<string[]> {
+    const base = "https://static.rust-lang.org/dist";
+    return Promise.all(
+      RUST_COMPONENTS.map((component) => {
+        const name = `${component}-${version}-x86_64-unknown-linux-gnu.tar.xz`;
+        return this.#once(name, async () => {
+          const want = (await download(`${base}/${name}.sha256`)).toString("utf8").trim().split(/\s+/)[0];
+          const data = await download(`${base}/${name}`);
+          if (!want || sha256(data) !== want) throw new Error(`${name}: checksum mismatch`);
+          return data;
+        });
+      }),
+    );
   }
 
   readonly #fetching = new Map<string, Promise<string>>();
