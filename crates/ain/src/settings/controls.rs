@@ -1,9 +1,11 @@
 //! What the settings pages are drawn with: a page's frame, groups of rows, and the controls
 //! that keep a state of their own (sliders, drop-downs, text boxes) with their subscriptions.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, Focusable, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, Window,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, Focusable, FontWeight, Global, IntoElement, ParentElement, Pixels,
+    SharedString, Styled, Subscription, Window, canvas,
     component::{
         ActiveTheme, IndexPath, Sizable,
         button::{Button, ButtonVariants},
@@ -62,22 +64,44 @@ pub fn caption(label: impl Into<SharedString>, hint: impl Into<SharedString>, cx
         .when(!hint.is_empty(), |caption| caption.child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint)))
 }
 
+/// The row a search result leads to, by its label: lit, and brought into view once drawn.
+#[derive(Default)]
+pub struct Sought {
+    pub label: Option<SharedString>,
+    /// Where the row was drawn, in the window; `None` until it is.
+    pub seen: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Global for Sought {}
+
+/// `row`, lit when it is the one a search result led to.
+pub fn sought(row: Div, label: &str, cx: &App) -> Div {
+    let Some(sought) = cx.try_global::<Sought>().filter(|sought| sought.label.as_deref() == Some(label)) else { return row };
+    let seen = sought.seen.clone();
+    row.relative()
+        .bg(cx.theme().primary.opacity(0.16))
+        .child(canvas(move |bounds, _, _| seen.set(Some(bounds)), |_, (), _, _| {}).absolute().top_0().left_0().size_full())
+}
+
 /// One setting: its label and hint on the left, its control on the right.
 pub fn row(label: impl Into<SharedString>, hint: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> AnyElement {
-    h_flex()
+    let label: SharedString = label.into();
+    let row = h_flex()
         .items_center()
         .justify_between()
         .gap_4()
         .px_4()
         .py_3()
-        .child(caption(label, hint, cx))
-        .child(div().flex_none().child(control))
-        .into_any_element()
+        .child(caption(label.clone(), hint, cx))
+        .child(div().flex_none().child(control));
+    sought(row, &label, cx).into_any_element()
 }
 
 /// One setting whose control takes the row's whole width, under its label.
 pub fn wide_row(label: impl Into<SharedString>, hint: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> AnyElement {
-    v_flex().gap_2().px_4().py_3().child(caption(label, hint, cx)).child(control).into_any_element()
+    let label: SharedString = label.into();
+    let row = v_flex().gap_2().px_4().py_3().child(caption(label.clone(), hint, cx)).child(control);
+    sought(row, &label, cx).into_any_element()
 }
 
 /// A small note under a group.
@@ -243,6 +267,117 @@ impl Picker {
     }
 }
 
+/// One line of a drop-down whose lines say more: what is stored, its name, and what the list says beside it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub value: SharedString,
+    pub label: SharedString,
+    /// One line under the name; "" for none.
+    pub detail: SharedString,
+    /// A figure at the end of the line (a size); "" for none.
+    pub meta: SharedString,
+    /// A small tag ("Downloaded"); "" for none.
+    pub badge: SharedString,
+}
+
+impl Entry {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { value: value.into(), label: label.into(), ..Self::default() }
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.meta = meta.into();
+        self
+    }
+
+    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
+        self.badge = badge.into();
+        self
+    }
+}
+
+impl SearchableListItem for Entry {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, tag) = (theme.muted_foreground, theme.secondary);
+        // The list sizes a line to what it holds: the figure goes before the detail, which may be cut short.
+        let under = [self.meta.as_ref(), self.detail.as_ref()].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ");
+        let name = h_flex().items_center().gap_2().child(self.label.clone()).when(!self.badge.is_empty(), |name| {
+            name.child(div().flex_none().px_1p5().rounded(px(5.0)).bg(tag).text_xs().text_color(muted).child(self.badge.clone()))
+        });
+        v_flex().min_w_0().child(name).when(!under.is_empty(), |line| line.child(div().text_xs().text_color(muted).truncate().child(under)))
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+/// The narrowest a menu's list opens: room for a line's detail.
+const MENU_WIDTH: f32 = 340.0;
+
+/// A drop-down whose lines can change while it is shown (models get downloaded, screens plugged in).
+pub struct Menu {
+    entries: Vec<Entry>,
+    state: Entity<SelectState<Vec<Entry>>>,
+    _picked: Subscription,
+}
+
+impl Menu {
+    /// A drop-down of `entries` showing `chosen`; `on_pick` gets the value picked.
+    pub fn new<V: 'static>(
+        entries: Vec<Entry>,
+        chosen: &str,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        on_pick: impl Fn(&mut V, &str, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let at = position(&entries, chosen);
+        let state = cx.new(|cx| SelectState::new(entries.clone(), at, window, cx));
+        let picked = cx.subscribe_in(&state, window, move |view, _, event: &SelectEvent<Vec<Entry>>, window, cx| {
+            let SelectEvent::Confirm(Some(value)) = event else { return };
+            on_pick(view, value, window, cx);
+        });
+        Self { entries, state, _picked: picked }
+    }
+
+    /// Lists `entries` with `chosen` picked, or nothing picked when it isn't one of them.
+    pub fn show(&mut self, entries: Vec<Entry>, chosen: &str, window: &mut Window, cx: &mut App) {
+        if entries != self.entries {
+            self.entries = entries.clone();
+            self.state.update(cx, |state, cx| state.set_items(entries, window, cx));
+        }
+        let wanted = position(&self.entries, chosen);
+        if self.state.read(cx).selected_index(cx) != wanted {
+            self.state.update(cx, |state, cx| state.set_selected_index(wanted, window, cx));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The drop-down, `width` px wide.
+    pub fn render(&self, width: f32, placeholder: &'static str) -> Div {
+        div().w(px(width)).child(Select::new(&self.state).placeholder(placeholder).menu_width(px(width.max(MENU_WIDTH))))
+    }
+}
+
+fn position(entries: &[Entry], chosen: &str) -> Option<IndexPath> {
+    entries.iter().position(|entry| entry.value.as_ref() == chosen).map(IndexPath::new)
+}
+
 /// Where an edit of a text box stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edit {
@@ -390,4 +525,17 @@ pub fn color_field(
         })
         .child(div().size(px(26.0)).flex_none().rounded(px(6.0)).border_1().border_color(cx.theme().border).bg(swatch))
         .child(text.render(110.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_what_is_chosen_among_a_menus_lines() {
+        let entries = [Entry::new("", "System default"), Entry::new("usb", "USB microphone")];
+        assert_eq!(position(&entries, "usb"), Some(IndexPath::new(1)));
+        assert_eq!(position(&entries, ""), Some(IndexPath::new(0)));
+        assert_eq!(position(&entries, "gone"), None);
+    }
 }

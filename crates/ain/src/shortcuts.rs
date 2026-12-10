@@ -1,11 +1,12 @@
 //! Global shortcuts: each widget's commands, on the keys the settings give them. A command shows
 //! in the popup, over a capture of the screen, or nowhere: its feature then acts on the key itself.
+//! On Wayland, which lets no app grab keys, the desktop's portal binds them instead.
 
 use std::collections::{BTreeMap, HashMap};
 
 use ain_core::{
     Event,
-    popup::{Action, ActionKind, Surface, reason},
+    popup::{Action, ActionKind, Binding, Surface, reason},
 };
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use gpui_kit::{App, BorrowAppContext, Global};
@@ -42,9 +43,13 @@ pub fn shortcut_of(entry: &Entry, chosen: &BTreeMap<String, Option<String>>) -> 
     }
 }
 
-/// Command id → shortcut and surface, for every command that has a shortcut.
-pub fn bindings(entries: &[Entry], chosen: &BTreeMap<String, Option<String>>) -> BTreeMap<String, (String, Surface)> {
-    entries.iter().filter_map(|entry| Some((entry.id(), (shortcut_of(entry, chosen)?, entry.command.surface)))).collect()
+/// Command id → shortcut, surface and label, for every command that has a shortcut.
+pub fn bindings(entries: &[Entry], chosen: &BTreeMap<String, Option<String>>) -> BTreeMap<String, Binding> {
+    let binding = |entry: &Entry| {
+        let (surface, label) = (entry.command.surface, entry.command.label.to_string());
+        Some((entry.id(), Binding { shortcut: shortcut_of(entry, chosen)?, surface, label }))
+    };
+    entries.iter().filter_map(binding).collect()
 }
 
 /// "Super+Shift+KeyB" → ["Win", "Shift", "B"], for display as keycaps.
@@ -55,7 +60,11 @@ pub fn keycaps(shortcut: &str) -> Vec<String> {
             let named = match part {
                 "Super" => "Win",
                 "Backquote" => "`",
-                _ => part.strip_prefix("Key").or_else(|| part.strip_prefix("Digit")).or_else(|| part.strip_prefix("Arrow")).unwrap_or(part),
+                "ArrowLeft" => "←",
+                "ArrowRight" => "→",
+                "ArrowUp" => "↑",
+                "ArrowDown" => "↓",
+                _ => part.strip_prefix("Key").or_else(|| part.strip_prefix("Digit")).unwrap_or(part),
             };
             named.to_string()
         })
@@ -68,16 +77,19 @@ pub struct Shortcuts {
     /// By hotkey id: the command it runs.
     bound: HashMap<u32, (HotKey, String, Surface)>,
     /// What was last asked for, to register again only when it changes.
-    wanted: BTreeMap<String, (String, Surface)>,
+    wanted: BTreeMap<String, Binding>,
     /// Command id → why its shortcut couldn't be registered.
     pub failures: BTreeMap<String, String>,
+    /// The desktop's shortcut service, which binds them on Wayland.
+    #[cfg(target_os = "linux")]
+    portal: Option<std::sync::Arc<ain_core::popup::Portal>>,
 }
 
 impl Global for Shortcuts {}
 
 impl Shortcuts {
     /// Registers `wanted`, replacing what was registered before.
-    fn bind(&mut self, wanted: BTreeMap<String, (String, Surface)>) {
+    fn bind(&mut self, wanted: BTreeMap<String, Binding>) {
         if wanted == self.wanted {
             return;
         }
@@ -87,7 +99,7 @@ impl Shortcuts {
         }
         self.bound.clear();
         self.failures.clear();
-        for (command, (shortcut, surface)) in &wanted {
+        for (command, Binding { shortcut, surface, .. }) in &wanted {
             let registered = shortcut.parse::<HotKey>().map_err(|e| e.to_string()).and_then(|hotkey| {
                 manager.register(hotkey).map_err(|e| format!("{e:?} {e}"))?;
                 Ok(hotkey)
@@ -128,15 +140,80 @@ fn try_at_start(cx: &mut App) {
     .detach();
 }
 
+/// The token the desktop sent with the shortcut that asks for a window, which a Wayland desktop
+/// wants before it hands that window the focus; taking it uses it up.
+#[cfg(target_os = "linux")]
+#[allow(dead_code, reason = "GPUI has no call yet that gives a window an activation token")]
+pub fn take_token(cx: &App) -> Option<String> {
+    cx.try_global::<Shortcuts>()?.portal.as_ref()?.take_token()
+}
+
+/// Binds `wanted` through the desktop's portal, off the app's thread: the desktop may first ask
+/// the user to confirm them. What couldn't be bound comes back as the failures.
+#[cfg(target_os = "linux")]
+fn bind_through_portal(cx: &mut App, wanted: BTreeMap<String, Binding>) {
+    let shortcuts = cx.global::<Shortcuts>();
+    let Some(portal) = shortcuts.portal.clone() else { return };
+    if wanted == shortcuts.wanted {
+        return;
+    }
+    cx.update_global::<Shortcuts, _>(|shortcuts, _| shortcuts.wanted = wanted.clone());
+    let binding = cx.background_executor().spawn(async move { portal.bind(wanted) });
+    cx.spawn(async move |cx| {
+        let failures = binding.await;
+        for (command, why) in &failures {
+            eprintln!("ain: shortcut for {command}: {why}");
+        }
+        cx.update(|cx| cx.update_global::<Shortcuts, _>(|shortcuts, _| shortcuts.failures = failures));
+    })
+    .detach();
+}
+
+/// Starts the portal's side on Wayland: the shortcuts it reports run as grabbed keys do.
+#[cfg(target_os = "linux")]
+fn portal(cx: &mut App) -> Option<std::sync::Arc<ain_core::popup::Portal>> {
+    if !ain_core::popup::Portal::wanted() {
+        return None;
+    }
+    let (heard, hearing) = async_channel::unbounded::<(String, Surface, ActionKind)>();
+    // Called on the portal's own thread: the command runs on the app's.
+    let portal = ain_core::popup::Portal::new(move |command, surface, kind| _ = heard.try_send((command.to_string(), surface, kind)));
+    cx.spawn(async move |cx| {
+        while let Ok((command, surface, kind)) = hearing.recv().await {
+            cx.update(|cx| trigger(cx, &command, surface, kind));
+        }
+    })
+    .detach();
+    Some(std::sync::Arc::new(portal))
+}
+
 /// Registers the commands' shortcuts, and keeps them in step with the settings.
 pub fn init(cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    let portal = portal(cx);
+    #[cfg(target_os = "linux")]
+    let grabbing = portal.is_none();
+    #[cfg(not(target_os = "linux"))]
+    let grabbing = true;
     // Created here, on the app's thread: the system delivers the keys to the thread that asked.
-    let manager = GlobalHotKeyManager::new().map_err(|e| eprintln!("ain: no global shortcuts: {e}")).ok();
+    // Not on Wayland, where no app can grab a key.
+    let manager = grabbing.then(|| GlobalHotKeyManager::new().map_err(|e| eprintln!("ain: no global shortcuts: {e}")).ok()).flatten();
     let (pressed, presses) = async_channel::unbounded();
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| _ = pressed.try_send(event)));
-    cx.set_global(Shortcuts { manager, bound: HashMap::new(), wanted: BTreeMap::new(), failures: BTreeMap::new() });
+    cx.set_global(Shortcuts {
+        manager,
+        bound: HashMap::new(),
+        wanted: BTreeMap::new(),
+        failures: BTreeMap::new(),
+        #[cfg(target_os = "linux")]
+        portal,
+    });
     let rebind = |cx: &mut App| {
         let wanted = bindings(&entries(), &cx.global::<Ain>().settings.shortcuts);
+        #[cfg(target_os = "linux")]
+        if cx.global::<Shortcuts>().portal.is_some() {
+            return bind_through_portal(cx, wanted);
+        }
         cx.update_global::<Shortcuts, _>(|shortcuts, _| shortcuts.bind(wanted));
     };
     rebind(cx);
@@ -179,17 +256,22 @@ mod tests {
         chosen.insert("demo.history".to_string(), None);
         chosen.insert("demo.talk".to_string(), Some("Ctrl+Alt+KeyT".to_string()));
         assert_eq!(shortcut_of(&entries[0], &chosen), None, "turned off");
-        assert_eq!(
-            bindings(&entries, &chosen),
-            BTreeMap::from([("demo.talk".to_string(), ("Ctrl+Alt+KeyT".to_string(), Surface::Action))])
-        );
+        let talk = Binding { shortcut: "Ctrl+Alt+KeyT".into(), surface: Surface::Action, label: "Talk".into() };
+        assert_eq!(bindings(&entries, &chosen), BTreeMap::from([("demo.talk".to_string(), talk)]));
+    }
+
+    #[test]
+    fn binds_only_commands_that_have_a_shortcut_with_what_they_do() {
+        let history = Binding { shortcut: "Super+Shift+KeyB".into(), surface: Surface::Popup, label: "History".into() };
+        assert_eq!(bindings(&demo(), &BTreeMap::new()), BTreeMap::from([("demo.history".to_string(), history)]));
     }
 
     #[test]
     fn shows_shortcuts_as_keycaps() {
         assert_eq!(keycaps("Super+Shift+KeyB"), ["Win", "Shift", "B"]);
         assert_eq!(keycaps("Super+Alt+Digit4"), ["Win", "Alt", "4"]);
-        assert_eq!(keycaps("Ctrl+ArrowUp"), ["Ctrl", "Up"]);
+        assert_eq!(keycaps("Ctrl+Alt+Super+ArrowLeft"), ["Ctrl", "Alt", "Win", "←"]);
+        assert_eq!(keycaps("Ctrl+ArrowUp"), ["Ctrl", "↑"]);
         assert_eq!(keycaps("F5"), ["F5"]);
     }
 

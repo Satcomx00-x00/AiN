@@ -57,11 +57,13 @@ pub struct Field {
     pub kind: Kind,
     /// Drawn by the widget's own settings panel rather than as a standard control.
     pub in_panel: bool,
+    /// Only matters on the collapsed pill: Settings → Pill offers it while the widget is placed there.
+    pub pill: bool,
 }
 
 impl Field {
     pub const fn new(key: &'static str, label: &'static str, kind: Kind) -> Self {
-        Self { key, label, hint: "", kind, in_panel: false }
+        Self { key, label, hint: "", kind, in_panel: false, pill: false }
     }
 
     pub const fn hint(mut self, hint: &'static str) -> Self {
@@ -71,6 +73,11 @@ impl Field {
 
     pub const fn in_panel(mut self) -> Self {
         self.in_panel = true;
+        self
+    }
+
+    pub const fn pill(mut self) -> Self {
+        self.pill = true;
         self
     }
 

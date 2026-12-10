@@ -3,22 +3,24 @@
 
 use ain_core::popup::ActionKind;
 use gpui_kit::{
-    Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render, SharedString, Styled,
+    App, Context, Div, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render, SharedString, Styled,
     Subscription, Window,
     component::{
         ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         kbd::Kbd,
+        v_flex,
     },
     div,
     prelude::FluentBuilder,
 };
 
-use super::controls::{caption, group, note, page};
+use super::controls::{caption, group, note, page, sought};
 use crate::{
     app::{self, Ain},
     shortcuts::{self, Entry, entries, keycaps, shortcut_of},
+    widget::{Command, Meta},
 };
 
 /// The key a press names, as the DOM's `KeyboardEvent.code` does ("KeyB", "Digit4", "F9",
@@ -116,7 +118,14 @@ pub fn recorded(modifiers: Modifiers, key: &str) -> Option<Recorded> {
     }
 }
 
+/// A command's row on the Shortcuts page, by what it's called: "Dictate · Dictation".
+pub fn title(command: &Command, widget: &Meta) -> String {
+    format!("{} · {}", command.label, widget.label)
+}
+
 pub struct Shortcuts {
+    /// The widget whose commands these are, at the top of its page; `None` for the page of them all.
+    only: Option<&'static str>,
     /// The command whose next key press becomes its shortcut.
     recording: Option<String>,
     /// Holds the keyboard while recording.
@@ -128,11 +137,17 @@ pub struct Shortcuts {
 impl Shortcuts {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            only: None,
             recording: None,
             focus: cx.focus_handle(),
             _settings: cx.observe_global::<Ain>(|_, cx| cx.notify()),
             _failures: cx.observe_global::<shortcuts::Shortcuts>(|_, cx| cx.notify()),
         }
+    }
+
+    /// One widget's shortcuts, as the top of its page shows them.
+    pub fn of(widget: &'static str, cx: &mut Context<Self>) -> Self {
+        Self { only: Some(widget), ..Self::new(cx) }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -148,19 +163,20 @@ impl Shortcuts {
         cx.notify();
     }
 
-    fn row(&self, entry: Entry, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    /// Why the system refused a command's shortcut, if it did.
+    fn failure(id: &str, cx: &App) -> Option<String> {
+        cx.try_global::<shortcuts::Shortcuts>().and_then(|shortcuts| shortcuts.failures.get(id).cloned())
+    }
+
+    /// A shortcut's recorder: the keys, Change (then press the new ones), Reset when changed, and Try it.
+    fn recorder(&self, entry: Entry, cx: &mut Context<Self>) -> Div {
         let id = entry.id();
         let settings = &cx.global::<Ain>().settings;
         let current = shortcut_of(&entry, &settings.shortcuts);
         let is_default = !settings.shortcuts.contains_key(&id);
-        let failed = cx.try_global::<shortcuts::Shortcuts>().and_then(|shortcuts| shortcuts.failures.get(&id).cloned());
         let recording = self.recording.as_deref() == Some(id.as_str());
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let muted = cx.theme().muted_foreground;
 
-        let hint = match &failed {
-            Some(why) => format!("{} — {why}: pick another shortcut.", entry.command.description),
-            None => entry.command.description.to_string(),
-        };
         let keys = if recording {
             div().text_xs().text_color(muted).child("Esc to cancel, Backspace to turn off").into_any_element()
         } else if let Some(shortcut) = &current {
@@ -188,24 +204,77 @@ impl Shortcuts {
             let (id, surface) = (id.clone(), entry.command.surface);
             button("try", "Try it").ghost().on_click(move |_, _, cx| shortcuts::trigger(cx, &id, surface, ActionKind::Tap))
         };
-        h_flex()
+        h_flex().flex_none().items_center().gap_2().child(keys).child(change).children(reset).child(try_it)
+    }
+
+    fn row(&self, entry: Entry, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let failed = Self::failure(&entry.id(), cx);
+        let danger = cx.theme().danger;
+        let hint = match &failed {
+            Some(why) => format!("{} — {why}: pick another shortcut.", entry.command.description),
+            None => entry.command.description.to_string(),
+        };
+        let title = title(entry.command, entry.widget);
+        let row = h_flex()
             .items_center()
             .justify_between()
             .gap_4()
             .px_4()
             .py_3()
-            .child(
-                caption(format!("{} · {}", entry.command.label, entry.widget.label), hint, cx)
-                    .when(failed.is_some(), |caption| caption.text_color(danger)),
-            )
-            .child(h_flex().flex_none().items_center().gap_2().child(keys).child(change).children(reset).child(try_it))
-            .into_any_element()
+            .child(caption(title.clone(), hint, cx).when(failed.is_some(), |caption| caption.text_color(danger)))
+            .child(self.recorder(entry, cx));
+        sought(row, &title, cx).into_any_element()
     }
+
+    /// A widget's shortcut at the top of its page: named only when the widget has several, and
+    /// saying so when the system couldn't take it.
+    fn compact(&self, entry: Entry, named: bool, cx: &mut Context<Self>) -> Div {
+        let failed = Self::failure(&entry.id(), cx);
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let label = page_label(entry.command.label, named, failed.is_some());
+        let why = failed.map_or_else(|| entry.command.description.to_string(), |why| format!("{why}: pick another shortcut."));
+        let failed = label.ends_with(NOT_SET);
+        h_flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(if failed { danger } else { muted })
+                            .child(label),
+                    )
+                    .child(div().text_xs().text_color(muted).child(why)),
+            )
+            .child(self.recorder(entry, cx))
+    }
+}
+
+const NOT_SET: &str = " — not set";
+
+/// What a widget's page calls one of its shortcuts.
+pub fn page_label(command: &str, named: bool, failed: bool) -> String {
+    format!("{}{}", if named { command } else { "Shortcut" }, if failed { NOT_SET } else { "" })
+}
+
+/// The commands of `widget`, or of every widget.
+pub fn commands_of(widget: Option<&str>) -> Vec<Entry> {
+    entries().into_iter().filter(|entry| widget.is_none_or(|id| entry.widget.id == id)).collect()
 }
 
 impl Render for Shortcuts {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<_> = entries().into_iter().map(|entry| self.row(entry, cx)).collect();
+        let entries = commands_of(self.only);
+        if self.only.is_some() {
+            let named = entries.len() > 1;
+            let rows: Vec<_> = entries.into_iter().map(|entry| self.compact(entry, named, cx)).collect();
+            return v_flex().gap_2().track_focus(&self.focus).on_key_down(cx.listener(Self::key_down)).children(rows);
+        }
+        let rows: Vec<_> = entries.into_iter().map(|entry| self.row(entry, cx)).collect();
         let lead = "Keys that work anywhere, even while another app has the focus. Click Change, then press the new keys.";
         page("Shortcuts", lead, cx)
             .track_focus(&self.focus)
@@ -272,6 +341,25 @@ mod tests {
             let shortcut = from_key(held(true, false, true, false), &key).unwrap_or_else(|| panic!("{key} gives no shortcut"));
             assert!(shortcut.parse::<HotKey>().is_ok(), "{key} → {shortcut}");
         }
+    }
+
+    #[test]
+    fn a_widgets_page_names_its_shortcut_only_among_several_and_says_when_it_is_not_set() {
+        assert_eq!(page_label("Dictate", false, false), "Shortcut");
+        assert_eq!(page_label("Dictate", true, false), "Dictate");
+        assert_eq!(page_label("Dictate", false, true), "Shortcut — not set");
+        assert_eq!(page_label("Dictate", true, true), "Dictate — not set");
+    }
+
+    #[test]
+    fn a_widgets_page_shows_its_own_commands() {
+        assert_eq!(commands_of(None).len(), entries().len());
+        for entry in entries() {
+            let own = commands_of(Some(entry.widget.id));
+            assert!(!own.is_empty() && own.iter().all(|other| other.widget.id == entry.widget.id));
+            assert_eq!(title(entry.command, entry.widget), format!("{} · {}", entry.command.label, entry.widget.label));
+        }
+        assert!(commands_of(Some("no-such-widget")).is_empty());
     }
 
     #[test]

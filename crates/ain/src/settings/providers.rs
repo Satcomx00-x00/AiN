@@ -50,6 +50,24 @@ pub fn preset_by_id(id: &str) -> &'static Preset {
     PRESETS.iter().find(|preset| preset.id == id).unwrap_or(&PRESETS[PRESETS.len() - 1])
 }
 
+/// Where `preset` points: the address the core reports (its `AIN_PROVIDER_*_URL` override, if set).
+pub fn address_of(preset: &Preset, urls: &providers::PresetUrls) -> String {
+    match preset.id {
+        "openai" => urls.openai.clone(),
+        "groq" => urls.groq.clone(),
+        "mistral" => urls.mistral.clone(),
+        _ => urls.custom.clone(),
+    }
+}
+
+/// `provider`, at `address` rather than where its preset is built to point.
+pub fn at_address(mut provider: Value, address: &str) -> Value {
+    if let Some(provider) = provider.as_object_mut().filter(|_| !address.trim().is_empty()) {
+        provider.insert("baseUrl".into(), address.trim().into());
+    }
+    provider
+}
+
 const AUTH_CHOICES: &[(&str, &str)] = &[("none", "None"), ("env", "Variable"), ("file", "File")];
 
 /// A text of a stored provider; "" when it isn't there.
@@ -242,7 +260,7 @@ impl Providers {
         });
         let url = TextBox::line(
             text(provider, "baseUrl"),
-            preset.base_url,
+            &address_of(preset, &providers::preset_urls()),
             false,
             window,
             cx,
@@ -271,7 +289,7 @@ impl Providers {
         let preset = preset_by_id(self.preset.value(cx).as_deref().unwrap_or_default());
         app::save(cx, |settings| {
             let taken: Vec<&str> = settings.providers.iter().map(|provider| text(provider, "id")).collect();
-            let provider = new_provider(preset, &taken);
+            let provider = at_address(new_provider(preset, &taken), &address_of(preset, &providers::preset_urls()));
             settings.providers.push(provider);
         });
     }
@@ -453,6 +471,22 @@ mod tests {
         );
         assert_eq!(new_provider(preset_by_id("custom"), &[])["auth"], json!({ "kind": "none" }));
         assert_eq!(preset_by_id("gone").id, "custom");
+    }
+
+    #[test]
+    fn a_new_provider_starts_at_the_address_the_core_reports() {
+        let urls = providers::PresetUrls {
+            openai: "http://gateway.lan/openai/v1".into(),
+            groq: "https://api.groq.com/openai/v1".into(),
+            mistral: "https://api.mistral.ai/v1".into(),
+            custom: "http://lab:8000/v1".into(),
+        };
+        let openai = preset_by_id("openai");
+        assert_eq!(address_of(openai, &urls), "http://gateway.lan/openai/v1");
+        assert_eq!(address_of(preset_by_id("custom"), &urls), "http://lab:8000/v1");
+        assert_eq!(address_of(preset_by_id("unknown"), &urls), "http://lab:8000/v1");
+        assert_eq!(at_address(new_provider(openai, &[]), &address_of(openai, &urls))["baseUrl"], "http://gateway.lan/openai/v1");
+        assert_eq!(at_address(new_provider(openai, &[]), " ")["baseUrl"], openai.base_url, "nothing reported keeps the built-in address");
     }
 
     #[test]

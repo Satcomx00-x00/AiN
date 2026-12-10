@@ -2,19 +2,21 @@
 
 use ain_core::settings::play_greeting;
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement, Render, Styled, Subscription, Window,
+    App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Subscription, Window,
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
-        h_flex,
+        h_flex, v_flex,
     },
+    div, px,
 };
 
-use super::controls::{Choice, Edit, Number, Picker, TextBox, color_field, group, page, row, segmented};
+use super::controls::{Choice, Edit, Number, Picker, TextBox, color_field, group, page, row, segmented, wide_row};
 use crate::{
     app::{self, Ain},
     config::{CURVE_RANGE, General, HIDDEN_STYLE, PillSize, REVEAL_RANGE, WIDTH_RANGE},
-    theme::{THEMES, theme_by_id, typed_hex},
+    theme::{THEMES, Theme, parse_hex, theme_by_id, typed_hex},
     ui,
 };
 
@@ -42,12 +44,49 @@ pub fn greeting_shown(stored: &str) -> &'static str {
     GREETINGS.iter().find(|(id, _)| *id == stored).map_or(GREETINGS[0].0, |(id, _)| id)
 }
 
+/// Choosing a theme takes its pill and accent colors too.
+fn pick_theme(cx: &mut App, theme: &'static Theme) {
+    app::save(cx, |s| {
+        s.general.theme = theme.id.into();
+        s.general.pill_color = theme.bg.into();
+        s.general.accent_color = theme.accent.into();
+    });
+}
+
+/// Every theme as a tile in its own colors, the chosen one ringed.
+fn theme_grid(chosen: &str, cx: &App) -> Div {
+    let (ring, muted, foreground, border) = (cx.theme().primary, cx.theme().muted_foreground, cx.theme().foreground, cx.theme().border);
+    let color = |hex: &str| parse_hex(hex).map_or(border, ui::color);
+    h_flex().flex_wrap().gap_3().children(THEMES.iter().map(|theme| {
+        let current = theme.id == chosen;
+        let dots = [theme.accent, theme.ok, theme.warn, theme.hot].map(|hex| div().size(px(8.0)).rounded_full().bg(color(hex)));
+        let preview = h_flex()
+            .items_center()
+            .justify_between()
+            .h(px(46.0))
+            .px_2p5()
+            .rounded(px(10.0))
+            .bg(color(theme.bg))
+            .border_2()
+            .border_color(if current { ring } else { border })
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color(theme.fg)).child("Aa"))
+            .child(h_flex().gap_0p5().children(dots));
+        v_flex()
+            .id(theme.id)
+            .w(px(104.0))
+            .gap_1p5()
+            .cursor_pointer()
+            .on_click(move |_, _, cx| pick_theme(cx, theme))
+            .child(preview)
+            .child(div().text_xs().truncate().text_color(if current { foreground } else { muted }).child(theme.name))
+    }))
+}
+
 pub struct Appearance {
     style: Picker,
     reveal: Number,
     width: Number,
     curve: Number,
-    theme: Picker,
     pill_color: TextBox,
     accent_color: TextBox,
     greeting: Picker,
@@ -89,7 +128,6 @@ impl Appearance {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let general = cx.global::<Ain>().settings.general.clone();
         let styles = STYLES.iter().map(|&(id, label, _)| Choice::new(id, label)).collect();
-        let themes = THEMES.iter().map(|theme| Choice::new(theme.id, theme.name)).collect();
         let greetings = GREETINGS.iter().map(|&(id, label)| Choice::new(id, label)).collect();
         let settings = cx.observe_global_in::<Ain>(window, |appearance, window, cx| {
             appearance.sync(window, cx);
@@ -103,15 +141,6 @@ impl Appearance {
             reveal: Number::in_range(REVEAL_RANGE, general.reveal_delay, cx, |ms, cx| app::save(cx, |s| s.general.reveal_delay = ms)),
             width: Number::in_range(WIDTH_RANGE, general.pill_width, cx, |px, cx| app::save(cx, |s| s.general.pill_width = px)),
             curve: Number::in_range(CURVE_RANGE, general.pill_curve, cx, |percent, cx| app::save(cx, |s| s.general.pill_curve = percent)),
-            // Choosing a theme takes its pill and accent colors too.
-            theme: Picker::new(themes, theme_by_id(&general.theme).id, true, window, cx, |id, cx| {
-                let theme = theme_by_id(id);
-                app::save(cx, |s| {
-                    s.general.theme = theme.id.into();
-                    s.general.pill_color = theme.bg.into();
-                    s.general.accent_color = theme.accent.into();
-                });
-            }),
             pill_color: color_box(Tint::Pill, &general, window, cx),
             accent_color: color_box(Tint::Accent, &general, window, cx),
             greeting: Picker::new(greetings, greeting_shown(&general.greeting), false, window, cx, |id, cx| {
@@ -128,7 +157,6 @@ impl Appearance {
         self.reveal.sync(general.reveal_delay as f32, window, cx);
         self.width.sync(general.pill_width as f32, window, cx);
         self.curve.sync(general.pill_curve as f32, window, cx);
-        self.theme.sync(theme_by_id(&general.theme).id, window, cx);
         self.pill_color.sync(&general.pill_color, window, cx);
         self.accent_color.sync(&general.accent_color, window, cx);
         self.greeting.sync(greeting_shown(&general.greeting), window, cx);
@@ -184,7 +212,7 @@ impl Render for Appearance {
             .child(group(
                 Some("Colors"),
                 vec![
-                    row("Theme", "It gives the text and status colors, and sets the two colors below.", self.theme.render(220.0), cx),
+                    wide_row("Theme", theme.name, theme_grid(theme.id, cx), cx),
                     row("Pill color", "The island's background.", pill_color, cx),
                     row("Accent color", "Buttons, progress and highlights, here too.", accent_color, cx),
                 ],
@@ -218,6 +246,16 @@ mod tests {
         }
         assert_eq!(STYLES[0].0, General::default().style);
         assert_eq!(GREETINGS[0].0, General::default().greeting);
+    }
+
+    #[test]
+    fn every_theme_draws_as_a_tile_in_its_own_colors() {
+        for theme in THEMES {
+            for hex in [theme.bg, theme.fg, theme.accent, theme.ok, theme.warn, theme.hot] {
+                assert!(parse_hex(hex).is_some(), "{}: {hex}", theme.id);
+            }
+            assert!(!theme.name.is_empty() && theme_by_id(theme.id).id == theme.id);
+        }
     }
 
     #[test]

@@ -14,6 +14,8 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 
+use crate::locale::Locale;
+
 use super::{
     dictation::{ENGINE, REMOTE_MODEL, SHOW_PROBLEM_MS, STOP, chip, clock, head, main_button, now_ms, status},
     speech_settings::{Capability, Engine, Own, panel},
@@ -60,15 +62,15 @@ const LISTENING: u32 = 0xff453a;
 /// How close to its end (px) the list is still taken to follow the newest line.
 const PINNED: f32 = 24.0;
 
-/// A line's time of day in `zone`, e.g. 14:05:09.
-fn time_in(at: u64, zone: TimeZone) -> String {
+/// A line's time of day in `zone` as `locale` writes it, e.g. 14:05:09.
+fn time_in(at: u64, zone: TimeZone, locale: Locale) -> String {
     let at = Timestamp::from_millisecond(i64::try_from(at).unwrap_or(i64::MAX)).unwrap_or(Timestamp::UNIX_EPOCH);
-    at.to_zoned(zone).strftime("%H:%M:%S").to_string()
+    locale.time_with_seconds(&at.to_zoned(zone))
 }
 
-/// A line's time of day, on this computer's clock.
+/// A line's time of day, on this computer's clock and as this system writes it.
 pub fn time_of(at: u64) -> String {
-    time_in(at, TimeZone::system())
+    time_in(at, TimeZone::system(), Locale::system())
 }
 
 /// The transcript as text to paste: one line each, after its time when `times` is on.
@@ -295,9 +297,11 @@ mod tests {
 
     #[test]
     fn writes_a_lines_time_of_day() {
-        assert_eq!(time_in(AT, TimeZone::UTC), "14:05:09");
-        assert_eq!(time_in(AT + 4000, TimeZone::UTC), "14:05:13");
-        assert_eq!(time_in(u64::MAX, TimeZone::UTC).len(), 8, "a time that can't be is still a time");
+        let french = Locale::of("fr-FR");
+        assert_eq!(time_in(AT, TimeZone::UTC, french), "14:05:09");
+        assert_eq!(time_in(AT + 4000, TimeZone::UTC, french), "14:05:13");
+        assert_eq!(time_in(AT, TimeZone::UTC, Locale::of("en-US")), "02:05:09 PM");
+        assert_eq!(time_in(u64::MAX, TimeZone::UTC, french).len(), 8, "a time that can't be is still a time");
     }
 
     #[test]

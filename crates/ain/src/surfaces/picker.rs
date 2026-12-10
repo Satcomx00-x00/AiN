@@ -19,7 +19,7 @@ use super::{Surfaces, digit, popup};
 use crate::{
     app::Ain,
     ui::{self, Look, faded},
-    widgets::clipboard::{ago, badge, preview},
+    widgets::clipboard::{Thumbs, ago, describe, mark},
 };
 
 /// The command this view answers.
@@ -31,13 +31,14 @@ const PREVIEW: usize = 160;
 
 const SEARCH: &str = r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>"#;
 
-/// Clips whose text contains every word of the query, whatever the case, in history order.
+/// Clips whose text (for an image, "image" and its size) contains every word of the query,
+/// whatever the case, in history order.
 pub fn matching(clips: &[Clip], query: &str) -> Vec<Clip> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     clips
         .iter()
         .filter(|clip| {
-            let text = clip.text.to_lowercase();
+            let text = if clip.image.is_some() { describe(clip, PREVIEW) } else { clip.text.clone() }.to_lowercase();
             words.iter().all(|word| text.contains(word))
         })
         .cloned()
@@ -62,6 +63,7 @@ pub struct Picker {
     search: Entity<InputState>,
     /// The history as read when the popup was shown, newest first.
     clips: Vec<Clip>,
+    thumbs: Thumbs,
     /// Those the search keeps.
     shown: Vec<Clip>,
     /// The selected row of `shown`.
@@ -80,12 +82,13 @@ impl Picker {
         .detach();
         // The colors and the "paste" option follow the settings.
         cx.observe_global::<Ain>(|_, cx| cx.notify()).detach();
-        Self { search, clips: Vec::new(), shown: Vec::new(), index: 0, list: ScrollHandle::new() }
+        Self { search, clips: Vec::new(), thumbs: Thumbs::default(), shown: Vec::new(), index: 0, list: ScrollHandle::new() }
     }
 
     /// Starts over, each time the popup is shown: an empty search over the history as it is now.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clips = crate::widgets::clipboard::texts(cx);
+        self.clips = cx.global::<Ain>().services.clipboard.items();
+        self.thumbs.follow(&self.clips);
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             search.focus(window, cx);
@@ -104,11 +107,11 @@ impl Picker {
         cx.notify();
     }
 
-    /// Copies the clip of row `index`, hides the popup, then pastes into the app the user was in
+    /// Puts the clip of row `index` back on the clipboard, text or image, hides the popup, then pastes into the app the user was in
     /// when the clipboard widget is set to.
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(clip) = self.shown.get(index) else { return };
-        let text = clip.text.clone();
+        let id = clip.id;
         let ain = cx.global::<Ain>();
         let (clipboard, paste) = (Arc::clone(&ain.services.clipboard), ain.settings.flag("clipboard", "paste", true));
         let previous = Arc::clone(&cx.default_global::<Surfaces>().previous);
@@ -116,7 +119,7 @@ impl Picker {
         // Off the main thread: another app may be holding the clipboard, and pasting waits for
         // the focus to settle.
         cx.background_spawn(async move {
-            match clipboard.copy(text) {
+            match clipboard.restore(id) {
                 Ok(()) if paste => previous.paste(),
                 Ok(()) => {}
                 Err(e) => eprintln!("ain: couldn't copy the clip: {e}"),
@@ -164,8 +167,8 @@ impl Picker {
                 }
             }))
             .on_click(cx.listener(move |picker, _, window, cx| picker.choose(index, window, cx)))
-            .child(badge(&clip.text, look))
-            .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().child(SharedString::from(preview(&clip.text, PREVIEW))))
+            .child(mark(clip, &self.thumbs, look))
+            .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().child(SharedString::from(describe(clip, PREVIEW))))
             .child(meta)
     }
 }
@@ -188,7 +191,8 @@ fn keycap(name: &'static str, look: &Look) -> impl IntoElement {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.thumbs.tidy(window);
         let look = Look::of(cx);
         let line = faded(look.palette.fg, 0.08);
         let paste = cx.global::<Ain>().settings.flag("clipboard", "paste", true);
@@ -207,8 +211,11 @@ impl Render for Picker {
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false).text_size(px(15.0)).text_color(look.fg)));
 
         let body = if self.shown.is_empty() {
-            let why =
-                if self.clips.is_empty() { "Nothing copied yet — copy some text and it shows up here." } else { "Nothing matches." };
+            let why = if self.clips.is_empty() {
+                "Nothing copied yet — copy some text or an image and it shows up here."
+            } else {
+                "Nothing matches."
+            };
             div().flex_1().flex().items_center().justify_center().p(px(24.0)).text_color(look.muted).child(why).into_any_element()
         } else {
             let rows: Vec<_> = self.shown.iter().enumerate().map(|(index, clip)| self.row(index, clip, now, &look, cx)).collect();
@@ -298,6 +305,23 @@ mod tests {
         assert_eq!(texts(&matching(&history, "node_")), ["**/node_modules"]);
         assert!(matching(&history, "nothing").is_empty());
         assert!(matching(&[], "hello").is_empty());
+    }
+
+    #[test]
+    fn finds_an_image_by_the_word_or_its_size() {
+        use ain_core::features::clipboard::Picture;
+        let mut history = clips(&["image of a cat", "hello"]);
+        history.push(Clip {
+            id: 9,
+            text: String::new(),
+            image: Some(Picture { width: 640, height: 480, thumb: String::new() }),
+            copied_at: 0,
+        });
+        let ids = |query: &str| matching(&history, query).iter().map(|clip| clip.id).collect::<Vec<_>>();
+        assert_eq!(ids("image"), [1, 9]);
+        assert_eq!(ids("IMAGE 640"), [9]);
+        assert_eq!(ids("480 ×"), [9]);
+        assert_eq!(ids(""), [1, 2, 9]);
     }
 
     #[test]

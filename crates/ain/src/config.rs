@@ -53,6 +53,24 @@ impl Layout {
     }
 }
 
+/// How the collapsed pill dresses its glances (Settings → Pill).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PillLook {
+    /// How many glances each end shows side by side, in priority order; 1 shows only the first with something to say.
+    pub per_side: u32,
+    /// Widgets whose glance starts with their icon.
+    pub icons: Vec<String>,
+    /// Widgets that show their icon, dimmed, while they have nothing to say.
+    pub idle: Vec<String>,
+}
+
+impl Default for PillLook {
+    fn default() -> Self {
+        Self { per_side: 1, icons: Vec::new(), idle: Vec::new() }
+    }
+}
+
 /// The default placement, used until the user changes it in Settings.
 pub fn default_layout() -> Layout {
     let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
@@ -119,6 +137,19 @@ pub struct General {
     pub greeting: String,
     /// How long the cursor must rest at the top center to show a hidden pill, in ms.
     pub reveal_delay: u32,
+    /// The screen the pill sits on, by id (see `ain_core::island::screens`); `None` for the primary.
+    /// While it's unplugged, the pill sits on the primary.
+    pub screen: Option<String>,
+    /// Trust any server certificate (self-signed, unknown CA): for closed networks only. Read by the core.
+    pub accept_any_certificate: bool,
+    /// A folder or URL laid out like the models folder, to get models from without internet; "" for
+    /// the internet. Read by the core.
+    pub models_source: String,
+    /// Read the official community store; off to use only `store_sources`. Kept as saved: nothing
+    /// reads it while third-party plugins are suspended.
+    pub official_store: bool,
+    /// More community stores: http(s) addresses of `store.yaml` catalogs. Kept as saved, like `official_store`.
+    pub store_sources: Vec<String>,
 }
 
 impl Default for General {
@@ -126,7 +157,7 @@ impl Default for General {
         Self {
             open_delay: 140,
             close_delay: 260,
-            pill_width: 200,
+            pill_width: 400,
             pill_size: PillSize::Normal,
             style: "pill".into(),
             pill_curve: 100,
@@ -135,6 +166,11 @@ impl Default for General {
             accent_color: "#0a84ff".into(),
             greeting: "hello".into(),
             reveal_delay: 500,
+            screen: None,
+            accept_any_certificate: false,
+            models_source: String::new(),
+            official_store: true,
+            store_sources: Vec::new(),
         }
     }
 }
@@ -151,6 +187,13 @@ pub const DELAY_RANGE: Range = Range { min: 0, max: 1000, step: 20 };
 pub const REVEAL_RANGE: Range = Range { min: 100, max: 2000, step: 100 };
 pub const WIDTH_RANGE: Range = Range { min: 120, max: 480, step: 10 };
 pub const CURVE_RANGE: Range = Range { min: 0, max: 100, step: 5 };
+pub const PER_SIDE_RANGE: Range = Range { min: 1, max: 4, step: 1 };
+
+/// More added stores than this are ignored: each is a request on every read.
+pub const MAX_STORE_SOURCES: usize = 16;
+
+/// The longest screen id kept.
+const MAX_SCREEN_ID: usize = 256;
 
 /// The style that keeps the pill hidden until the cursor rests on its spot.
 pub const HIDDEN_STYLE: &str = "hidden";
@@ -159,6 +202,7 @@ pub const HIDDEN_STYLE: &str = "hidden";
 pub struct Settings {
     pub version: u32,
     pub layout: Layout,
+    pub pill: PillLook,
     pub general: General,
     /// Raw option values per widget id; each widget reads its own.
     pub options: BTreeMap<String, Map<String, Value>>,
@@ -166,6 +210,8 @@ pub struct Settings {
     pub shortcuts: BTreeMap<String, Option<String>>,
     /// Widgets the stored layout already knows about; any other in the default layout is new, and gets added.
     pub seen: Vec<String>,
+    /// Plugin files the user turned on. Kept as saved: third-party plugins are suspended, nothing runs them.
+    pub extensions: Vec<String>,
     /// AI providers every AI feature may use instead of its model on this computer; read by the core.
     pub providers: Vec<Value>,
     /// How notifications show, and which are kept quiet; the core's notification center reads them too.
@@ -179,9 +225,11 @@ impl Default for Settings {
             version: 1,
             seen: layout.placed(),
             layout,
+            pill: PillLook::default(),
             general: General::default(),
             options: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
+            extensions: Vec::new(),
             providers: Vec::new(),
             notifications: NotificationSettings::default(),
         }
@@ -245,17 +293,39 @@ fn read_layout(raw: &Value) -> Option<Layout> {
     Some(Layout { glance: Glances { left: ids(glance.get("left"))?, right: ids(glance.get("right"))? }, tabs: ids(layout.get("tabs"))? })
 }
 
+fn in_range(value: Option<&Value>, range: Range) -> Option<u32> {
+    value.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| (range.min..=range.max).contains(n))
+}
+
+fn read_pill(raw: &Value) -> PillLook {
+    let fallback = PillLook::default();
+    let Some(pill) = raw.get("pill").and_then(Value::as_object) else { return fallback };
+    PillLook {
+        per_side: in_range(pill.get("perSide"), PER_SIDE_RANGE).unwrap_or(fallback.per_side),
+        icons: ids(pill.get("icons")).unwrap_or(fallback.icons),
+        idle: ids(pill.get("idle")).unwrap_or(fallback.idle),
+    }
+}
+
+/// A community store's address as typed, trimmed; `None` unless it is an http(s) URL.
+pub fn store_url(text: &str) -> Option<String> {
+    let url = text.trim();
+    let host = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    (!host.starts_with('/') && !host.is_empty() && !url.contains(char::is_whitespace)).then(|| url.to_string())
+}
+
+/// Added stores as saved: http(s) addresses only, each once, at most `MAX_STORE_SOURCES`.
+pub fn store_sources(raw: &[Value]) -> Vec<String> {
+    let mut all = unique(raw.iter().filter_map(|v| store_url(v.as_str()?)));
+    all.truncate(MAX_STORE_SOURCES);
+    all
+}
+
 fn read_general(raw: &Value) -> General {
     let fallback = General::default();
     let Some(general) = raw.get("general").and_then(Value::as_object) else { return fallback };
-    let within = |key: &str, range: Range, fallback: u32| {
-        general
-            .get(key)
-            .and_then(Value::as_u64)
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| (range.min..=range.max).contains(n))
-            .unwrap_or(fallback)
-    };
+    let within = |key: &str, range: Range, fallback: u32| in_range(general.get(key), range).unwrap_or(fallback);
+    let flag = |key: &str, fallback: bool| general.get(key).and_then(Value::as_bool).unwrap_or(fallback);
     let text = |key: &str| general.get(key).and_then(Value::as_str);
     let color = |key: &str, fallback: String| text(key).filter(|c| parse_hex(c).is_some()).map_or(fallback, str::to_ascii_lowercase);
     // Settings saved before pill styles had `autoHide: true` for what is now the Hidden style.
@@ -272,6 +342,11 @@ fn read_general(raw: &Value) -> General {
         accent_color: color("accentColor", fallback.accent_color),
         greeting: text("greeting").filter(|id| is_id(id)).map_or(fallback.greeting, str::to_string),
         reveal_delay: within("revealDelay", REVEAL_RANGE, fallback.reveal_delay),
+        screen: text("screen").filter(|id| (1..=MAX_SCREEN_ID).contains(&id.chars().count())).map(str::to_string),
+        accept_any_certificate: flag("acceptAnyCertificate", fallback.accept_any_certificate),
+        models_source: text("modelsSource").map_or(fallback.models_source, |source| source.trim().to_string()),
+        official_store: flag("officialStore", fallback.official_store),
+        store_sources: general.get("storeSources").and_then(Value::as_array).map_or(fallback.store_sources, |all| store_sources(all)),
     }
 }
 
@@ -302,9 +377,11 @@ impl Settings {
             version: 1,
             seen: unique(seen.into_iter().chain(fallback.placed())),
             layout,
+            pill: read_pill(raw),
             general: read_general(raw),
             options: options.unwrap_or_default(),
             shortcuts: shortcuts.unwrap_or_default(),
+            extensions: ids(raw.get("extensions")).unwrap_or_default(),
             providers: raw.get("providers").and_then(Value::as_array).cloned().unwrap_or_default(),
             notifications: NotificationSettings::parse(raw.get("notifications").unwrap_or(&Value::Null), &NotificationSettings::default()),
         }
@@ -361,6 +438,10 @@ mod tests {
         settings.providers = vec![json!({ "id": "lab", "name": "Lab", "baseUrl": "http://10.0.0.2:8000/v1" })];
         settings.notifications.format = "toast".into();
         settings.notifications.muted = vec!["timer".into()];
+        settings.pill = PillLook { per_side: 2, icons: vec!["clock".into()], idle: vec!["media".into()] };
+        settings.general.screen = Some("DELL #2".into());
+        settings.general.store_sources = vec!["https://a.example/store.yaml".into()];
+        settings.extensions = vec!["wave.js".into()];
         assert_eq!(Settings::parse(&settings.to_value()), settings);
         assert_eq!(settings.to_value()["general"]["pillSize"], "large");
     }
@@ -381,6 +462,65 @@ mod tests {
         assert_eq!(parsed.general.style, "pill");
         assert!(!parsed.flag("clock", "seconds", true) && !parsed.options.contains_key("broken"));
         assert_eq!(parsed.shortcuts.len(), 2);
+    }
+
+    #[test]
+    fn keeps_how_the_pill_dresses_its_glances_within_range() {
+        let pill = |raw: Value| Settings::parse(&raw).pill;
+        assert_eq!(
+            pill(json!({ "pill": { "perSide": 3, "icons": ["clock", "clock"], "idle": ["privacy"] } })),
+            PillLook { per_side: 3, icons: vec!["clock".into()], idle: vec!["privacy".into()] }
+        );
+        assert_eq!(pill(json!({ "pill": { "perSide": 9, "icons": "clock" } })), PillLook::default());
+        assert_eq!(pill(json!({})), PillLook::default());
+        assert_eq!(Settings::default().to_value()["pill"], json!({ "perSide": 1, "icons": [], "idle": [] }));
+    }
+
+    #[test]
+    fn keeps_the_pills_shape_within_range() {
+        let general = Settings::parse(&json!({ "general": { "pillWidth": 320, "pillCurve": 40 } })).general;
+        assert_eq!((general.pill_width, general.pill_curve), (320, 40));
+        assert_eq!(Settings::parse(&json!({ "general": { "pillWidth": 5000, "pillCurve": -1 } })).general, General::default());
+        assert_eq!(General::default().pill_width, 400);
+    }
+
+    #[test]
+    fn keeps_the_pill_on_the_primary_screen_unless_one_was_picked() {
+        let screen = |raw: Value| Settings::parse(&json!({ "general": { "screen": raw } })).general.screen;
+        assert_eq!(General::default().screen, None);
+        assert_eq!(screen(json!("DELL U2720Q #2")), Some("DELL U2720Q #2".into()));
+        for bad in [json!(""), json!(3), json!("x".repeat(257)), Value::Null] {
+            assert_eq!(screen(bad), None);
+        }
+        let mut settings = Settings::default();
+        assert_eq!(settings.to_value()["general"]["screen"], Value::Null);
+        settings.general.screen = Some("B".into());
+        assert_eq!(ain_core::island::screens::wanted(&settings.to_value()), Some("B".into()));
+    }
+
+    #[test]
+    fn keeps_the_network_settings_the_core_reads() {
+        let general = Settings::parse(&json!({ "general": { "acceptAnyCertificate": true, "modelsSource": "  /srv/models " } })).general;
+        assert!(general.accept_any_certificate);
+        assert_eq!(general.models_source, "/srv/models");
+        let saved = Settings { general, ..Settings::default() }.to_value();
+        assert_eq!(saved["general"]["acceptAnyCertificate"], true);
+        assert_eq!(saved["general"]["modelsSource"], "/srv/models");
+    }
+
+    #[test]
+    fn keeps_the_stores_as_http_addresses_each_once() {
+        let general = |raw: Value| Settings::parse(&json!({ "general": raw })).general;
+        let parsed = general(json!({
+            "officialStore": false,
+            "storeSources": [" https://a.example/store.yaml ", "ftp://b", "", 3, "https://a.example/store.yaml", "http://c.example/s.yaml"],
+        }));
+        assert!(!parsed.official_store);
+        assert_eq!(parsed.store_sources, ["https://a.example/store.yaml", "http://c.example/s.yaml"]);
+        let bad = general(json!({ "officialStore": "no", "storeSources": "https://a.example" }));
+        assert!(bad.official_store && bad.store_sources.is_empty());
+        let many: Vec<String> = (0..40).map(|i| format!("https://s{i}.example/store.yaml")).collect();
+        assert_eq!(general(json!({ "storeSources": many })).store_sources.len(), MAX_STORE_SOURCES);
     }
 
     #[test]

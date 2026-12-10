@@ -66,9 +66,17 @@ fn room(stack: f32) -> f32 {
 
 /// The work area of the screen the island is on, as GPUI counts it: left, top, width, height.
 fn work_area(cx: &App) -> Option<(f32, f32, f32, f32)> {
-    let area = cx.primary_display()?.visible_bounds();
-    let (left, top, width, height) =
-        (f32::from(area.origin.x), f32::from(area.origin.y), f32::from(area.size.width), f32::from(area.size.height));
+    let (left, top, width, height) = match crate::screens::place(cx) {
+        // GPUI counts a screen in its own logical pixels.
+        Some(place) => {
+            let logical = |device: f32| device / place.scale.max(0.1);
+            (logical(place.work.0 as f32), logical(place.work.1 as f32), logical(place.work.2 as f32), logical(place.work.3 as f32))
+        }
+        None => {
+            let area = cx.primary_display()?.visible_bounds();
+            (f32::from(area.origin.x), f32::from(area.origin.y), f32::from(area.size.width), f32::from(area.size.height))
+        }
+    };
     // An unmanaged X11 window would cover the desktop's top panel: it starts under it, as the island does.
     #[cfg(target_os = "linux")]
     let panel = crate::island::top_inset(Some(width));

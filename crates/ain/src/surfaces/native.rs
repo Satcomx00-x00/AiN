@@ -14,19 +14,19 @@ pub fn launcher_origin(screen: (f32, f32, f32, f32), width: f32) -> (f32, f32) {
 }
 
 /// Where the pointer is on the desktop, in the capture's pixels. Where the system doesn't say,
-/// the middle of the main screen.
+/// the middle of the screen the pill sits on.
 pub fn pointer(cx: &App) -> (i32, i32) {
     os::pointer().unwrap_or_else(|| {
-        let center = cx.primary_display().map(|display| display.bounds().center()).unwrap_or_default();
+        let center = crate::screens::display(cx).map(|display| display.bounds().center()).unwrap_or_default();
         (f32::from(center.x) as i32, f32::from(center.y) as i32)
     })
 }
 
 /// Where to open the popup, `width`×`height` big: on the screen under the pointer where the
-/// system tells which one that is, else on the main screen.
+/// system tells which one that is, else on the screen the pill sits on.
 pub fn popup_bounds(cx: &App, width: f32, height: f32) -> Bounds<Pixels> {
     let screen = os::screen_under_pointer().or_else(|| {
-        let screen = cx.primary_display()?.bounds();
+        let screen = crate::screens::display(cx)?.bounds();
         Some((f32::from(screen.origin.x), f32::from(screen.origin.y), f32::from(screen.size.width), f32::from(screen.size.height)))
     });
     let (left, top) = screen.map_or((0.0, 0.0), |screen| launcher_origin(screen, width));

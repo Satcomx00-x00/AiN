@@ -1,15 +1,18 @@
-//! Recently copied text, kept in memory only: click a clip to copy it again.
+//! Recently copied text and images, kept in memory only: click a clip to copy it again.
 
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use ain_core::{features::clipboard::Clip, popup::Surface};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui_kit::{
-    AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, hsla, px,
+    AnyElement, AppContext, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, hsla, img, px,
 };
+use image::Frame;
 
 use crate::{
     app::Ain,
@@ -24,7 +27,7 @@ pub const META: Meta = Meta {
     commands: &[Command {
         id: "history",
         label: "Clipboard history",
-        description: "Pick a copied text and paste it.",
+        description: "Pick something copied and paste it.",
         // Win+B itself belongs to Windows (it focuses the tray), so the default adds Shift.
         shortcut: Some("Super+Shift+KeyB"),
         surface: Surface::Popup,
@@ -32,12 +35,14 @@ pub const META: Meta = Meta {
     ..Meta::new(
         "clipboard",
         "Clipboard",
-        "Recently copied text, kept in memory only.",
+        "Recently copied text and images, kept in memory only.",
         r#"<rect x="3.25" y="3" width="9.5" height="11.25" rx="2"/><path d="M6 3V2.25h4V3M5.75 7.5h4.5M5.75 10.25h3"/>"#,
         |cx| {
             mount(cx, |cx| {
                 // Read at once, so the tab is not empty until its first beat.
-                ClipboardView { clips: texts(cx), flashes: Vec::new(), serial: 0 }
+                let mut view = ClipboardView { clips: Vec::new(), thumbs: Thumbs::default(), flashes: Vec::new(), serial: 0 };
+                view.reload(cx);
+                view
             })
         },
     )
@@ -117,6 +122,76 @@ pub fn preview(text: &str, max: usize) -> String {
     if line.chars().count() > max { format!("{}…", line.chars().take(max.saturating_sub(1)).collect::<String>()) } else { line }
 }
 
+/// What a clip is, in words: its text on one line, or the size of its image.
+pub fn describe(clip: &Clip, max: usize) -> String {
+    match &clip.image {
+        Some(image) => format!("Image · {} × {}", image.width, image.height),
+        None => preview(&clip.text, max),
+    }
+}
+
+/// The picture inside a PNG `data:` URL, as GPUI draws it; `None` when it can't be read.
+fn thumb(url: &str) -> Option<Arc<RenderImage>> {
+    let (_, payload) = url.split_once(";base64,")?;
+    let mut picture = image::load_from_memory(&STANDARD.decode(payload.trim()).ok()?).ok()?.into_rgba8();
+    if picture.width() == 0 || picture.height() == 0 {
+        return None;
+    }
+    // GPUI draws from blue, green, red, alpha.
+    for pixel in picture.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![Frame::new(picture)])))
+}
+
+/// The small pictures of the image clips a list shows, by clip id, read once each.
+#[derive(Default)]
+pub struct Thumbs {
+    shown: HashMap<u32, Arc<RenderImage>>,
+    /// Pictures of clips no longer listed, which the window frees when it next draws.
+    retired: Vec<Arc<RenderImage>>,
+}
+
+impl Thumbs {
+    /// Follows the history: reads the pictures of new image clips, lets go of those of clips gone.
+    pub fn follow(&mut self, clips: &[Clip]) {
+        let gone: Vec<u32> = self.shown.keys().copied().filter(|id| !clips.iter().any(|clip| clip.id == *id)).collect();
+        for id in gone {
+            self.retired.extend(self.shown.remove(&id));
+        }
+        for clip in clips {
+            if let (Some(image), false) = (&clip.image, self.shown.contains_key(&clip.id))
+                && let Some(picture) = thumb(&image.thumb)
+            {
+                self.shown.insert(clip.id, picture);
+            }
+        }
+    }
+
+    /// Frees what the window still holds of pictures no longer shown: call it when drawing.
+    pub fn tidy(&mut self, window: &mut Window) {
+        for picture in self.retired.drain(..) {
+            // Nothing to do if the window never drew it.
+            let _ = window.drop_image(picture);
+        }
+    }
+}
+
+/// A clip's mark: the image itself, small, or the badge of its text.
+pub fn mark(clip: &Clip, thumbs: &Thumbs, look: &Look) -> AnyElement {
+    match thumbs.shown.get(&clip.id).filter(|_| clip.image.is_some()) {
+        Some(picture) => img(Arc::clone(picture))
+            .size(px(20.0))
+            .flex_none()
+            .rounded(px(6.0))
+            .object_fit(ObjectFit::Cover)
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.22))
+            .into_any_element(),
+        None => badge(&clip.text, look).into_any_element(),
+    }
+}
+
 /// How long ago, from milliseconds: "now", "42s", "5m", "3h", "2d".
 pub fn ago(ms: u64) -> String {
     let seconds = ms / 1000;
@@ -180,7 +255,7 @@ fn now_ms() -> u64 {
 
 /// A clip that was just clicked, and whether copying it worked.
 struct Flash {
-    text: String,
+    clip: u32,
     ok: bool,
     /// Which click this is, so only its own timeout ends it.
     id: u64,
@@ -189,37 +264,32 @@ struct Flash {
 pub struct ClipboardView {
     /// The history as last read, newest first.
     clips: Vec<Clip>,
+    thumbs: Thumbs,
     flashes: Vec<Flash>,
     /// Clicks so far.
     serial: u64,
 }
 
-/// The history's text clips: the lists here don't show the pictures it keeps yet.
-pub fn texts(cx: &gpui_kit::App) -> Vec<Clip> {
-    cx.global::<Ain>().services.clipboard.items().into_iter().filter(|clip| clip.image.is_none()).collect()
-}
-
 impl ClipboardView {
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.clips = texts(cx);
+        self.clips = cx.global::<Ain>().services.clipboard.items();
+        self.thumbs.follow(&self.clips);
         cx.notify();
     }
 
-    /// Copies `text` again, says how it went on its row, then shows its age again.
-    fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Puts the clip back on the clipboard, text or image, says how it went on its row, then
+    /// shows its age again.
+    fn copy(&mut self, clip: u32, cx: &mut Context<Self>) {
         let clipboard = Arc::clone(&cx.global::<Ain>().services.clipboard);
         self.serial += 1;
         let id = self.serial;
         // Off the main thread: another app may be holding the system clipboard.
-        let copying = cx.background_spawn({
-            let text = text.clone();
-            async move { clipboard.copy(text).is_ok() }
-        });
+        let copying = cx.background_spawn(async move { clipboard.restore(clip).is_ok() });
         cx.spawn(async move |view, cx| {
             let ok = copying.await;
             let shown = view.update(cx, |view, cx| {
-                view.flashes.retain(|flash| flash.text != text);
-                view.flashes.push(Flash { text, ok, id });
+                view.flashes.retain(|flash| flash.clip != clip);
+                view.flashes.push(Flash { clip, ok, id });
                 // Copying moved the clip to the front.
                 view.reload(cx);
             });
@@ -264,7 +334,8 @@ pub(crate) fn badge(text: &str, look: &Look) -> impl IntoElement {
 }
 
 impl Render for ClipboardView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.thumbs.tidy(window);
         let look = Look::of(cx);
         let now = now_ms();
         let (hover, fg) = (look.hover, look.fg);
@@ -303,11 +374,11 @@ impl Render for ClipboardView {
                 .justify_center()
                 .text_size(px(12.0))
                 .text_color(look.muted)
-                .child("Copy some text — it shows up here.")
+                .child("Copy some text or an image — it shows up here.")
                 .into_any_element()
         } else {
             let rows = self.clips.iter().enumerate().map(|(index, clip)| {
-                let flash = self.flashes.iter().find(|flash| flash.text == clip.text).map(|flash| flash.ok);
+                let flash = self.flashes.iter().find(|flash| flash.clip == clip.id).map(|flash| flash.ok);
                 let meta = div().flex_none().text_size(px(11.0));
                 let meta = match flash {
                     Some(true) => meta.font_weight(FontWeight::SEMIBOLD).text_color(look.ok).child("Copied"),
@@ -330,10 +401,10 @@ impl Render for ClipboardView {
                     Some(false) => row.bg(faded(look.palette.hot, 0.14)),
                     None => row,
                 };
-                let text = clip.text.clone();
-                row.on_click(cx.listener(move |view, _, _, cx| view.copy(text.clone(), cx)))
-                    .child(badge(&clip.text, &look))
-                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(SharedString::from(preview(&clip.text, 80))))
+                let id = clip.id;
+                row.on_click(cx.listener(move |view, _, _, cx| view.copy(id, cx)))
+                    .child(mark(clip, &self.thumbs, &look))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(SharedString::from(describe(clip, 80))))
                     .child(meta)
             });
             // Rows reach a little past the heading on both sides, so their text lines up with it.
@@ -395,6 +466,42 @@ mod tests {
         assert_eq!(preview("abcdef", 6), "abcdef");
         assert_eq!(preview("abcdefg", 6), "abcde…");
         assert_eq!(preview("ééééééé", 6), "ééééé…");
+    }
+
+    #[test]
+    fn describes_an_image_by_its_size() {
+        use ain_core::features::clipboard::Picture;
+        let image =
+            Clip { id: 1, text: String::new(), image: Some(Picture { width: 640, height: 480, thumb: String::new() }), copied_at: 0 };
+        assert_eq!(describe(&image, 80), "Image · 640 × 480");
+        let text = Clip { id: 2, text: "two\nlines".into(), image: None, copied_at: 0 };
+        assert_eq!(describe(&text, 80), "two lines");
+    }
+
+    #[test]
+    fn keeps_the_picture_of_each_image_clip_while_it_is_listed() {
+        use ain_core::features::clipboard::Picture;
+        let mut png = Vec::new();
+        let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([255, 0, 0, 255]));
+        picture.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+        let clip = |id: u32, thumb: &str| Clip {
+            id,
+            text: String::new(),
+            image: Some(Picture { width: 3, height: 2, thumb: thumb.to_string() }),
+            copied_at: 0,
+        };
+        let text = Clip { id: 9, text: "hello".into(), image: None, copied_at: 0 };
+        let mut thumbs = Thumbs::default();
+        thumbs.follow(&[clip(1, &url), clip(2, "data:image/png;base64,!!"), text.clone()]);
+        assert_eq!(thumbs.shown.keys().copied().collect::<Vec<_>>(), [1], "an unreadable picture falls back to the badge");
+        // Blue first, as GPUI draws.
+        assert_eq!(thumbs.shown[&1].as_bytes(0).map(|bytes| bytes[..4].to_vec()), Some(vec![0, 0, 255, 255]));
+        let first = Arc::clone(&thumbs.shown[&1]);
+        thumbs.follow(&[clip(1, &url), text.clone()]);
+        assert!(Arc::ptr_eq(&first, &thumbs.shown[&1]), "read once");
+        thumbs.follow(&[text]);
+        assert!(thumbs.shown.is_empty() && thumbs.retired.len() == 1);
     }
 
     #[test]

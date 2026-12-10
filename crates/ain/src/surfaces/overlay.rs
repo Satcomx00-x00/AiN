@@ -1,17 +1,20 @@
 //! The capture overlay: a picture of the screen under the pointer, shown over that whole screen so
 //! it looks frozen, for the screenshot editor to choose an area of and draw on. A new window for
-//! each capture: it is closed, not kept, since it holds the screen's pixels.
+//! each capture: it is closed, not kept, since it holds the screen's pixels. A capture that failed
+//! shows why instead, in a small window where the popup goes.
 
 use std::{rc::Rc, sync::Arc, time::Duration};
 
 use ain_core::capture::{self, Capture};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Pixels, PlatformDisplay, RenderImage, Styled, WeakEntity, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, base::Root, black,
+    AnyWindowHandle, App, AppContext, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement, Pixels, PlatformDisplay, Render, RenderImage, SharedString, Styled, WeakEntity, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, base::Root, black, div, px,
 };
 use image::{Frame, RgbaImage};
 
 use super::{Surfaces, editor::Editor, native};
+use crate::ui::{Look, faded};
 
 /// Lets the system take a visible overlay off the screen before the next capture.
 const GONE: Duration = Duration::from_millis(150);
@@ -104,7 +107,11 @@ pub fn capture(cx: &mut App, command: &str) {
             cx.default_global::<Surfaces>().overlay.capturing = false;
             match shot {
                 Ok((origin, picture)) => open_on(cx, origin, picture),
-                Err(e) => eprintln!("ain: {command}: {e}"),
+                // A failed capture says why (on Wayland, often a screenshot permission declined).
+                Err(why) => {
+                    eprintln!("ain: {command}: {why}");
+                    explain(cx, why);
+                }
             }
         });
     })
@@ -140,6 +147,83 @@ fn open_on(cx: &mut App, origin: (i32, i32), picture: Picture) {
     cx.spawn(async move |_| {
         if let Err(e) = opened.await {
             eprintln!("ain: couldn't open the capture overlay: {e}");
+        }
+    })
+    .detach();
+}
+
+/// The size of the window that says why a capture failed.
+const PROBLEM: (f32, f32) = (460.0, 132.0);
+
+/// Why there is no capture to edit, in place of the editor: any key or click closes it.
+struct Problem {
+    why: SharedString,
+    focus: FocusHandle,
+}
+
+impl Render for Problem {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|_, _: &KeyDownEvent, window, _| window.remove_window()))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, _| window.remove_window()))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(8.0))
+            .px(px(22.0))
+            .rounded(px(16.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.10))
+            .bg(crate::ui::color(look.palette.bg))
+            .text_color(look.fg)
+            .font_family(".SystemUIFont")
+            .text_size(px(13.5))
+            .child(self.why.clone())
+            .child(div().text_size(px(11.5)).text_color(look.muted).child("Esc to close"))
+    }
+}
+
+/// Says why the capture failed, where the popup goes on the screen under the pointer.
+fn explain(cx: &mut App, why: String) {
+    let options = WindowOptions {
+        titlebar: None,
+        focus: true,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_bounds: Some(WindowBounds::Windowed(native::popup_bounds(cx, PROBLEM.0, PROBLEM.1))),
+        app_id: Some("dev.satcom.ain".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, move |window, cx| {
+        native::bare(window);
+        native::place_popup(window, PROBLEM.0, PROBLEM.1);
+        let problem = cx.new(|cx| {
+            // Looking elsewhere closes it, as it does the popup; only once it had the focus.
+            let mut was_active = false;
+            cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() {
+                    was_active = true;
+                } else if std::mem::take(&mut was_active) {
+                    window.remove_window();
+                }
+            })
+            .detach();
+            Problem { why: why.into(), focus: cx.focus_handle() }
+        });
+        let focus = problem.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        window.activate_window();
+        problem
+    });
+    cx.spawn(async move |_| {
+        if let Err(e) = opened.await {
+            eprintln!("ain: couldn't say why the capture failed: {e}");
         }
     })
     .detach();

@@ -3,34 +3,36 @@
 
 mod bubbles;
 mod native;
+pub mod pill;
 mod reveal;
 
 use std::{
-    sync::Arc,
+    collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, canvas, div, img, point, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 
 use ain_core::settings::PlayGreeting;
 
 use self::{
     native::{Native, Pointer},
+    pill::{Look, Spoken},
     reveal::AutoHide,
 };
 use crate::{
     app::Ain,
     config::{HIDDEN_STYLE, Settings},
-    draw,
     geometry::{self, DEFAULT_HARDWARE, Hardware, Pill, Size, frame, panel_height, pill_of, size, size_for},
     greeting::{self, Extra},
     motion::{SETTLE, SPRING, Tween},
     notices::Stage,
-    ui::{self, color, faded, mix},
-    widget::{self, Glance, Mark, Meta, Mounted, Tick, Tone},
+    screens::{self, Place, Screens},
+    ui::{self, color, faded},
+    widget::{self, Meta, Mounted, Tick, Tone},
 };
 
 /// Lucide's "settings" cog (ISC), scaled from its 24 grid.
@@ -39,6 +41,11 @@ const GEAR: &str = r#"<g transform="scale(0.6667)" stroke-width="2.25"><path d="
 const STAR: &str =
     r#"<path transform="scale(1.6)" d="M5 0 6.2 3.8 10 5 6.2 6.2 5 10 3.8 6.2 0 5 3.8 3.8Z" fill="currentColor" stroke="none"/>"#;
 const POWER: &str = r#"<path d="M8 2v6"/><path d="M4.6 4.2a5.25 5.25 0 1 0 6.8 0"/>"#;
+/// Three dots: the tab that holds the widgets the bar has no room for.
+const MORE: &str = r#"<circle cx="3.5" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.25" fill="currentColor" stroke="none"/>"#;
+
+/// The most tabs the bar holds, so each stays wide enough to hit; the rest wait behind a last "More" tab.
+pub const MAX_TABS: usize = 10;
 
 /// The window: big enough for the widest pill with the tallest panel, so it never resizes.
 const CANVAS: Size = size(840.0, 404.0);
@@ -47,6 +54,8 @@ const UNFOLD: Duration = Duration::from_millis(560);
 /// Padding around the open panel, and the gap between its rows.
 const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
+/// What the open panel holds around a tab's content: the tab bar, the gap under it and the padding below.
+const CHROME: f32 = 32.0 + GAP + PAD;
 
 struct Slot {
     meta: &'static Meta,
@@ -54,8 +63,37 @@ struct Slot {
     _changed: Subscription,
 }
 
-/// What a glance spot shows, and which widget says it.
-type Shown = Option<(&'static str, Glance)>;
+/// The tabs with a place of their own in the bar, and those behind More.
+pub fn split<'a>(tabs: &'a [&'static str]) -> (&'a [&'static str], &'a [&'static str]) {
+    tabs.split_at(tabs.len().min(MAX_TABS))
+}
+
+/// The place in the bar that is highlighted: the shown tab's own, or More's (the one after the
+/// last tab) for its list and for a widget picked from it.
+pub fn highlighted(tabs: &[&'static str], shown: Option<&str>, listing: bool) -> Option<usize> {
+    let at = if listing { MAX_TABS } else { tabs.iter().position(|id| Some(*id) == shown)? };
+    Some(at.min(MAX_TABS))
+}
+
+/// How long the island waits before it follows the pointer, in ms: it opens after the open delay
+/// (at once when it is open already, or still folding back: the panel comes back), and closes
+/// after the close delay.
+pub fn hover_delay(over: bool, open: bool, folding: bool, open_delay: u32, close_delay: u32) -> u32 {
+    match (over, open || folding) {
+        (true, true) => 0,
+        (true, false) => open_delay,
+        (false, _) => close_delay,
+    }
+}
+
+/// The panel height a tab needs for content measured `content` tall: what its widget asks for,
+/// or more when what it shows doesn't fit.
+pub fn fitted(asked: Option<f32>, content: Option<f32>) -> Option<f32> {
+    match (asked, content.map(|content| (content + CHROME).ceil())) {
+        (Some(asked), Some(needed)) => Some(asked.max(needed)),
+        (asked, needed) => asked.or(needed),
+    }
+}
 
 pub struct Island {
     native: Native,
@@ -65,8 +103,13 @@ pub struct Island {
     open: bool,
     /// The tab shown when open.
     tab: Option<&'static str>,
-    left: Shown,
-    right: Shown,
+    /// The More tab shows its list rather than a widget.
+    listing: bool,
+    /// How tall each tab's content was last measured, when it didn't fit the panel its widget asks for.
+    needs: HashMap<&'static str, f32>,
+    /// What each end of the pill shows, side by side.
+    left: Vec<Spoken>,
+    right: Vec<Spoken>,
     /// A glance asks for attention.
     alert: bool,
     /// A glance widens the folded pill into a live activity.
@@ -88,6 +131,10 @@ pub struct Island {
     bubbles: Vec<String>,
     /// The bubble under the pointer, where the window watches the pointer itself.
     held: Option<String>,
+    /// The screen the window is on, and whether it still has to move there.
+    place: Option<Place>,
+    moving: bool,
+    _screens: Subscription,
     _tasks: Vec<Task<()>>,
     _settings: Subscription,
     _notices: Subscription,
@@ -129,14 +176,15 @@ pub use native::{take_input, top_inset, x11};
 impl Island {
     /// Opens the island's window.
     pub fn open(cx: &mut App) {
-        let screen = cx.primary_display().map(|display| f32::from(display.bounds().size.width));
+        let screen = screens::display(cx).map(|display| f32::from(display.bounds().size.width));
         let canvas = bubbles::canvas(CANVAS, screen);
         let options = native::options(cx, canvas);
         cx.open_window(options, move |window, cx| cx.new(|cx| Self::new(canvas, window, cx))).detach_and_log_err(cx);
     }
 
     fn new(canvas: Size, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let native = Native::attach(window, canvas);
+        let place = screens::place(cx);
+        let native = Native::attach(window, canvas, place);
         let mut tasks = vec![cx.spawn(async move |this, cx| {
             // One beat per wall-clock second, just after it turns, so clocks flip on time.
             loop {
@@ -168,8 +216,10 @@ impl Island {
             mounted: Vec::new(),
             open: false,
             tab: None,
-            left: None,
-            right: None,
+            listing: false,
+            needs: HashMap::new(),
+            left: Vec::new(),
+            right: Vec::new(),
             alert: false,
             wide: false,
             hidden: false,
@@ -182,6 +232,9 @@ impl Island {
             notices,
             bubbles: Vec::new(),
             held: None,
+            place,
+            moving: false,
+            _screens: cx.observe_global::<Screens>(|island, cx| island.follow_screen(cx)),
             _tasks: tasks,
             _settings: cx.observe_global::<Ain>(|island, cx| island.configure(cx)),
         };
@@ -237,7 +290,33 @@ impl Island {
         if !self.tab.is_some_and(|tab| tabs.contains(&tab)) {
             self.tab = tabs.first().copied();
         }
+        self.listing &= tabs.len() > MAX_TABS;
+        self.needs.retain(|id, _| tabs.contains(id));
+        self.follow_screen(cx);
         self.refresh(cx);
+    }
+
+    /// Another screen was picked, or the screens changed: the window moves when it is drawn next.
+    fn follow_screen(&mut self, cx: &mut Context<Self>) {
+        let place = screens::place(cx);
+        if place != self.place {
+            self.place = place;
+            self.moving = true;
+            cx.notify();
+        }
+    }
+
+    /// The shown tab's content was measured `content` tall: the panel grows to hold it, and
+    /// shrinks back when it no longer needs to.
+    fn fit(&mut self, tab: &'static str, content: f32, cx: &mut Context<Self>) {
+        if !self.open || self.listing || self.tab != Some(tab) || self.shape.moving(Instant::now()) {
+            return;
+        }
+        let before = self.needs.insert(tab, content);
+        if before.is_none_or(|before| (before - content).abs() >= 1.0) {
+            self.reshape(cx);
+            cx.notify();
+        }
     }
 
     fn slot(&self, id: &str) -> Option<&Slot> {
@@ -249,18 +328,16 @@ impl Island {
         settings.layout.tabs.iter().filter_map(|id| self.slot(id)).filter(|slot| slot.meta.tab).map(|slot| slot.meta.id).collect()
     }
 
-    /// The first widget in a priority list that has something to say, and what it says.
-    fn pick(&self, spot: &[String], now: u64, cx: &App) -> Shown {
-        spot.iter()
-            .filter_map(|id| self.slot(id))
-            .filter(|slot| slot.meta.glance)
-            .find_map(|slot| slot.widget.glance(now, cx).map(|glance| (slot.meta.id, glance)))
+    /// The widgets of a priority list that speak on the pill, dressed as Settings → Pill has them.
+    fn pick(&self, spot: &[String], now: u64, cx: &App) -> Vec<Spoken> {
+        let speaking = spot.iter().filter_map(|id| self.slot(id)).filter(|slot| slot.meta.glance);
+        pill::pick_all(speaking.map(|slot| (slot.meta, slot.widget.glance(now, cx))), &cx.global::<Ain>().settings.pill)
     }
 
     fn beat(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         for slot in &self.mounted {
-            slot.widget.tick(Tick { now, visible: self.open && self.tab == Some(slot.meta.id) }, cx);
+            slot.widget.tick(Tick { now, visible: self.open && !self.listing && self.tab == Some(slot.meta.id) }, cx);
         }
         self.refresh(cx);
     }
@@ -271,13 +348,12 @@ impl Island {
         let layout = cx.global::<Ain>().settings.layout.clone();
         self.left = self.pick(&layout.glance.left, now, cx);
         self.right = self.pick(&layout.glance.right, now, cx);
-        let spots = [&self.left, &self.right];
         self.alert = self.mounted.iter().any(|slot| slot.widget.glance(now, cx).is_some_and(|glance| glance.tone == Some(Tone::Alert)));
-        self.wide = spots.iter().any(|shown| shown.as_ref().is_some_and(|(_, glance)| glance.wide));
+        self.wide = self.left.iter().chain(&self.right).any(|(_, glance)| glance.wide);
         // A notification in the pill widens it too.
         self.wide |= self.notices.read(cx).display().wide();
         // Tint follows what's in focus: the open tab, or whoever speaks on the collapsed pill.
-        let focus = if self.open { self.tab } else { self.right.as_ref().or(self.left.as_ref()).map(|(id, _)| *id) };
+        let focus = if self.open { self.tab } else { self.right.first().or(self.left.first()).map(|(id, _)| *id) };
         self.ambient = focus.and_then(|id| self.slot(id)).and_then(|slot| slot.widget.ambient(cx));
         self.reshape(cx);
         cx.notify();
@@ -298,7 +374,9 @@ impl Island {
         if self.open {
             // Open, the row is at least as tall as the pill, so the panel sits the same under every style.
             let row = size(folded.width, folded.height.max(pill.height));
-            let asked = self.tab.and_then(|id| self.slot(id)).and_then(|slot| slot.meta.panel_height);
+            // The More list is as tall as the usual panel; a tab is as tall as its widget asks, or as its content needs.
+            let shown = self.tab.filter(|_| !self.listing);
+            let asked = shown.and_then(|id| fitted(self.slot(id).and_then(|slot| slot.meta.panel_height), self.needs.get(id).copied()));
             return size_for(true, row, false, 1.0, panel_height(asked));
         }
         size_for(false, folded, self.wide && widens(&settings.general.style), pill.scale, geometry::EXPANDED.height)
@@ -336,6 +414,7 @@ impl Island {
                 self.mounted.iter().find(|slot| slot.widget.glance(now, cx).is_some_and(|glance| glance.tone == Some(Tone::Alert)));
             if let Some(slot) = alerting.filter(|slot| slot.meta.tab) {
                 self.tab = Some(slot.meta.id);
+                self.listing = false;
             }
         }
         self.beat(cx);
@@ -345,11 +424,7 @@ impl Island {
     /// passing the cursor by doesn't pop it and brief exits don't collapse it.
     fn hover(&mut self, over: bool, cx: &mut Context<Self>) {
         let general = &cx.global::<Ain>().settings.general;
-        let delay = match (over, self.open) {
-            (true, true) => 0,
-            (true, false) => general.open_delay,
-            (false, _) => general.close_delay,
-        };
+        let delay = hover_delay(over, self.open, self.folding(), general.open_delay, general.close_delay);
         self.intent = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(u64::from(delay))).await;
             let _ = this.update(cx, |island, cx| island.set_open(over, cx));
@@ -380,41 +455,33 @@ impl Island {
         });
     }
 
+    /// Whether the island is on its way back to the pill.
+    fn folding(&self) -> bool {
+        !self.open && self.shape.moving(Instant::now())
+    }
+
+    /// The pointer moved over the island: the last word on a leave, where the window's own events
+    /// tell where the pointer is. The edge of the window's input, or a hiccup of the desktop, can
+    /// report a leave while the pointer is still inside: coming back during the close delay
+    /// cancels it, and moving during the fold itself opens again.
+    fn stirred(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            self.intent = None;
+        } else if self.folding() && self.greeting.is_none() && !self.hidden {
+            self.set_open(true, cx);
+        }
+    }
+
     fn select(&mut self, tab: &'static str, cx: &mut Context<Self>) {
         self.tab = Some(tab);
+        self.listing = false;
         self.beat(cx);
     }
-}
 
-/// How the island is drawn right now.
-struct Look {
-    fg: Hsla,
-    muted: Hsla,
-    accent: Hsla,
-    done: Hsla,
-    hot: Hsla,
-    track: Hsla,
-    /// The pill size's content scale, and the text scale that follows it less steeply.
-    scale: f32,
-    text: f32,
-}
-
-fn mark(kind: Mark, look: &Look) -> AnyElement {
-    let dot = |fill: Hsla| div().size(px(7.0 * look.text)).rounded_full().bg(fill).into_any_element();
-    match kind {
-        Mark::Mic => dot(look.done),
-        Mark::Camera => dot(color(0x30d158)),
-        Mark::Rec => dot(look.hot),
-        Mark::Eq => div()
-            .flex()
-            .items_end()
-            .gap(px(1.5 * look.text))
-            .h(px(11.0 * look.text))
-            .children(
-                [0.55, 1.0, 0.7]
-                    .map(|height| div().w(px(2.5 * look.text)).h(px(11.0 * look.text * height)).rounded(px(1.0)).bg(look.accent)),
-            )
-            .into_any_element(),
+    /// Shows the More tab's list: the widgets the bar has no room for.
+    fn list(&mut self, cx: &mut Context<Self>) {
+        self.listing = true;
+        self.beat(cx);
     }
 }
 
@@ -477,106 +544,6 @@ fn greeting_extra(extra: &Extra, pill: Size, look: &Look) -> AnyElement {
     }
 }
 
-/// One glance spot on the collapsed pill: optional mark, ring, sparkline or level bar, then text.
-fn glance(shown: Option<&Glance>, look: &Look) -> impl IntoElement {
-    let mini = 16.0 * look.text;
-    let tone = shown.and_then(|glance| glance.tone);
-    let (text, fill) = match tone {
-        Some(Tone::Alert) => (look.done, look.done),
-        Some(Tone::Muted) => (look.muted, look.muted),
-        None => (look.fg, look.accent),
-    };
-    div().flex().items_center().gap(px(6.0 * look.scale)).text_color(text).when_some(shown, |row, glance| {
-        row.children(glance.art.as_ref().map(|art| img(Arc::clone(&art.0)).size(px(mini)).rounded(px(4.0 * look.scale)).flex_none()))
-            .children(glance.mark.map(|kind| mark(kind, look)))
-            .children(glance.progress.map(|progress| draw::ring(progress, mini - 2.0, 2.5 * look.text, look.track, fill)))
-            .children(glance.spark.clone().map(|values| draw::sparkline(values, mini * 1.5, mini * 0.75, 12, look.accent)))
-            .children(glance.level.map(|level| {
-                let bar = if tone == Some(Tone::Muted) { look.muted } else { look.fg };
-                div()
-                    .w(px(64.0 * look.scale))
-                    .h(px(4.0 * look.scale))
-                    .rounded(px(2.0 * look.scale))
-                    .bg(look.track)
-                    .overflow_hidden()
-                    .child(div().h_full().w(gpui_kit::relative(level.clamp(0.0, 1.0))).bg(bar))
-            }))
-            .when(!glance.text.is_empty(), |row| row.child(glance.text.clone()))
-    })
-}
-
-/// Both spots, right first: by default the right one holds what changes (music, the timer…).
-fn spots<'a>(left: &'a Shown, right: &'a Shown) -> Vec<&'a Glance> {
-    [right, left].into_iter().flatten().map(|(_, glance)| glance).collect()
-}
-
-/// A glance for styles with room for one: an alert, then a live activity, then the right spot, then the left.
-fn lead<'a>(left: &'a Shown, right: &'a Shown) -> Option<&'a Glance> {
-    let all = spots(left, right);
-    all.iter().find(|glance| glance.tone == Some(Tone::Alert)).or_else(|| all.iter().find(|glance| glance.wide)).or(all.first()).copied()
-}
-
-/// A glance using the mic or camera: shown over anything else, as phones do.
-fn privacy<'a>(left: &'a Shown, right: &'a Shown) -> Option<&'a Glance> {
-    spots(left, right).into_iter().find(|glance| matches!(glance.mark, Some(Mark::Mic | Mark::Camera)))
-}
-
-/// Progress (0–1) from the most important glance that has some: a ring, else a level bar.
-fn progress_of(left: &Shown, right: &Shown) -> Option<f32> {
-    let first = lead(left, right);
-    first.into_iter().chain(spots(left, right)).find_map(|glance| glance.progress.or(glance.level)).map(|progress| progress.clamp(0.0, 1.0))
-}
-
-/// The one mark a glance comes down to on the Stub, or `None` when it has none (plain text, like
-/// the clock): the mic or camera dot, the recording dot, a ring for progress or a level, the music
-/// bars. Something asking for attention without a mark shows as a dot.
-fn mark_of(glance: &Glance) -> Option<Glance> {
-    let bare = Glance { tone: glance.tone, ..Glance::default() };
-    if let Some(mark) = glance.mark.filter(|mark| *mark != Mark::Eq) {
-        return Some(Glance { mark: Some(mark), ..bare });
-    }
-    if let Some(progress) = glance.progress.or(glance.level) {
-        return Some(Glance { progress: Some(progress), ..bare });
-    }
-    if glance.mark == Some(Mark::Eq) {
-        return Some(Glance { mark: Some(Mark::Eq), ..bare });
-    }
-    (glance.tone == Some(Tone::Alert)).then_some(Glance { mark: Some(Mark::Rec), ..bare })
-}
-
-/// The Sliver: a thin strip without text. A line shows progress in the tint of what is in focus,
-/// or stays full while music plays; the strip turns orange when something asks for attention, and
-/// dots at its end show the mic or camera in use.
-fn sliver(left: &Shown, right: &Shown, alert: bool, height: f32, look: &Look, bg: Hsla) -> impl IntoElement {
-    let marks: Vec<Mark> = spots(left, right).into_iter().filter_map(|glance| glance.mark).collect();
-    let progress = progress_of(left, right);
-    let playing = progress.is_none() && marks.contains(&Mark::Eq);
-    let dot = (height * 0.5).max(3.0);
-    let (track, fill) = if alert { (bg.opacity(0.25), bg) } else { (look.track, look.accent) };
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .gap(px(4.0 * look.scale))
-        .px(px(height * 1.2))
-        .when(alert, |strip| strip.bg(look.done))
-        .when(progress.is_some() || playing, |strip| {
-            strip.child(
-                div().flex_1().h(px((height * 0.4).max(2.0))).rounded_full().bg(track).overflow_hidden().child(
-                    div().h_full().w(gpui_kit::relative(if playing { 1.0 } else { progress.unwrap_or(0.0) })).rounded_full().bg(fill),
-                ),
-            )
-        })
-        .child(
-            div()
-                .ml_auto()
-                .flex()
-                .gap(px(3.0 * look.scale))
-                .children(marks.contains(&Mark::Camera).then(|| div().size(px(dot)).rounded_full().bg(color(0x30d158))))
-                .children(marks.contains(&Mark::Mic).then(|| div().size(px(dot)).rounded_full().bg(look.done))),
-        )
-}
-
 /// An inverted top corner that melts the pill into the screen's edge: the square beside the pill,
 /// minus the quarter disc that rounds it away. `left` is the ear on the pill's left side.
 fn ear(size: f32, left: bool, fill: Hsla) -> impl IntoElement {
@@ -631,18 +598,13 @@ impl Render for Island {
         let target = self.shape.target();
         let reach = size(shape.width.max(target.width), shape.height.max(target.height));
         self.native.set_region(window, frame(reach, self.open, pill.scale));
+        self.native.set_hidden(window, self.hidden);
+        if std::mem::take(&mut self.moving) {
+            self.native.relocate(window, self.place);
+        }
 
         let curve = settings.general.pill_curve as f32 / 100.0;
-        let look = Look {
-            fg: color(palette.fg),
-            muted: mix(palette.fg, palette.bg, 0.55),
-            accent: color(self.ambient.unwrap_or(palette.accent)),
-            done: color(palette.done),
-            hot: color(palette.hot),
-            track: faded(palette.fg, 0.10),
-            scale: pill.scale,
-            text: 0.4 + 0.6 * pill.scale,
-        };
+        let look = Look::new(palette, self.ambient, pill.scale);
         // How far the island is unfolded, 0–1: the panel fades in with it.
         let rest = folded.height;
         let unfolded = ((shape.height - rest) / (panel_height(None)).max(1.0)).clamp(0.0, 1.0);
@@ -650,65 +612,63 @@ impl Render for Island {
         let row = if self.open { folded.height.max(pill.height) } else { folded.height };
         let style = settings.general.style.as_str();
 
-        let folded_row = div()
-            .flex_none()
-            .h(px(row))
-            .flex()
-            .items_center()
-            .px(px(row / 2.0))
-            .gap(px(8.0 * look.scale))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(13.0 * look.text))
-            .opacity(glances)
-            .map(|row| match style {
-                "solo" => row.justify_center().child(glance(lead(&self.left, &self.right), &look)),
-                // Open, the tabs say it all: the mark and the strip make way.
-                "stub" | "sliver" if self.open => row,
-                "stub" => {
-                    let shown = privacy(&self.left, &self.right).or_else(|| lead(&self.left, &self.right)).and_then(mark_of);
-                    row.justify_center().px(px(0.0)).child(glance(shown.as_ref(), &look))
-                }
-                "sliver" => row.px(px(0.0)).child(sliver(&self.left, &self.right, self.alert, folded.height, &look, color(palette.bg))),
-                _ => row
-                    .justify_between()
-                    .when(bubbles::dotted(&self.notices, cx), |row| row.pl(px(bubbles::dot_room(folded.height, look.scale))))
-                    .child(glance(self.left.as_ref().map(|(_, glance)| glance), &look))
-                    .child(glance(self.right.as_ref().map(|(_, glance)| glance), &look)),
-            });
+        let said = pill::Folded {
+            left: &self.left,
+            right: &self.right,
+            alert: self.alert,
+            open: self.open,
+            height: row,
+            folded: folded.height,
+            dot_room: bubbles::dotted(&self.notices, cx).then(|| bubbles::dot_room(folded.height, look.scale)),
+            bg: color(palette.bg),
+        };
+        // As wide as the island, so each end clips what the pill has no room for.
+        let folded_row = pill::row(style, &said, &look).w(px(shape.width)).opacity(glances);
         // A notification shown in the pill takes the folded row; bubbles sit around the pill as it is now.
         let type_ = bubbles::Type { scale: look.scale, text: look.text, fg: look.fg, muted: look.muted, track: look.track };
         let notice = bubbles::inline(&self.notices, shape.width, row, type_, window, cx).filter(|_| pose.is_none());
         let folded_row = notice.unwrap_or_else(|| folded_row.into_any_element());
         let dot = bubbles::dot(&self.notices, folded.height, type_, window, cx);
         let ear_width = geometry::ear_for(pill.scale);
-        let around = bubbles::bubbles(&self.notices, self.native.canvas(), shape, ear_width, self.native.pointer.is_some(), window, cx);
+        let around = bubbles::bubbles(&self.notices, self.native.canvas(), shape, ear_width, self.native.watches_hover, window, cx);
         self.bubbles = around.ids;
         self.native.set_extra(window, around.areas);
 
         let tabs = self.tabs(settings);
+        let (in_bar, behind) = split(&tabs);
+        let lit = highlighted(&tabs, self.tab, self.listing);
         let panel_width = self.target(cx).width.max(geometry::EXPANDED.width);
         let inner = (28.0 * curve - PAD).max(4.0);
+        // Icon-only so the tabs fit; each is as wide as the others, and the highlight is the tab's own.
+        let tab = |id: &'static str, selected: bool, icon: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px((inner - 3.0).max(2.0)))
+                .cursor_pointer()
+                .when(selected, |tab| tab.bg(faded(palette.fg, 0.12)))
+                .child(ui::icon(icon).text_color(if selected { look.fg } else { look.muted }))
+        };
+        let own = in_bar.iter().enumerate().filter_map(|(at, &id)| {
+            let meta = widget::by_id(id)?;
+            Some(tab(id, lit == Some(at), meta.icon).on_click(cx.listener(move |island, _, _, cx| island.select(id, cx))))
+        });
+        // Past the limit: one more tab, whose panel lists the rest by name. Holding a widget from
+        // the list, it wears that widget's icon, so the bar says what is open.
+        let held = self.tab.filter(|id| !self.listing && behind.contains(id)).and_then(widget::by_id);
+        let more = (!behind.is_empty()).then(|| {
+            tab("tab-more", lit == Some(MAX_TABS), held.map_or(MORE, |meta| meta.icon))
+                .on_click(cx.listener(|island, _, _, cx| island.list(cx)))
+        });
         let head = div()
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(div().flex_1().min_w_0().flex().p(px(3.0)).rounded(px(inner)).bg(faded(palette.fg, 0.06)).children(tabs.iter().map(
-                |&id| {
-                    let selected = self.tab == Some(id);
-                    div()
-                        .id(id)
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .py(px(5.0))
-                        .rounded(px((inner - 3.0).max(2.0)))
-                        .cursor_pointer()
-                        .when(selected, |tab| tab.bg(faded(palette.fg, 0.12)))
-                        .on_click(cx.listener(move |island, _, _, cx| island.select(id, cx)))
-                        .children(widget::by_id(id).map(|meta| ui::icon(meta.icon).text_color(if selected { look.fg } else { look.muted })))
-                },
-            )))
+            .child(div().flex_1().min_w_0().flex().p(px(3.0)).rounded(px(inner)).bg(faded(palette.fg, 0.06)).children(own).children(more))
             .child(
                 div()
                     .id("settings")
@@ -739,7 +699,44 @@ impl Render for Island {
                     .on_click(|_, _, cx| crate::app::quit(cx))
                     .child(ui::icon(POWER).text_color(look.muted)),
             );
-        let content = self.tab.and_then(|id| self.slot(id)).map(|slot| slot.widget.view());
+        let shown = self.tab.filter(|_| !self.listing);
+        let content = shown.and_then(|id| self.slot(id)).map(|slot| slot.widget.view().into_any_element());
+        let listed = self.listing.then(|| {
+            let item = |meta: &'static Meta| {
+                let id = meta.id;
+                div()
+                    .id(id)
+                    .w(px((panel_width - 2.0 * PAD - 6.0) / 2.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .rounded(px(inner))
+                    .bg(faded(palette.fg, 0.06))
+                    .cursor_pointer()
+                    .hover(|item| item.bg(faded(palette.fg, 0.10)))
+                    .on_click(cx.listener(move |island, _, _, cx| island.select(id, cx)))
+                    .child(ui::icon(meta.icon).text_color(look.muted))
+                    .child(div().min_w_0().truncate().child(meta.label))
+            };
+            div()
+                .id("more-list")
+                .max_h_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .children(behind.iter().filter_map(|id| widget::by_id(id)).map(item))
+                .into_any_element()
+        });
+        // The content's height tells whether the panel holds it: measured as laid out, each time it is drawn.
+        let measured = cx.entity().downgrade();
+        let fit = move |children: Vec<gpui_kit::Bounds<gpui_kit::Pixels>>, _: &mut Window, cx: &mut App| {
+            let (Some(tab), Some(content)) = (shown, children.first().map(|content| f32::from(content.size.height))) else { return };
+            let measured = measured.clone();
+            cx.defer(move |cx| _ = measured.update(cx, |island, cx| island.fit(tab, content, cx)));
+        };
         let panel = div().flex_none().w(px(panel_width)).h(px((shape.height - row).max(0.0))).overflow_hidden().opacity(unfolded).child(
             div()
                 .w(px(panel_width))
@@ -751,7 +748,9 @@ impl Render for Island {
                 .pb(px(PAD))
                 .text_size(px(13.0))
                 .child(head)
-                .child(div().flex_1().min_h_0().flex().flex_col().justify_center().children(content)),
+                .child(
+                    div().flex_1().min_h_0().flex().flex_col().justify_center().on_children_prepainted(fit).children(content.or(listed)),
+                ),
         );
 
         // The ears grow with the pill size, but never past a thin style's height; a startup
@@ -783,8 +782,11 @@ impl Render for Island {
                     .children(dot.filter(|_| pose.is_none()))
                     .when(pose.is_none(), |island| island.relative())
                     .when(self.hidden, |island| island.opacity(0.0))
-                    .when(self.native.pointer.is_none(), |island| {
-                        island.on_hover(cx.listener(|island, over: &bool, _, cx| island.hover(*over, cx)))
+                    // Where the cursor itself is watched, what that says is final.
+                    .when(!self.native.watches_hover, |island| {
+                        island
+                            .on_hover(cx.listener(|island, over: &bool, _, cx| island.hover(*over, cx)))
+                            .on_mouse_move(cx.listener(|island, _, _, cx| island.stirred(cx)))
                     })
                     .on_click(cx.listener(|island, _, _, cx| island.set_open(true, cx)))
                     .child(folded_row)
@@ -822,40 +824,48 @@ mod tests {
     }
 
     #[test]
-    fn the_stub_shows_one_mark_per_glance() {
-        let text = Glance::text("12:00");
-        assert_eq!(mark_of(&text), None, "plain text has no mark");
-        let timer = Glance { progress: Some(0.4), tone: Some(Tone::Muted), ..Glance::text("3:00") };
-        assert_eq!(mark_of(&timer), Some(Glance { progress: Some(0.4), tone: Some(Tone::Muted), ..Glance::default() }));
-        let music = Glance { mark: Some(Mark::Eq), level: Some(0.5), ..Glance::text("Song") };
-        assert_eq!(mark_of(&music).and_then(|mark| mark.progress), Some(0.5), "a level beats the music bars");
-        let mic = Glance { mark: Some(Mark::Mic), progress: Some(0.9), ..Glance::text("Zoom") };
-        assert_eq!(mark_of(&mic).and_then(|mark| mark.mark), Some(Mark::Mic));
-        let alarm = Glance { tone: Some(Tone::Alert), ..Glance::text("Done") };
-        assert_eq!(mark_of(&alarm).and_then(|mark| mark.mark), Some(Mark::Rec));
+    fn opens_after_the_open_delay_and_closes_after_the_close_delay() {
+        assert_eq!(hover_delay(true, false, false, 100, 50), 100);
+        assert_eq!(hover_delay(false, true, false, 100, 50), 50);
+        assert_eq!(hover_delay(false, false, false, 100, 50), 50);
     }
 
     #[test]
-    fn the_mic_and_camera_come_first_and_progress_comes_from_what_leads() {
-        let clock = Some(("clock", Glance::text("12:00")));
-        let mic = Some(("privacy", Glance { mark: Some(Mark::Mic), ..Glance::text("Zoom") }));
-        let timer = Some(("timer", Glance { progress: Some(0.25), ..Glance::text("3:00") }));
-        let volume = Some(("volume", Glance { level: Some(1.4), ..Glance::default() }));
-        assert_eq!(privacy(&mic, &timer).and_then(|glance| glance.mark), Some(Mark::Mic));
-        assert_eq!(privacy(&clock, &timer), None);
-        assert_eq!(progress_of(&clock, &timer), Some(0.25));
-        assert_eq!(progress_of(&timer, &volume), Some(1.0), "the right spot leads, clamped");
-        assert_eq!(progress_of(&clock, &None), None);
+    fn opens_at_once_while_open_or_still_folding() {
+        assert_eq!(hover_delay(true, true, false, 100, 50), 0);
+        assert_eq!(hover_delay(true, false, true, 100, 50), 0);
     }
 
     #[test]
-    fn the_most_pressing_glance_leads() {
-        let quiet = Some(("clock", Glance::text("12:00")));
-        let music = Some(("media", Glance { wide: true, ..Glance::text("Song") }));
-        let alarm = Some(("timer", Glance { tone: Some(Tone::Alert), ..Glance::text("Done") }));
-        assert_eq!(lead(&quiet, &music).map(|g| g.text.as_ref()), Some("Song"));
-        assert_eq!(lead(&alarm, &music).map(|g| g.text.as_ref()), Some("Done"));
-        assert_eq!(lead(&quiet, &None).map(|g| g.text.as_ref()), Some("12:00"));
-        assert_eq!(lead(&None, &None), None);
+    fn the_bar_holds_ten_tabs_and_more_lists_the_rest() {
+        const IDS: [&str; 13] = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12"];
+        let (in_bar, behind) = split(&IDS);
+        assert_eq!((in_bar.len(), behind), (MAX_TABS, &["t10", "t11", "t12"][..]));
+        let (in_bar, behind) = split(&IDS[..3]);
+        assert_eq!((in_bar, behind.is_empty()), (&["t0", "t1", "t2"][..], true));
+        assert_eq!(split(&IDS[..MAX_TABS]).1.len(), 0, "exactly ten need no More tab");
+    }
+
+    #[test]
+    fn the_highlight_sits_under_the_shown_tab_or_under_more() {
+        const IDS: [&str; 12] = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11"];
+        assert_eq!(highlighted(&IDS, Some("t1"), false), Some(1));
+        // The More list, and a widget picked from it, are under the More tab.
+        assert_eq!(highlighted(&IDS, Some("t11"), false), Some(MAX_TABS));
+        assert_eq!(highlighted(&IDS, Some("t0"), true), Some(MAX_TABS));
+        assert_eq!(highlighted(&IDS, Some("gone"), false), None);
+        assert_eq!(highlighted(&IDS, None, false), None);
+    }
+
+    #[test]
+    fn the_panel_grows_to_fit_what_its_tab_shows() {
+        // What fits leaves the panel as its widget asks, or the usual one.
+        assert_eq!(panel_height(fitted(None, None)), 156.0);
+        assert_eq!(panel_height(fitted(None, Some(80.0))), 156.0);
+        assert_eq!(panel_height(fitted(Some(220.0), Some(100.0))), 220.0);
+        // Content that doesn't fit grows it, up to the tallest panel; shorter again, it shrinks back.
+        assert_eq!(panel_height(fitted(None, Some(150.2))), 151.0 + CHROME);
+        assert_eq!(panel_height(fitted(Some(220.0), Some(200.0))), 200.0 + CHROME);
+        assert_eq!(panel_height(fitted(Some(220.0), Some(900.0))), geometry::TALLEST);
     }
 }

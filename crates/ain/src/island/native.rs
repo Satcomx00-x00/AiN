@@ -2,12 +2,16 @@
 //! at the top center of the screen, that never takes focus and never moves or resizes. Only the
 //! part where the pill is drawn takes the pointer; the rest lets clicks through.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    cell::Cell,
+    sync::{Arc, Mutex},
+};
 
+use ain_core::island::input::{Area, INPUT_MARGIN, area_rect, input_rect};
 use gpui_kit::{App, Bounds, Pixels, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, point, px, size};
 
 use super::reveal::AutoHide;
-use crate::geometry::Size;
+use crate::{geometry::Size, screens::Place};
 
 /// The part of the window that takes the pointer: `size`, centered at the window's top.
 type Region = Arc<Mutex<Size>>;
@@ -19,7 +23,7 @@ pub type Extra = Arc<Mutex<Vec<Bounds<Pixels>>>>;
 
 /// What the platform tells about the pointer, where it watches it itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows watches the cursor so far"))]
+#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows watches the cursor for more than the Hidden style"))]
 pub enum Pointer {
     /// It came over the pill (true) or left it (false).
     Over(bool),
@@ -34,9 +38,13 @@ pub struct Native {
     extra: Extra,
     canvas: Size,
     rule: Rule,
-    /// Where the platform watches the pointer itself; elsewhere the view's own hover events say
-    /// when it is over the pill, and the pill never hides.
+    /// The Hidden style tucked the pill away: where the window's input is shaped, none of it takes the pointer.
+    hidden: Cell<bool>,
+    /// Where the platform watches the pointer itself, what it says; without it the pill never hides.
     pub pointer: Option<async_channel::Receiver<Pointer>>,
+    /// Whether the platform says when the pointer is over the pill or a bubble; elsewhere the
+    /// view's own hover events do.
+    pub watches_hover: bool,
 }
 
 /// How the app should reach the display, where there is a choice to make: call it before the app
@@ -64,9 +72,10 @@ fn lowered() -> f32 {
     std::env::var("AIN_ISLAND_TOP").ok().and_then(|top| top.parse().ok()).unwrap_or(0.0)
 }
 
-/// The options of a window `canvas` big, at the top center of the main screen.
+/// The options of a window `canvas` big, at the top center of the screen the pill sits on.
 pub fn options(cx: &App, canvas: Size) -> WindowOptions {
-    let screen = cx.primary_display().map(|display| display.bounds());
+    let display = crate::screens::display(cx);
+    let screen = display.as_ref().map(|display| display.bounds());
     let left = screen.map_or(px(0.0), |screen| screen.origin.x + (screen.size.width - px(canvas.width)) / 2.0);
     let inset = os::top_inset(screen.map(|screen| f32::from(screen.size.width)));
     let top = screen.map_or(px(0.0), |screen| screen.origin.y) + px(lowered() + inset);
@@ -79,18 +88,32 @@ pub fn options(cx: &App, canvas: Size) -> WindowOptions {
         kind: os::kind(),
         window_background: WindowBackgroundAppearance::Transparent,
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(left, top), size(px(canvas.width), px(canvas.height))))),
+        display_id: display.map(|display| display.id()),
         app_id: Some("dev.satcom.ain".into()),
         ..Default::default()
     }
 }
 
 impl Native {
-    /// Takes over the freshly opened window.
-    pub fn attach(window: &mut Window, canvas: Size) -> Self {
+    /// Takes over the freshly opened window, which belongs on the screen at `place`.
+    pub fn attach(window: &mut Window, canvas: Size, place: Option<Place>) -> Self {
         let region: Region = Arc::new(Mutex::new(Size { width: 0.0, height: 0.0 }));
         let (rule, extra) = (Rule::default(), Extra::default());
-        let pointer = os::attach(window, canvas, Arc::clone(&region), Arc::clone(&rule), Arc::clone(&extra));
-        Self { region, extra, canvas, rule, pointer }
+        let pointer = os::attach(window, place, Arc::clone(&region), Arc::clone(&rule), Arc::clone(&extra));
+        Self { region, extra, canvas, rule, hidden: Cell::new(false), pointer, watches_hover: os::WATCHES_HOVER }
+    }
+
+    /// Moves the window to the top center of the screen at `place`: another one was picked, or
+    /// the screens changed. Where only the compositor places windows, it stays until the app starts again.
+    pub fn relocate(&self, window: &mut Window, place: Option<Place>) {
+        os::relocate(window, place);
+    }
+
+    /// The Hidden style shows the pill or tucks it away: tucked away, it takes no click.
+    pub fn set_hidden(&self, window: &mut Window, hidden: bool) {
+        if self.hidden.replace(hidden) != hidden {
+            self.take_input(window);
+        }
     }
 
     /// The window's size.
@@ -131,12 +154,31 @@ impl Native {
     /// Tells the window which parts of it take the pointer: the pill's region, then the extra ones.
     fn take_input(&self, window: &mut Window) {
         let region = *self.region.lock().unwrap_or_else(|e| e.into_inner());
-        let left = (self.canvas.width - region.width) / 2.0;
-        let mut parts = vec![Bounds::new(point(px(left), px(0.0)), size(px(region.width), px(region.height)))];
-        parts.extend(self.extra.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
+        let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let parts = if self.hidden.get() && !self.watches_hover { Vec::new() } else { input_parts(self.canvas, region, &extra) };
         window.set_input_region(Some(&parts));
         os::shape(window, &parts);
     }
+}
+
+/// The parts of a window `canvas` big that take the pointer: the pill's `region`, centered at the
+/// top, and the `extra` areas, each with the input margin around it.
+fn input_parts(canvas: Size, region: Size, extra: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+    let within = (f64::from(canvas.width), f64::from(canvas.height));
+    let part = |(x, y, width, height): (i32, i32, i32, i32)| {
+        Bounds::new(point(px(x as f32), px(y as f32)), size(px(width as f32), px(height as f32)))
+    };
+    let pill = (region.width > 0.0).then(|| part(input_rect(within, (f64::from(region.width), f64::from(region.height)))));
+    let more = extra.iter().filter_map(|area| {
+        let area = Area {
+            x: f64::from(f32::from(area.origin.x)),
+            y: f64::from(f32::from(area.origin.y)),
+            width: f64::from(f32::from(area.size.width)),
+            height: f64::from(f32::from(area.size.height)),
+        };
+        area_rect(within, area).map(part)
+    });
+    pill.into_iter().chain(more).collect()
 }
 
 /// Makes `regions` the only parts of `window` that take the pointer, where the windowing system
@@ -189,8 +231,11 @@ mod os {
         },
     };
 
-    use super::{Extra, Pointer, Region, Rule};
-    use crate::{geometry::Size, island::reveal::Reveal};
+    use super::{Extra, INPUT_MARGIN, Pointer, Region, Rule};
+    use crate::{geometry::Size, island::reveal::Reveal, screens::Place};
+
+    /// The cursor is watched: the window hears nothing of the pointer while clicks go through it.
+    pub const WATCHES_HOVER: bool = true;
 
     /// Above every window, without a taskbar button.
     pub fn kind() -> WindowKind {
@@ -208,7 +253,7 @@ mod os {
     const POLL: Duration = Duration::from_millis(16);
     /// Extra pixels around the pill that still count as inside, so leaving it is seen before the
     /// window turns click-through.
-    const MARGIN: f32 = 6.0;
+    const MARGIN: f32 = INPUT_MARGIN as f32;
 
     #[repr(C)]
     struct AccentPolicy {
@@ -251,23 +296,36 @@ mod os {
         if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
     }
 
-    /// Puts the window flush with its screen's top edge, centered: where the window was asked to
-    /// open is off by the frame Windows gives even an undecorated window.
-    fn top_center(hwnd: HWND) {
+    /// Puts the window flush with the top edge of the screen at `place` (the one it is on when
+    /// none is given), centered: where the window was asked to open is off by the frame Windows
+    /// gives even an undecorated window.
+    fn top_center(hwnd: HWND, place: Option<Place>) {
         let (mut rect, mut monitor) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
-        // SAFETY: the calls read this process's window and its monitor into the locals they are given.
-        unsafe {
-            if GetWindowRect(hwnd, &mut rect).is_err()
-                || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
-            {
-                return;
+        // Twice: landing on a screen with another scale resizes the window once it is there.
+        for _ in 0..2 {
+            // SAFETY: the calls read this process's window and its monitor into the locals they are given.
+            unsafe {
+                if GetWindowRect(hwnd, &mut rect).is_err()
+                    || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
+                {
+                    return;
+                }
+                let width = rect.right - rect.left;
+                let (screen_left, screen_top, screen_width) = match place {
+                    Some(place) => (place.bounds.0, place.bounds.1, place.bounds.2 as i32),
+                    None => (monitor.rcMonitor.left, monitor.rcMonitor.top, monitor.rcMonitor.right - monitor.rcMonitor.left),
+                };
+                let left = screen_left + (screen_width - width) / 2;
+                let top = screen_top + (super::lowered() * scale_of(hwnd)).round() as i32;
+                let _ = SetWindowPos(hwnd, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
-            let width = rect.right - rect.left;
-            let screen = monitor.rcMonitor;
-            let left = screen.left + (screen.right - screen.left - width) / 2;
-            let top = screen.top + (super::lowered() * scale_of(hwnd)).round() as i32;
-            let _ = SetWindowPos(hwnd, None, left, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
+    }
+
+    pub fn relocate(window: &mut Window, place: Option<Place>) {
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else { return };
+        top_center(HWND(raw.hwnd.get() as *mut _), place);
     }
 
     /// Whether the cursor is over the region (plus its margin) of the window at `hwnd`; `None`
@@ -360,12 +418,18 @@ mod os {
         spawned.ok().map(|_| pointer)
     }
 
-    pub fn attach(window: &mut Window, _: Size, region: Region, rule: Rule, extra: Extra) -> Option<async_channel::Receiver<Pointer>> {
+    pub fn attach(
+        window: &mut Window,
+        place: Option<Place>,
+        region: Region,
+        rule: Rule,
+        extra: Extra,
+    ) -> Option<async_channel::Receiver<Pointer>> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::Win32(raw) = handle.as_raw() else { return None };
         let hwnd = raw.hwnd.get();
         bare(HWND(hwnd as *mut _));
-        top_center(HWND(hwnd as *mut _));
+        top_center(HWND(hwnd as *mut _), place);
         let (events, pointer) = async_channel::unbounded();
         // A click-through window gets no pointer events: watch the cursor instead, and say when
         // it enters or leaves the pill. A hidden pill lets every click through.
@@ -422,13 +486,16 @@ mod os {
         connection::Connection,
         protocol::{
             shape::{ConnectionExt as _, SK, SO},
-            xproto::{AtomEnum, ClipOrdering, ConnectionExt as _, Rectangle},
+            xproto::{AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, Rectangle},
         },
         rust_connection::RustConnection,
     };
 
-    use super::{Extra, Pointer, Region, Rule};
-    use crate::geometry::Size;
+    use super::{Extra, INPUT_MARGIN, Pointer, Region, Rule};
+    use crate::{island::reveal::Reveal, screens::Place};
+
+    /// The window's input region does that work: the view's own hover events say where the pointer is.
+    pub const WATCHES_HOVER: bool = false;
 
     /// Set once the app was told to use X11 (see `windowing`), or runs in an X11 session.
     pub static X11: AtomicBool = AtomicBool::new(false);
@@ -516,8 +583,68 @@ mod os {
         inset().unwrap_or(0.0)
     }
 
-    /// The window's input region does the work: nothing to watch.
-    pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule, _: Extra) -> Option<async_channel::Receiver<Pointer>> {
-        None
+    /// Moves an X11 window to the top center of the screen at `place`, under the desktop's top
+    /// panel. A layer-shell surface stays where the compositor put it.
+    pub fn relocate(window: &mut Window, place: Option<Place>) {
+        let (Some(id), Some(place)) = (x11_window(window), place) else { return };
+        let lowered = (super::lowered() * window.scale_factor()).round() as i32;
+        let moved = || {
+            let (connection, screen) = RustConnection::connect(None).ok()?;
+            let root = connection.setup().roots.get(screen)?.root;
+            let width = i32::from(connection.get_geometry(id).ok()?.reply().ok()?.width);
+            let top = place.bounds.1 + panel_height(&connection, root).unwrap_or(0) + lowered;
+            let to = ConfigureWindowAux::new().x(place.bounds.0 + (place.bounds.2 as i32 - width) / 2).y(top);
+            connection.configure_window(id, &to).ok()?;
+            connection.flush().ok()
+        };
+        if moved().is_none() {
+            eprintln!("ain: could not move the island to its screen");
+        }
+    }
+
+    const POLL: std::time::Duration = std::time::Duration::from_millis(16);
+    /// Without the Hidden style there is nothing to watch for: the rule is looked up less often.
+    const IDLE: std::time::Duration = std::time::Duration::from_millis(250);
+
+    /// Whether the pointer is on the pill's spot: `region` (logical pixels, with the input
+    /// margin), centered at the top of the window `id`.
+    fn on_spot(connection: &RustConnection, root: u32, id: u32, region: crate::geometry::Size, scale: f32) -> Option<bool> {
+        let pointer = connection.query_pointer(root).ok()?.reply().ok()?;
+        let origin = connection.translate_coordinates(id, root, 0, 0).ok()?.reply().ok()?;
+        let window = f32::from(connection.get_geometry(id).ok()?.reply().ok()?.width);
+        let margin = INPUT_MARGIN as f32;
+        let (width, height) = ((region.width + 2.0 * margin) * scale, (region.height + margin) * scale);
+        let (left, top) = (f32::from(origin.dst_x) + (window - width) / 2.0, f32::from(origin.dst_y));
+        let (x, y) = (f32::from(pointer.root_x), f32::from(pointer.root_y));
+        Some(region.width > 0.0 && x >= left && x < left + width && y >= top && y < top + height)
+    }
+
+    /// The window's input region says where the pointer is, but not while the Hidden style keeps
+    /// the pill out of sight: in an X11 session the cursor is watched for that. Under a Wayland
+    /// compositor (XWayland included) no app can see the cursor, and nothing hides.
+    pub fn attach(window: &mut Window, _: Option<Place>, region: Region, rule: Rule, _: Extra) -> Option<async_channel::Receiver<Pointer>> {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+            return None;
+        }
+        let (id, scale) = (x11_window(window)?, window.scale_factor());
+        let (connection, screen) = RustConnection::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?.root;
+        let (events, pointer) = async_channel::unbounded();
+        let spawned = std::thread::Builder::new().name("island-pointer".into()).spawn(move || {
+            let mut reveal = Reveal::default();
+            loop {
+                let rule = *rule.lock().unwrap_or_else(|e| e.into_inner());
+                std::thread::sleep(if rule.is_some() || !reveal.shown { POLL } else { IDLE });
+                let region = *region.lock().unwrap_or_else(|e| e.into_inner());
+                let inside = if rule.is_some() { on_spot(&connection, root, id, region, scale) } else { Some(false) };
+                let Some(inside) = inside else { return };
+                let next = reveal.step(rule, inside, std::time::Instant::now());
+                if next.shown != reveal.shown && events.send_blocking(Pointer::Shown(next.shown)).is_err() {
+                    return;
+                }
+                reveal = next;
+            }
+        });
+        spawned.ok().map(|_| pointer)
     }
 }

@@ -74,7 +74,9 @@ pub fn quit(cx: &mut App) {
 
 /// Starts the app again and quits this one: after an update was installed, to run the new version.
 pub fn restart(cx: &mut App) {
-    match std::env::current_exe() {
+    // An AppImage is started through its own file, not the program unpacked from it.
+    let program = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).map_or_else(std::env::current_exe, Ok);
+    match program {
         Ok(exe) => {
             if let Err(e) = std::process::Command::new(exe).spawn() {
                 eprintln!("ain: couldn't start again: {e}");

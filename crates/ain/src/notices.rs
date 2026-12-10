@@ -183,8 +183,7 @@ pub fn posted(at: u64, now: u64) -> String {
     if now.saturating_sub(at) < 60_000 {
         return "now".into();
     }
-    let time = i64::try_from(at).ok().and_then(|at| jiff::Timestamp::from_millisecond(at).ok());
-    time.map_or_else(String::new, |time| time.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
+    crate::locale::time_of(at)
 }
 
 /// Who sent it and when, under the title.

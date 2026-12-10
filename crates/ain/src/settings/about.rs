@@ -3,7 +3,7 @@
 use gpui_kit::{
     AppContext, Context, FontWeight, IntoElement, ParentElement, Render, Styled, Window,
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         h_flex, v_flex,
     },
@@ -111,6 +111,15 @@ pub fn describe(state: &State) -> View {
     }
 }
 
+/// What the card's button reads while the updater is busy and offers nothing.
+pub fn busy_label(state: &State) -> &'static str {
+    match state {
+        State::Checking => "Checking…",
+        State::Downloading { .. } | State::Installing { .. } => "Installing…",
+        _ => "Check now",
+    }
+}
+
 /// Release notes as plain lines: Markdown headings and bullets without their markers, blank runs
 /// collapsed. Each line says whether it was a heading.
 pub fn note_lines(notes: &str) -> Vec<(String, bool)> {
@@ -170,17 +179,27 @@ impl Render for About {
         let reset = reset.on_click(cx.listener(|about, _, _, cx| {
             if about.armed {
                 app::save(cx, |settings| *settings = Settings::default());
+                super::note(cx, "Every setting is back to its default");
             }
             about.armed = !about.armed;
             cx.notify();
         }));
         let view = describe(&self.updates.state);
         let accent = ui::color(cx.global::<Ain>().palette.accent);
-        let action = view.action.map(|action| match action {
-            Action::Check => Button::new("check").label("Check for updates").small().on_click(|_, _, cx| Self::check(cx)),
-            Action::Install => Button::new("install").label("Install and restart").small().primary().on_click(|_, _, cx| Self::install(cx)),
-        });
+        // While the updater is busy the button stays, saying what it is at, so the row keeps its shape.
+        let action = match view.action {
+            Some(Action::Install) => {
+                Button::new("install").label("Install and restart").small().primary().on_click(|_, _, cx| Self::install(cx))
+            }
+            Some(Action::Check) => Button::new("check").label("Check now").small().on_click(|_, _, cx| Self::check(cx)),
+            None => Button::new("check").label(busy_label(&self.updates.state)).small().disabled(true),
+        };
         let releases = self.updates.releases.clone();
+        let foot = if matches!(self.updates.state, State::Disabled { .. }) {
+            "Download new versions by hand from the releases page."
+        } else {
+            "Checked at launch, then every 6 hours. Nothing installs without you."
+        };
         let status = v_flex()
             .gap_2()
             .px_4()
@@ -192,8 +211,7 @@ impl Render for About {
                     .child(div().font_weight(FontWeight::MEDIUM).child(format!("AiN {}", self.updates.current)))
                     .children(view.badge.map(|label| badge(label, cx)))
                     .child(div().flex_1())
-                    .children(action)
-                    .child(Button::new("releases").label("All releases ↗").small().on_click(move |_, _, cx| cx.open_url(&releases))),
+                    .child(action),
             )
             .child(div().text_sm().text_color(if view.failed { theme.danger } else { muted }).child(view.text.clone()))
             .children(view.progress.map(|progress| {
@@ -205,15 +223,25 @@ impl Render for About {
                     .child(div().h_full().w(gpui_kit::relative(progress)).bg(accent))
             }))
             .children(match &self.updates.state {
-                State::Available { notes: Some(notes), .. } => {
-                    Some(v_flex().gap_0p5().pt_1().children(note_lines(notes).into_iter().map(|(text, heading)| {
-                        let line = div().text_sm().child(if text.is_empty() { " ".to_string() } else { text });
-                        if heading { line.font_weight(FontWeight::SEMIBOLD) } else { line.text_color(muted) }
-                    })))
-                }
+                State::Available { version, notes: Some(notes) } => Some(
+                    v_flex()
+                        .gap_0p5()
+                        .pt_1()
+                        .child(
+                            div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(format!("What's new in {version}")),
+                        )
+                        .children(note_lines(notes).into_iter().map(|(text, heading)| {
+                            let line = div().text_sm().child(if text.is_empty() { " ".to_string() } else { text });
+                            if heading { line.font_weight(FontWeight::SEMIBOLD) } else { line.text_color(muted) }
+                        })),
+                ),
                 _ => None,
             })
-            .child(div().text_xs().text_color(muted).child("AiN checks by itself now and then; nothing installs without you."));
+            .child(h_flex().items_center().justify_between().gap_3().child(div().text_xs().text_color(muted).child(foot)).children(
+                (!releases.is_empty()).then(|| {
+                    Button::new("releases").label("All releases ↗").link().small().on_click(move |_, _, cx| cx.open_url(&releases))
+                }),
+            ));
         page("About", "AiN, All I Needed — a Dynamic Island for your desktop.", cx)
             .child(card(cx).child(app))
             .child(v_flex().gap_2().child(super::controls::subhead("Updates", cx)).child(card(cx).child(status)))
@@ -238,6 +266,14 @@ mod tests {
         let failed = describe(&State::Failed { message: "offline".into() });
         assert!(failed.failed && failed.action == Some(Action::Check));
         assert_eq!(describe(&State::Disabled { reason: "Development build: updates are off.".into() }).badge, Some("Off"));
+    }
+
+    #[test]
+    fn a_busy_updater_says_what_it_is_at_on_its_button() {
+        assert_eq!(busy_label(&State::Checking), "Checking…");
+        assert_eq!(busy_label(&State::Downloading { version: "0.12.0".into(), received: 0, total: None }), "Installing…");
+        assert_eq!(busy_label(&State::Installing { version: "0.12.0".into() }), "Installing…");
+        assert_eq!(busy_label(&State::Disabled { reason: "off".into() }), "Check now");
     }
 
     #[test]

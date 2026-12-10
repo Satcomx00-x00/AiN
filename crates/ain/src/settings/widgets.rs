@@ -1,10 +1,11 @@
-//! Settings → Widgets: everything the island can show, and one page per widget with its options,
-//! drawn from the fields the widget declares, then the widget's own panel when it has one.
+//! Settings → Widgets: everything the island can show, and one page per widget with its shortcuts
+//! and its options, drawn from the fields the widget declares, then the widget's own panel when it
+//! has one.
 
 use ain_core::secrets;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window,
+    AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -18,8 +19,10 @@ use gpui_kit::{
 use serde_json::Value;
 
 use super::{
+    HISTORY, Section,
     controls::{Choice, Edit, Number, Picker, TextBox, badge, caption, card, color_field, group, note, page, row, tile, wide_row},
-    layout::Spot,
+    pill::{side_of, zones_of},
+    shortcuts::{Shortcuts, commands_of},
 };
 use crate::{
     app::{self, Ain},
@@ -32,21 +35,9 @@ use crate::{
 
 const CHEVRON: &str = r#"<path d="M6.5 4 10.5 8l-4 4"/>"#;
 
-/// Where the layout shows a widget, by its lists' short names ("Left", "Right", "Tabs").
+/// Where the layout shows a widget, by its places' names ("Left", "Right", "Tabs").
 pub fn places_of(layout: &config::Layout, id: &str) -> Vec<&'static str> {
-    let short = |spot: Spot| match spot {
-        Spot::Left => "Left",
-        Spot::Right => "Right",
-        Spot::Tabs => "Tabs",
-    };
-    Spot::ALL.into_iter().filter(|spot| spot.ids(layout).iter().any(|placed| placed == id)).map(short).collect()
-}
-
-/// Where the island shows a widget, in words.
-pub fn placed_text(layout: &config::Layout, id: &str) -> String {
-    let placed: Vec<&str> =
-        Spot::ALL.into_iter().filter(|spot| spot.ids(layout).iter().any(|placed| placed == id)).map(Spot::title).collect();
-    if placed.is_empty() { "Not on the island yet: add it in Layout.".into() } else { placed.join(" · ") }
+    zones_of(layout, id).into_iter().map(|zone| zone.name()).collect()
 }
 
 /// A typed number as the field takes it, or what is wrong with it.
@@ -100,12 +91,12 @@ impl Render for List {
                 .child(badge(if places.is_empty() { "Not placed".to_string() } else { places.join(" · ") }, cx))
                 .child(ui::icon(CHEVRON).text_color(muted))
         });
-        page("Widgets", "Everything the island can show. Open one to set it up; choose where it shows in Layout.", cx)
+        page("Widgets", "Everything the island can show. Open one to set it up; choose where it shows in Pill.", cx)
             .child(card(cx).children(rows))
             .child(
                 h_flex()
                     .justify_end()
-                    .child(Button::new("edit-layout").label("Edit layout").small().on_click(|_, _, cx| super::go(cx, "layout"))),
+                    .child(Button::new("edit-pill").label("Edit in Pill").small().on_click(|_, _, cx| super::go(cx, "layout"))),
             )
     }
 }
@@ -134,31 +125,36 @@ struct OptionRow {
     control: Control,
 }
 
-/// One widget's page: where it shows, then its options, then its own panel.
-pub struct Page {
+/// A widget's options, each drawn by the control its field asks for.
+pub struct Options {
     meta: &'static Meta,
     rows: Vec<OptionRow>,
-    /// What the widget sets up itself (its engine, its models…), built once for the page.
-    panel: Option<AnyView>,
+    /// Beside the pill's preview: without the secrets, the way back to the defaults, or what only
+    /// matters on a pill the widget isn't on.
+    brief: bool,
     _settings: Subscription,
 }
 
-impl Page {
-    pub fn new(meta: &'static Meta, window: &mut Window, cx: &mut Context<Self>) -> Self {
+/// Whether the brief options list `field` for a widget that is, or isn't, on the pill.
+pub fn in_brief(field: &Field, on_pill: bool) -> bool {
+    !field.in_panel && !matches!(field.kind, Kind::Secret { .. }) && (!field.pill || on_pill)
+}
+
+impl Options {
+    pub fn new(meta: &'static Meta, brief: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows = meta
             .options
             .iter()
-            .filter(|field| !field.in_panel)
+            .filter(|field| if brief { in_brief(field, true) } else { !field.in_panel })
             .map(|field| OptionRow { field, control: Self::control(meta.id, field, window, cx) })
             .collect();
-        let settings = cx.observe_global_in::<Ain>(window, |page, window, cx| {
-            page.sync(window, cx);
+        let settings = cx.observe_global_in::<Ain>(window, |options, window, cx| {
+            options.sync(window, cx);
             cx.notify();
         });
-        let panel = meta.settings_panel.map(|build| build(window, cx));
-        let page = Self { meta, rows, panel, _settings: settings };
-        page.ask_secrets(cx);
-        page
+        let options = Self { meta, rows, brief, _settings: settings };
+        options.ask_secrets(cx);
+        options
     }
 
     fn control(id: &'static str, field: &'static Field, window: &mut Window, cx: &mut Context<Self>) -> Control {
@@ -265,10 +261,10 @@ impl Page {
             let keys = keys.clone();
             async move { secrets::saved_keys(id, &keys) }
         });
-        cx.spawn(async move |page, cx| {
+        cx.spawn(async move |options, cx| {
             // Unreadable, the store can't say a secret is missing: nothing is claimed either way.
             let Ok(saved) = asked.await.map_err(|e| eprintln!("ain: couldn't read the credential store: {e}")) else { return };
-            let _ = page.update(cx, |page, cx| {
+            let _ = options.update(cx, |page, cx| {
                 for (key, saved) in keys.iter().zip(saved) {
                     page.set_saved(key, saved);
                 }
@@ -417,13 +413,17 @@ fn row_of(field: &Field, control: impl IntoElement, cx: &App) -> AnyElement {
     row(field.label, field.hint, control, cx)
 }
 
-impl Render for Page {
+impl Render for Options {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let meta = self.meta;
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let muted = cx.theme().muted_foreground;
         let settings = &cx.global::<Ain>().settings;
-        let placed = placed_text(&settings.layout, meta.id);
+        if self.brief {
+            let on_pill = side_of(&settings.layout, meta.id).is_some();
+            let shown: Vec<&OptionRow> = self.rows.iter().filter(|row| in_brief(row.field, on_pill)).collect();
+            let rows: Vec<AnyElement> = shown.into_iter().map(|row| self.option(row, cx)).collect();
+            return if rows.is_empty() { div() } else { group(None, rows, cx) };
+        }
         let has_stored = settings.options.get(meta.id).is_some_and(|stored| !stored.is_empty());
         let has_secret = self.rows.iter().any(|row| matches!(row.control, Control::Secret { .. }));
         let resettable = self.rows.iter().any(|row| !matches!(row.control, Control::Secret { .. }));
@@ -443,12 +443,48 @@ impl Render for Page {
                     .child(Button::new("reset-options").label("Reset to defaults").link().small().disabled(!has_stored).on_click(
                         move |_, _, cx| {
                             app::save(cx, |settings| _ = settings.options.remove(meta.id));
+                            super::note(cx, "Back to the defaults");
                         },
                     ))
                     .into_any_element(),
             );
         }
+        group(Some("Options"), options, cx)
+    }
+}
 
+/// Where a widget's page leads back to: the history sits under Notifications in the menu, every
+/// other widget in the list of them all.
+pub fn parent_of(id: &str) -> Section {
+    if id == HISTORY { Section::Notifications } else { Section::Widgets }
+}
+
+/// One widget's page: its shortcuts at the top, then its options, then its own panel.
+pub struct Page {
+    meta: &'static Meta,
+    /// Its commands' shortcuts, when it has commands.
+    shortcuts: Option<Entity<Shortcuts>>,
+    options: Entity<Options>,
+    /// What the widget sets up itself (its engine, its models…), built once for the page.
+    panel: Option<AnyView>,
+}
+
+impl Page {
+    pub fn new(meta: &'static Meta, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            meta,
+            shortcuts: (!commands_of(Some(meta.id)).is_empty()).then(|| cx.new(|cx| Shortcuts::of(meta.id, cx))),
+            options: cx.new(|cx| Options::new(meta, false, window, cx)),
+            panel: meta.settings_panel.map(|build| build(window, cx)),
+        }
+    }
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let meta = self.meta;
+        let muted = cx.theme().muted_foreground;
+        let parent = parent_of(meta.id);
         let crumbs = h_flex()
             .items_center()
             .gap_1p5()
@@ -456,11 +492,11 @@ impl Render for Page {
             .text_color(muted)
             .child(
                 div()
-                    .id("crumb-widgets")
+                    .id("crumb")
                     .cursor_pointer()
                     .hover(|crumb| crumb.underline())
-                    .on_click(|_, _, cx| super::go(cx, "widgets"))
-                    .child("Widgets"),
+                    .on_click(move |_, _, cx| super::go(cx, parent.id()))
+                    .child(parent.label()),
             )
             .child("›");
         let head = h_flex().items_center().gap_3().child(tile(meta.icon, cx)).child(
@@ -472,17 +508,8 @@ impl Render for Page {
         v_flex()
             .gap_5()
             .child(v_flex().gap_2().child(crumbs).child(head))
-            .child(group(
-                Some("On the island"),
-                vec![row(
-                    "Shows in",
-                    placed,
-                    Button::new("edit-layout").label("Edit layout").small().on_click(|_, _, cx| super::go(cx, "layout")),
-                    cx,
-                )],
-                cx,
-            ))
-            .child(group(Some("Options"), options, cx))
+            .children(self.shortcuts.clone().map(|shortcuts| card(cx).px_4().py_3().child(shortcuts)))
+            .child(self.options.clone())
             .children(self.panel.clone())
     }
 }
@@ -497,15 +524,24 @@ mod tests {
         let layout = default_layout();
         assert_eq!(places_of(&layout, "clock"), ["Left", "Tabs"]);
         assert_eq!(places_of(&layout, "clipboard"), ["Tabs"]);
-        assert_eq!(placed_text(&layout, "clock"), "Left of the pill · Tabs");
-        assert_eq!(placed_text(&layout, "media"), "Right of the pill · Tabs");
+        assert_eq!(places_of(&layout, "media"), ["Right", "Tabs"]);
+        assert!(places_of(&config::Layout::default(), "clock").is_empty());
     }
 
     #[test]
-    fn a_widget_placed_nowhere_says_how_to_place_it() {
-        let nowhere = config::Layout::default();
-        assert!(places_of(&nowhere, "clock").is_empty());
-        assert_eq!(placed_text(&nowhere, "clock"), "Not on the island yet: add it in Layout.");
+    fn a_widgets_page_leads_back_to_the_list_and_the_historys_to_notifications() {
+        assert_eq!(parent_of("clock"), Section::Widgets);
+        assert_eq!(parent_of(HISTORY), Section::Notifications);
+    }
+
+    #[test]
+    fn the_brief_options_leave_out_secrets_panel_fields_and_what_only_matters_on_the_pill() {
+        let plain = Field::new("format", "Time format", Kind::Toggle(true));
+        let pill = Field::new("show", "On the pill", Kind::Toggle(true)).pill();
+        let secret = Field::new("token", "Token", Kind::Secret { placeholder: "" });
+        let own = Field::new("model", "Model", Kind::Toggle(true)).in_panel();
+        assert_eq!([&plain, &pill, &secret, &own].map(|field| in_brief(field, true)), [true, true, false, false]);
+        assert_eq!([&plain, &pill, &secret, &own].map(|field| in_brief(field, false)), [true, false, false, false]);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! Time, date and week.
 
 use gpui_kit::{Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::Zoned;
 
 use crate::{
     app::Ain,
+    locale::{Locale, local},
     options::{Field, Kind},
     ui::Look,
     widget::{Glance, Meta, Tick, Widget, mount},
@@ -20,6 +21,12 @@ pub const META: Meta = Meta {
             Kind::Choice { default: "auto", choices: &[("auto", "System"), ("24", "24-hour"), ("12", "12-hour")] },
         ),
         Field::new("seconds", "Seconds in the tab", Kind::Toggle(true)),
+        Field::new(
+            "show",
+            "On the pill",
+            Kind::Choice { default: "time", choices: &[("time", "Time"), ("date", "Date"), ("both", "Both")] },
+        )
+        .pill(),
     ],
     ..Meta::new("clock", "Clock", "Time, date and week.", r#"<circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 1.5"/>"#, |cx| {
         mount(cx, |_| Clock { now: 0 })
@@ -31,19 +38,26 @@ pub struct Clock {
     now: u64,
 }
 
-fn local(now: u64) -> Zoned {
-    Timestamp::from_millisecond(now as i64).unwrap_or(Timestamp::UNIX_EPOCH).to_zoned(TimeZone::system())
+/// What the clock says on the pill: the time, the date, or both. `format` is "auto" to follow
+/// the system's clock, "12" or "24" to force one.
+pub fn glance_text(time: &Zoned, locale: Locale, format: &str, show: &str) -> String {
+    let (hours, date) = (locale.time(time, format), locale.short_date(time));
+    match show {
+        "date" => date,
+        "both" => format!("{date} {hours}"),
+        _ => hours,
+    }
 }
 
-/// Hours and minutes in the chosen format: "12" for a 12-hour clock, anything else for 24 hours.
-pub fn hours_minutes(time: &Zoned, format: &str) -> String {
-    if format == "12" { time.strftime("%-I:%M %p").to_string() } else { time.strftime("%H:%M").to_string() }
+/// What the clock says on the pill at `now`, as the settings have it.
+pub fn glance_at(now: u64, settings: &crate::config::Settings) -> Glance {
+    let (format, show) = (settings.text(META.id, "format").unwrap_or("auto"), settings.text(META.id, "show").unwrap_or("time"));
+    Glance::text(glance_text(&local(now), Locale::system(), format, show))
 }
 
 impl Widget for Clock {
     fn glance(&self, now: u64, cx: &gpui_kit::App) -> Option<Glance> {
-        let format = cx.global::<Ain>().settings.text(META.id, "format").unwrap_or("auto");
-        Some(Glance::text(hours_minutes(&local(now), format)))
+        Some(glance_at(now, &cx.global::<Ain>().settings))
     }
 
     fn tick(&mut self, tick: Tick, cx: &mut Context<Self>) {
@@ -60,7 +74,7 @@ impl Render for Clock {
         let (format, seconds) = (ain.settings.text(META.id, "format").unwrap_or("auto"), ain.settings.flag(META.id, "seconds", true));
         let look = Look::new(ain.palette);
         let muted = look.muted;
-        let time = local(self.now);
+        let (time, locale) = (local(self.now), Locale::system());
         let line = |text: String| -> SharedString { text.into() };
         div()
             .flex()
@@ -74,7 +88,7 @@ impl Render for Clock {
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(40.0))
                     .text_color(look.fg)
-                    .child(line(hours_minutes(&time, format)))
+                    .child(line(locale.time(&time, format)))
                     .children(seconds.then(|| {
                         div()
                             .ml(px(6.0))
@@ -89,7 +103,7 @@ impl Render for Clock {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(13.0)).child(line(time.strftime("%A %-d %B").to_string())))
+                    .child(div().text_size(px(13.0)).child(line(locale.long_date(&time))))
                     .child(div().text_size(px(12.0)).text_color(muted).child(line(format!("Week {}", time.date().iso_week_date().week())))),
             )
     }
@@ -104,12 +118,20 @@ mod tests {
     }
 
     #[test]
-    fn shows_the_time_in_the_chosen_format() {
+    fn says_the_time_the_date_or_both_on_the_pill() {
         let afternoon = at("2026-12-09T15:04:05[UTC]");
-        assert_eq!(hours_minutes(&afternoon, "24"), "15:04");
-        assert_eq!(hours_minutes(&afternoon, "auto"), "15:04");
-        assert_eq!(hours_minutes(&afternoon, "12"), "3:04 PM");
-        assert_eq!(hours_minutes(&at("2026-12-09T00:30:00[UTC]"), "12"), "12:30 AM");
+        let french = Locale::of("fr-FR");
+        assert_eq!(glance_text(&afternoon, french, "auto", "time"), "15:04");
+        assert_eq!(glance_text(&afternoon, french, "auto", "date"), "mer. 9");
+        assert_eq!(glance_text(&afternoon, french, "12", "both"), "mer. 9 03:04 PM");
+        assert_eq!(glance_text(&afternoon, Locale::of("en-US"), "auto", "both"), "Wed 9 03:04 PM");
+        assert_eq!(glance_text(&afternoon, Locale::of("en-US"), "24", "nonsense"), "15:04");
+    }
+
+    #[test]
+    fn the_pill_option_is_offered_with_the_pill() {
+        let on_pill: Vec<&str> = META.options.iter().filter(|field| field.pill).map(|field| field.key).collect();
+        assert_eq!(on_pill, ["show"]);
     }
 
     #[test]

@@ -11,72 +11,35 @@ use ain_core::{
     providers::{self, Provider},
 };
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, Focusable, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Div, IntoElement, ParentElement, Render, Styled, Subscription, Window,
     component::{
-        ActiveTheme, IndexPath, Sizable,
+        ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
-        input::{Input, InputEvent, InputState},
         progress::Progress,
-        searchable_list::SearchableListItem,
-        select::{Select, SelectEvent, SelectState},
         v_flex,
     },
     div,
     prelude::FluentBuilder,
-    px,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::dictation::{Speedometer, downloading, now_ms, progress_of, size};
-use crate::app::{self, Ain};
+pub(super) use crate::settings::controls::{Entry, Menu, caption, note, row as field};
+use crate::{
+    app::{self, Ain},
+    settings::controls::{Edit, TextBox, group},
+};
 
 /// A panel's groups, one under the other, as the page they are on lays its own.
 pub(super) fn panel() -> Div {
     v_flex().gap_5()
 }
 
-/// Settings that belong together, in a card under a title: the page's own groups look the same.
+/// Settings that belong together, in a card under a title: the page's own groups.
 pub(super) fn section(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
-    let rows = rows
-        .into_iter()
-        .enumerate()
-        .map(|(at, row)| div().when_some((at > 0).then_some(border), |row, border| row.border_t_1().border_color(border)).child(row));
-    let card = v_flex().rounded(px(10.0)).border_1().border_color(border).bg(theme.secondary.opacity(0.35)).overflow_hidden();
-    v_flex().gap_2().child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(muted).child(title)).child(card.children(rows))
-}
-
-/// A small line of secondary text.
-pub(super) fn note(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_xs().text_color(cx.theme().muted_foreground).child(text.into())
-}
-
-/// A label with its hint under it: the left side of a row.
-pub(super) fn caption(label: &'static str, hint: impl Into<SharedString>, cx: &App) -> Div {
-    let hint: SharedString = hint.into();
-    v_flex()
-        .flex_1()
-        .min_w_0()
-        .gap_0p5()
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
-        .when(!hint.is_empty(), |caption| caption.child(note(hint, cx)))
-}
-
-/// One setting: its label and hint on the left, its control on the right.
-pub(super) fn field(label: &'static str, hint: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> AnyElement {
-    h_flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .px_4()
-        .py_3()
-        .child(caption(label, hint, cx))
-        .child(div().flex_none().child(control))
-        .into_any_element()
+    group(Some(title), rows, cx)
 }
 
 /// A download's bar, `progress` (0–1) of the way.
@@ -109,156 +72,13 @@ pub(super) fn in_background(cx: &mut App, what: &'static str, job: impl FnOnce()
     .detach();
 }
 
-/// One line of a drop-down: what is stored, its name, and what the list says beside it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Entry {
-    pub value: SharedString,
-    pub label: SharedString,
-    /// One line under the name; "" for none.
-    pub detail: SharedString,
-    /// A figure at the end of the line (a size); "" for none.
-    pub meta: SharedString,
-    /// A small tag ("Downloaded"); "" for none.
-    pub badge: SharedString,
-}
-
-impl Entry {
-    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { value: value.into(), label: label.into(), ..Self::default() }
-    }
-
-    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
-        self.detail = detail.into();
-        self
-    }
-
-    pub fn meta(mut self, meta: impl Into<SharedString>) -> Self {
-        self.meta = meta.into();
-        self
-    }
-
-    pub fn badge(mut self, badge: impl Into<SharedString>) -> Self {
-        self.badge = badge.into();
-        self
-    }
-}
-
-impl SearchableListItem for Entry {
-    type Value = SharedString;
-
-    fn title(&self) -> SharedString {
-        self.label.clone()
-    }
-
-    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, tag) = (theme.muted_foreground, theme.secondary);
-        // The list sizes a line to what it holds: the figure goes before the detail, which may be cut short.
-        let under = [self.meta.as_ref(), self.detail.as_ref()].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ");
-        let name = h_flex().items_center().gap_2().child(self.label.clone()).when(!self.badge.is_empty(), |name| {
-            name.child(div().flex_none().px_1p5().rounded(px(5.0)).bg(tag).text_xs().text_color(muted).child(self.badge.clone()))
-        });
-        v_flex().min_w_0().child(name).when(!under.is_empty(), |line| line.child(div().text_xs().text_color(muted).truncate().child(under)))
-    }
-
-    fn value(&self) -> &Self::Value {
-        &self.value
-    }
-}
-
-/// The narrowest a drop-down's list opens: room for a line's detail.
-const MENU_WIDTH: f32 = 340.0;
-
-/// A drop-down whose lines can change while it is shown (models get downloaded, microphones plugged in).
-pub(super) struct Menu {
-    entries: Vec<Entry>,
-    state: Entity<SelectState<Vec<Entry>>>,
-    _picked: Subscription,
-}
-
-impl Menu {
-    /// A drop-down of `entries` showing `chosen`; `on_pick` gets the value picked.
-    pub fn new<V: 'static>(
-        entries: Vec<Entry>,
-        chosen: &str,
-        window: &mut Window,
-        cx: &mut Context<V>,
-        on_pick: impl Fn(&mut V, &str, &mut Window, &mut Context<V>) + 'static,
-    ) -> Self {
-        let at = position(&entries, chosen);
-        let state = cx.new(|cx| SelectState::new(entries.clone(), at, window, cx));
-        let picked = cx.subscribe_in(&state, window, move |view, _, event: &SelectEvent<Vec<Entry>>, window, cx| {
-            let SelectEvent::Confirm(Some(value)) = event else { return };
-            on_pick(view, value, window, cx);
-        });
-        Self { entries, state, _picked: picked }
-    }
-
-    /// Lists `entries` with `chosen` picked, or nothing picked when it isn't one of them.
-    pub fn show(&mut self, entries: Vec<Entry>, chosen: &str, window: &mut Window, cx: &mut App) {
-        if entries != self.entries {
-            self.entries = entries.clone();
-            self.state.update(cx, |state, cx| state.set_items(entries, window, cx));
+/// A one-line box to type a text in; `on_done` gets it, trimmed, once Enter is pressed or the box is left.
+fn line(placeholder: &str, window: &mut Window, cx: &mut Context<Engine>, on_done: impl Fn(&mut App, &str) + 'static) -> TextBox {
+    TextBox::line("", placeholder, false, window, cx, move |_, edit, text, _, cx| {
+        if edit == Edit::Done {
+            on_done(cx, text.trim());
         }
-        let wanted = position(&self.entries, chosen);
-        if self.state.read(cx).selected_index(cx) != wanted {
-            self.state.update(cx, |state, cx| state.set_selected_index(wanted, window, cx));
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// The drop-down, `width` px wide.
-    pub fn render(&self, width: f32, placeholder: &'static str) -> Div {
-        div().w(px(width)).child(Select::new(&self.state).placeholder(placeholder).menu_width(px(width.max(MENU_WIDTH))))
-    }
-}
-
-fn position(entries: &[Entry], chosen: &str) -> Option<IndexPath> {
-    entries.iter().position(|entry| entry.value.as_ref() == chosen).map(IndexPath::new)
-}
-
-/// A one-line box to type a text in, meant once Enter is pressed or the box is left.
-pub(super) struct Line {
-    state: Entity<InputState>,
-    _edited: Subscription,
-}
-
-impl Line {
-    /// A box holding `value`; `on_done` gets the text, trimmed, when the edit ends.
-    pub fn new<V: 'static>(
-        value: &str,
-        placeholder: &'static str,
-        window: &mut Window,
-        cx: &mut Context<V>,
-        on_done: impl Fn(&mut V, &str, &mut Window, &mut Context<V>) + 'static,
-    ) -> Self {
-        let value = value.to_string();
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
-        let edited = cx.subscribe_in(&state, window, move |view, state, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let text = state.read(cx).value();
-                on_done(view, text.trim(), window, cx);
-            }
-        });
-        Self { state, _edited: edited }
-    }
-
-    /// Shows `value`, when the settings changed somewhere else; a box being typed in is left alone.
-    pub fn sync(&self, value: &str, window: &mut Window, cx: &mut App) {
-        let state = self.state.read(cx);
-        if !state.focus_handle(cx).is_focused(window) && state.value().as_ref() != value {
-            let value = value.to_string();
-            self.state.update(cx, |state, cx| state.set_value(value, window, cx));
-        }
-    }
-
-    /// The box, `width` px wide.
-    pub fn render(&self, width: f32) -> Div {
-        div().w(px(width)).child(Input::new(&self.state))
-    }
+    })
 }
 
 /// What an AI feature asks of a provider: speech to text, text to speech, a speech-to-speech
@@ -397,8 +217,8 @@ pub(super) struct Engine {
     capability: Capability,
     own: Own,
     engines: Menu,
-    model: Line,
-    voice: Line,
+    model: TextBox,
+    voice: TextBox,
     /// The models suggested for the chosen provider.
     models: Menu,
     voices: Menu,
@@ -435,8 +255,8 @@ impl Engine {
             capability,
             own,
             engines,
-            model: Line::new("", model_hint, window, cx, move |_, text, _, cx| save(cx, "remoteModel", text)),
-            voice: Line::new("", "The provider's default", window, cx, move |_, text, _, cx| save(cx, "remoteVoice", text)),
+            model: line(model_hint, window, cx, move |cx, text| save(cx, "remoteModel", text)),
+            voice: line("The provider's default", window, cx, move |cx, text| save(cx, "remoteVoice", text)),
             // What is picked goes to the box beside; the menu then offers again, even what is chosen already.
             models: Menu::new(Vec::new(), "", window, cx, move |engine: &mut Self, model, window, cx| {
                 save(cx, "remoteModel", model);
@@ -512,7 +332,7 @@ impl Render for Engine {
         let engine = self.option("engine", cx);
         let remote = !engine.is_empty();
         // A text typed, with what is suggested for it beside it when there is something to suggest.
-        let typed = |line: &Line, menu: &Menu| {
+        let typed = |line: &TextBox, menu: &Menu| {
             h_flex()
                 .items_center()
                 .gap_2()
@@ -823,13 +643,5 @@ mod tests {
             ]
         );
         assert_eq!(model_entries(names, about, &[], &[])[0].meta, "", "a size the backend doesn't give is left out");
-    }
-
-    #[test]
-    fn finds_what_is_chosen_among_a_menus_lines() {
-        let entries = [Entry::new("", "System default"), Entry::new("usb", "USB microphone")];
-        assert_eq!(position(&entries, "usb"), Some(IndexPath::new(1)));
-        assert_eq!(position(&entries, ""), Some(IndexPath::new(0)));
-        assert_eq!(position(&entries, "gone"), None);
     }
 }

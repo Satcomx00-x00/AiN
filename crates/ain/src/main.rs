@@ -9,9 +9,11 @@ mod draw;
 mod geometry;
 mod greeting;
 mod island;
+mod locale;
 mod motion;
 mod notices;
 mod options;
+mod screens;
 mod settings;
 mod shortcuts;
 mod surfaces;
@@ -56,6 +58,7 @@ fn main() {
         // The component library the settings window is drawn with: before anything else.
         gpui_kit::init(cx);
         cx.set_global(app::Ain::new(services));
+        screens::init(cx);
         island::Island::open(cx);
         surfaces::toasts::init(cx);
         tray::init(cx);

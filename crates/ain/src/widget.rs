@@ -51,6 +51,8 @@ pub struct Glance {
     pub level: Option<f32>,
     /// A small image drawn first, e.g. album art.
     pub art: Option<Art>,
+    /// A widget's icon (its inner SVG markup) drawn before the rest: Settings → Pill adds it.
+    pub icon: Option<&'static str>,
     pub mark: Option<Mark>,
     pub tone: Option<Tone>,
     /// Widens the collapsed pill while shown, like a live activity.
