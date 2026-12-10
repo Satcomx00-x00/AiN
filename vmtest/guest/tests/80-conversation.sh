@@ -1,10 +1,12 @@
 # shellcheck shell=bash disable=SC2016  # check/wait_for evaluate their single-quoted conditions later
+# timeout: 600
 # Conversation on a computer without PersonaPlex (no NVIDIA GPU, no internet): the tab says why it
 # can't talk instead of failing silently, Settings offers the install, and an install that can't
 # work here says why, in a notification; the app lives through all of it.
 alive() { app_running && [ -n "$(island)" ]; }
 # In the open island's window: the tab's round Talk button (left) and its Settings chip (right).
-TALK_X=64 TALK_Y=104 CHIP_FROM_RIGHT=82
+# Both are measured from the shaped input region, which includes the pointer margin (8 px a side).
+TALK_X=72 TALK_Y=104 CHIP_FROM_RIGHT=90
 
 start_app
 tab persona

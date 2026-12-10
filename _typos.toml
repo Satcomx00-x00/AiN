@@ -10,6 +10,11 @@ extend-exclude = [
   # Lockfiles hold hashes and package names.
   "*.lock",
   "bun.lock",
+  # Spelling's own code and tests are full of misspellings on purpose: what it corrects.
+  "ain/src-tauri/src/features/spelling/",
+  "ain/src/features/spelling/",
+  # The dictionaries themselves.
+  "ain/src-tauri/dictionaries/",
 ]
 
 [default.extend-words]
@@ -17,3 +22,6 @@ extend-exclude = [
 darcula = "darcula"
 # Core Audio's four-letter property codes ('inpt' is the input scope).
 inpt = "inpt"
+# French, in the cockpit's spoken yes/no grammar and its tests ("vas-y", "je ne sais pas").
+vas = "vas"
+sais = "sais"

@@ -3,6 +3,158 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.21.0](https://github.com/Satcomx00-x00/AiN/compare/v0.20.1..v0.21.0) - 2026-12-07
+
+### Features
+
+- **cockpit:** Drive Claude Code, Codex and OpenCode over ACP, by voice (ADR-0002) ([#71](https://github.com/Satcomx00-x00/AiN/pull/71)) ([26c9a37](https://github.com/Satcomx00-x00/AiN/commit/26c9a3781562e17424b0d165abab1fe9f0cb7498))
+## [0.20.1](https://github.com/Satcomx00-x00/AiN/compare/v0.20.0..v0.20.1) - 2026-12-03
+
+### Bug fixes
+
+- **linux:** Keep the island interactive when it unfolds ([e4f7a74](https://github.com/Satcomx00-x00/AiN/commit/e4f7a748e3071faf9a553be90c547c5168f105e3))
+- **island:** Give the pointer an input margin and make folds interruptible ([1df3e23](https://github.com/Satcomx00-x00/AiN/commit/1df3e238a0989fb4a6d4a9db0e69d5518393df4e))
+
+### Miscellaneous
+
+- Add agent navigation and close three check gaps ([#57](https://github.com/Satcomx00-x00/AiN/pull/57)) ([5447b71](https://github.com/Satcomx00-x00/AiN/commit/5447b71b66b961ed67b70cfd0143ed86ee034b89))
+
+### Refactoring
+
+- Enforce module boundaries and split shared backend blocks (ADR-0001) ([#70](https://github.com/Satcomx00-x00/AiN/pull/70)) ([0e37d4d](https://github.com/Satcomx00-x00/AiN/commit/0e37d4d29da2ad811ffdb409a0748100bcf98047))
+
+### Tests
+
+- **vmtest:** Run a desktop in place, with stability and shortcut suites ([2153fb3](https://github.com/Satcomx00-x00/AiN/commit/2153fb3a737d364c1e07fb695cfaf6f3fe619843))
+- **vmtest:** Time out the test-settings generation ([747504d](https://github.com/Satcomx00-x00/AiN/commit/747504d2750397e5194e99a1edad9707f03ac86c))
+- **vmtest:** Keep a timestamped backup of a direct desktop ([5381042](https://github.com/Satcomx00-x00/AiN/commit/538104227a2d324802075569b201131d4098ccc7))
+- **vmtest:** Read the portal grants on the session bus ([d4b1984](https://github.com/Satcomx00-x00/AiN/commit/d4b1984b6ce18eb6c96acdd1878d7a058ef3f37b))
+- **vmtest:** Seed the GlobalShortcuts grant instead of answering the dialog ([e6bf9d3](https://github.com/Satcomx00-x00/AiN/commit/e6bf9d30ace7c15330ffbc58a4091afe1ca2307b))
+- **vmtest:** Open the island with a click when hover does not reach the web view ([24262e4](https://github.com/Satcomx00-x00/AiN/commit/24262e4b3b6f760ef76b275ca52c28a549f4b350))
+- **vmtest:** Faster opens, clean editor state, longer conversations ([8a5560d](https://github.com/Satcomx00-x00/AiN/commit/8a5560db28b6efa655b5ab14e3f2cb35eac305c8))
+- **vmtest:** Recalibrate the island zones for the input margin ([40b24b9](https://github.com/Satcomx00-x00/AiN/commit/40b24b9ee65f146b371c7ebde693f5e2db0d0191))
+- **vmtest:** Recognise the folded pill with its margin, and focus the app ([bc4899f](https://github.com/Satcomx00-x00/AiN/commit/bc4899fb19ac3d6f9bf660692cb03f6e922dea4c))
+- **vmtest:** Do not block on window activation ([c020d2c](https://github.com/Satcomx00-x00/AiN/commit/c020d2c076f7e07d58b30c966288dac33be43ba8))
+- **vmtest:** Press below the pill instead of asking xdotool ([696d583](https://github.com/Satcomx00-x00/AiN/commit/696d5839641d4652d480433bb08bfcd141149f99))
+- **vmtest:** Try the settings gear again when the first click is swallowed ([bf0a08b](https://github.com/Satcomx00-x00/AiN/commit/bf0a08bf202cd5a0e9a2cba73ca0b7356cebf08d))
+- **vmtest:** Retry the settings gear after restarts, too ([f34f9ab](https://github.com/Satcomx00-x00/AiN/commit/f34f9abefc148bc973018c558a19bf581b592c49))
+- **vmtest:** Focus before opening, retry the shortcut popup, start fresh for window rules ([f680a79](https://github.com/Satcomx00-x00/AiN/commit/f680a797c2a5ccb167bc512dd0dc618c2ad960fa))
+- **vmtest:** Ignore the notification surface, focus before shortcuts, restart a dead frame helper ([9e9781c](https://github.com/Satcomx00-x00/AiN/commit/9e9781c7e99e4fb5f6d960c82d3c5897ece4baf5))
+
+### Reverts
+
+- **linux:** Queued window placement ([899bbc9](https://github.com/Satcomx00-x00/AiN/commit/899bbc90ab7d5f8a948ddc410b6c5cefdf8a93c7))
+## [0.20.0](https://github.com/Satcomx00-x00/AiN/compare/v0.19.0..v0.20.0) - 2026-11-08
+
+### Features
+
+- **store:** Add custom plugin store sources in Settings ([#56](https://github.com/Satcomx00-x00/AiN/pull/56)) ([ac3482e](https://github.com/Satcomx00-x00/AiN/commit/ac3482e091a1f52dae5c16adff1254f7f8a38e41))
+
+### Build
+
+- Take sherpa-onnx's libraries from the repository, not GitHub ([#52](https://github.com/Satcomx00-x00/AiN/pull/52)) ([da7e610](https://github.com/Satcomx00-x00/AiN/commit/da7e61012ab39d72784151163415f2c3a988de8e))
+
+### CI
+
+- Bump taiki-e/install-action ([#54](https://github.com/Satcomx00-x00/AiN/pull/54)) ([9936393](https://github.com/Satcomx00-x00/AiN/commit/9936393257a38be7ead140d72e99c1c8cb2c5f27))
+## [0.19.0](https://github.com/Satcomx00-x00/AiN/compare/v0.18.0..v0.19.0) - 2026-10-29
+
+### Features
+
+- A command palette and window zones, on Windows and Linux ([#25](https://github.com/Satcomx00-x00/AiN/pull/25)) ([47f358c](https://github.com/Satcomx00-x00/AiN/commit/47f358c9a8867897eafb75d1ecd39314f35377b3))
+
+### CI
+
+- **prek:** Cap the mise hooks at a published mise release ([05baaa2](https://github.com/Satcomx00-x00/AiN/commit/05baaa23376da507dd332d582231e8be7e7f4148))
+## [0.18.0](https://github.com/Satcomx00-x00/AiN/compare/v0.17.0..v0.18.0) - 2026-10-29
+
+### Features
+
+- **island:** Clipboard images, a tab bar with More, and clearer Pill and Notifications settings ([b05e3be](https://github.com/Satcomx00-x00/AiN/commit/b05e3be96c95d8d0ac0cdef1d6c1e8827436a106))
+
+### Bug fixes
+
+- **dictation:** Stop waiting on a Remote Desktop dialog left unanswered ([d8bfabe](https://github.com/Satcomx00-x00/AiN/commit/d8bfabe96d4be1369ed37596433530026b3c120b))
+- **screenshot:** Say why a capture failed instead of showing nothing ([60904ea](https://github.com/Satcomx00-x00/AiN/commit/60904eafd63b5ae86226aef711e4ce78470076f5))
+- **models:** Check the voice archives and Qwen models against pinned hashes ([02df1bc](https://github.com/Satcomx00-x00/AiN/commit/02df1bc5260b4d6805cc378966c80ba6f586a6d7))
+- **island:** Measure the tab highlight, and cover the new code fully ([43e74b4](https://github.com/Satcomx00-x00/AiN/commit/43e74b40c09c11505d210083bd6ce7ad51f9ac09))
+- **ci:** Follow the wider pill in the launch and smoke checks, and let the npm job update npm ([bda6cd1](https://github.com/Satcomx00-x00/AiN/commit/bda6cd1d4c68bb595ccdc3d925d794401ff7344d))
+- **ci:** Call the npm job's own npm by its path rather than through GITHUB_PATH ([b26e05b](https://github.com/Satcomx00-x00/AiN/commit/b26e05bf5bf99c8caf5a56e19a3af73ee394e0d7))
+
+### Documentation
+
+- **readme:** List the Fedora packages needed to build the app ([d3c0fc7](https://github.com/Satcomx00-x00/AiN/commit/d3c0fc7bbfd3b87f1dae6ff20167b3e01d9dcd5a))
+## [0.17.0](https://github.com/Satcomx00-x00/AiN/compare/v0.16.0..v0.17.0) - 2026-10-28
+
+### Features
+
+- **pill:** Drag widgets onto a live pill preview, with icons, idle and several per side ([#49](https://github.com/Satcomx00-x00/AiN/pull/49)) ([2bc9edb](https://github.com/Satcomx00-x00/AiN/commit/2bc9edb5c8cfc646ed1f02d121a114276f1ad321))
+- **island:** Pick the screen the pill sits on ([#46](https://github.com/Satcomx00-x00/AiN/pull/46)) ([d893e8e](https://github.com/Satcomx00-x00/AiN/commit/d893e8e2c409dc37b895ad11b533c12a945d50d0))
+- **notifications:** Notification center for the pill, bubbles and toasts ([#50](https://github.com/Satcomx00-x00/AiN/pull/50)) ([726c5a5](https://github.com/Satcomx00-x00/AiN/commit/726c5a5dd47ecd1695f1a69f5b7dfe0e7e6f00f0))
+
+### Miscellaneous
+
+- [**breaking**] Remove macOS support ([#48](https://github.com/Satcomx00-x00/AiN/pull/48)) ([e7ed81a](https://github.com/Satcomx00-x00/AiN/commit/e7ed81a13e3be632e73934213762c32939ccc2c2))
+
+### CI
+
+- Bump the actions group across 1 directory with 3 updates ([#45](https://github.com/Satcomx00-x00/AiN/pull/45)) ([ed324c9](https://github.com/Satcomx00-x00/AiN/commit/ed324c9c42b0280008e0e01661f9d6d42055d1ac))
+## [0.16.0](https://github.com/Satcomx00-x00/AiN/compare/v0.15.1..v0.16.0) - 2026-10-28
+
+### Features
+
+- **spelling:** Correct the selection in French or English ([#39](https://github.com/Satcomx00-x00/AiN/pull/39)) ([007c5c2](https://github.com/Satcomx00-x00/AiN/commit/007c5c2d13a0d7fbb3fd72075c2f5d9ddc23f323))
+## [0.15.1](https://github.com/Satcomx00-x00/AiN/compare/v0.15.0..v0.15.1) - 2026-10-28
+
+### Bug fixes
+
+- **transcript:** Record the system's sound through PipeWire in-process ([#43](https://github.com/Satcomx00-x00/AiN/pull/43)) ([d8f5bfa](https://github.com/Satcomx00-x00/AiN/commit/d8f5bfa5bae511eb254f17b860323d8b26b9fe3b))
+## [0.15.0](https://github.com/Satcomx00-x00/AiN/compare/v0.14.0..v0.15.0) - 2026-10-28
+
+### Features
+
+- **config:** Override every built-in URL and folder with AIN_* env vars ([#41](https://github.com/Satcomx00-x00/AiN/pull/41)) ([fb06e9b](https://github.com/Satcomx00-x00/AiN/commit/fb06e9ba00e278afd96742346ab4deb536896b5f))
+
+### Bug fixes
+
+- **linux:** Offline Fedora 44 — certificates, offline models, AZERTY dictation, Quit ([#42](https://github.com/Satcomx00-x00/AiN/pull/42)) ([1660d6d](https://github.com/Satcomx00-x00/AiN/commit/1660d6dfebd40bebfe135d57f55e2a8e279a4f38))
+## [0.14.0](https://github.com/Satcomx00-x00/AiN/compare/v0.13.0..v0.14.0) - 2026-10-27
+
+### Features
+
+- **npm:** Install with bun or npm, one package per platform ([#34](https://github.com/Satcomx00-x00/AiN/pull/34)) ([8f9e415](https://github.com/Satcomx00-x00/AiN/commit/8f9e415dc214433f1a02ccd130c3dba392763752))
+## [0.13.0](https://github.com/Satcomx00-x00/AiN/compare/v0.12.0..v0.13.0) - 2026-10-27
+
+### Features
+
+- **transcript:** Write down the computer's sound as it plays ([1b91961](https://github.com/Satcomx00-x00/AiN/commit/1b9196137053f91c3122f3a85fa7e5b164131f6b))
+
+### Bug fixes
+
+- **transcript:** Read parec's samples with as_chunks ([872b175](https://github.com/Satcomx00-x00/AiN/commit/872b175e55db9efc3d4fce84bc33067f006a7a02))
+
+### Refactoring
+
+- **dictation:** Share the speech models and loopback-capable recording ([ace0198](https://github.com/Satcomx00-x00/AiN/commit/ace0198133dd5d69a64d23df8802034ee7f2243d))
+
+### Documentation
+
+- Describe the transcript feature ([dce8032](https://github.com/Satcomx00-x00/AiN/commit/dce8032233c5578396c6cb824fb3745306e760c8))
+## [0.12.0](https://github.com/Satcomx00-x00/AiN/compare/v0.11.0..v0.12.0) - 2026-10-27
+
+### Features
+
+- **persona:** Install, download and test PersonaPlex from a desktop-style Settings ([#37](https://github.com/Satcomx00-x00/AiN/pull/37)) ([6399ab2](https://github.com/Satcomx00-x00/AiN/commit/6399ab20ac2322cbdcc6ae1405f59d0dcca2dc67))
+
+### Bug fixes
+
+- **linux:** Keep the island still on GNOME, shaping its input instead of resizing it ([9f67cf5](https://github.com/Satcomx00-x00/AiN/commit/9f67cf5b12b585d6343221b0400323fa7f2f1fad))
+- **island:** Grow the open panel to fit its tab's content ([9fd30a5](https://github.com/Satcomx00-x00/AiN/commit/9fd30a53765b8ac128150a7e65658a116097d87e))
+- **ci:** Expect the island's panel to grow to fit its content ([#38](https://github.com/Satcomx00-x00/AiN/pull/38)) ([0610e2e](https://github.com/Satcomx00-x00/AiN/commit/0610e2e41fbe96033c89a6863ac1b7bfbe3a809b))
+
+### Tests
+
+- **vmtest:** Run the app on Fedora 43/44 VMs in Proxmox ([#35](https://github.com/Satcomx00-x00/AiN/pull/35)) ([848b08a](https://github.com/Satcomx00-x00/AiN/commit/848b08adb443ce35cc2536ef13c4eeb91a357e95))
 ## [0.11.0](https://github.com/Satcomx00-x00/AiN/compare/v0.10.0..v0.11.0) - 2026-10-26
 
 ### Features
