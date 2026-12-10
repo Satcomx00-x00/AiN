@@ -40,6 +40,8 @@ pub struct Native {
     rule: Rule,
     /// The Hidden style tucked the pill away: where the window's input is shaped, none of it takes the pointer.
     hidden: Cell<bool>,
+    /// The window doesn't take the pointer where it was last told to yet: to tell it again.
+    unshaped: Cell<bool>,
     /// Where the platform watches the pointer itself, what it says; without it the pill never hides.
     pub pointer: Option<async_channel::Receiver<Pointer>>,
     /// Whether the platform says when the pointer is over the pill or a bubble; elsewhere the
@@ -100,13 +102,23 @@ impl Native {
         let region: Region = Arc::new(Mutex::new(Size { width: 0.0, height: 0.0 }));
         let (rule, extra) = (Rule::default(), Extra::default());
         let pointer = os::attach(window, place, Arc::clone(&region), Arc::clone(&rule), Arc::clone(&extra));
-        Self { region, extra, canvas, rule, hidden: Cell::new(false), pointer, watches_hover: os::WATCHES_HOVER }
+        Self {
+            region,
+            extra,
+            canvas,
+            rule,
+            hidden: Cell::new(false),
+            unshaped: Cell::new(false),
+            pointer,
+            watches_hover: os::WATCHES_HOVER,
+        }
     }
 
     /// Moves the window to the top center of the screen at `place`: another one was picked, or
-    /// the screens changed. Where only the compositor places windows, it stays until the app starts again.
-    pub fn relocate(&self, window: &mut Window, place: Option<Place>) {
-        os::relocate(window, place);
+    /// the screens changed. Where only the compositor places windows, it stays until the app starts
+    /// again. `false` when the window couldn't be moved yet: ask again at the next frame.
+    pub fn relocate(&self, window: &mut Window, place: Option<Place>) -> bool {
+        os::relocate(window, place)
     }
 
     /// The Hidden style shows the pill or tucks it away: tucked away, it takes no click.
@@ -131,7 +143,7 @@ impl Native {
     pub fn set_region(&self, window: &mut Window, region: Size) {
         {
             let mut current = self.region.lock().unwrap_or_else(|e| e.into_inner());
-            if *current == region {
+            if *current == region && !self.unshaped.get() {
                 return;
             }
             *current = region;
@@ -157,7 +169,12 @@ impl Native {
         let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let parts = if self.hidden.get() && !self.watches_hover { Vec::new() } else { input_parts(self.canvas, region, &extra) };
         window.set_input_region(Some(&parts));
-        os::shape(window, &parts);
+        // Until it holds, the whole window takes the pointer: try again at the next frame.
+        let shaped = os::shape(window, &parts);
+        self.unshaped.set(!shaped);
+        if !shaped {
+            window.request_animation_frame();
+        }
     }
 }
 
@@ -182,11 +199,12 @@ fn input_parts(canvas: Size, region: Size, extra: &[Bounds<Pixels>]) -> Vec<Boun
 }
 
 /// Makes `regions` the only parts of `window` that take the pointer, where the windowing system
-/// can: what any see-through window of the app needs, the corner toasts' too.
+/// can: what any see-through window of the app needs, the corner toasts' too. `false` when the
+/// window couldn't be told yet: it still takes the pointer everywhere, so tell it again.
 #[cfg(target_os = "linux")]
-pub fn take_input(window: &mut Window, regions: &[Bounds<Pixels>]) {
+pub fn take_input(window: &mut Window, regions: &[Bounds<Pixels>]) -> bool {
     window.set_input_region(Some(regions));
-    os::shape(window, regions);
+    os::shape(window, regions)
 }
 
 /// How far below its screen's top an X11 window must start to clear the desktop's top panel, in
@@ -243,7 +261,9 @@ mod os {
     }
 
     /// Nothing to shape: the cursor is watched instead (see `attach`).
-    pub fn shape(_: &mut Window, _: &[Bounds<Pixels>]) {}
+    pub fn shape(_: &mut Window, _: &[Bounds<Pixels>]) -> bool {
+        true
+    }
 
     /// Flush with the screen's top edge: the island sits above the taskbar's world.
     pub fn top_inset(_: Option<f32>) -> f32 {
@@ -322,10 +342,11 @@ mod os {
         }
     }
 
-    pub fn relocate(window: &mut Window, place: Option<Place>) {
-        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-        let RawWindowHandle::Win32(raw) = handle.as_raw() else { return };
+    pub fn relocate(window: &mut Window, place: Option<Place>) -> bool {
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return true };
+        let RawWindowHandle::Win32(raw) = handle.as_raw() else { return true };
         top_center(HWND(raw.hwnd.get() as *mut _), place);
+        true
     }
 
     /// Whether the cursor is over the region (plus its margin) of the window at `hwnd`; `None`
@@ -532,9 +553,10 @@ mod os {
     }
 
     /// Makes `regions` the only parts of an X11 window that take the pointer (its input shape).
-    /// A Wayland surface's input region was already set through GPUI.
-    pub fn shape(window: &mut Window, regions: &[Bounds<Pixels>]) {
-        let Some(id) = x11_window(window) else { return };
+    /// A Wayland surface's input region was already set through GPUI. `false` when the X server
+    /// refused (it says why once): the window then takes the pointer everywhere, as before.
+    pub fn shape(window: &mut Window, regions: &[Bounds<Pixels>]) -> bool {
+        let Some(id) = x11_window(window) else { return true };
         let scale = window.scale_factor();
         let physical = |pixels: Pixels| (f32::from(pixels) * scale).round();
         let rectangles: Vec<Rectangle> = regions
@@ -546,13 +568,18 @@ mod os {
                 height: physical(region.size.height) as u16,
             })
             .collect();
+        // Checked, which waits for the server's answer: a request it refuses would otherwise fail unseen.
         let shaped = RustConnection::connect(None).map_err(|e| e.to_string()).and_then(|(connection, _)| {
-            connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &rectangles).map_err(|e| e.to_string())?;
-            connection.flush().map_err(|e| e.to_string())
+            let asked = connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &rectangles);
+            asked.map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
         });
-        if let Err(e) = shaped {
-            eprintln!("ain: could not shape the island's input: {e}");
+        if let Err(e) = &shaped {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                eprintln!("ain: could not shape a window's input: {e}");
+            }
         }
+        shaped.is_ok()
     }
 
     /// Where the desktop's usable area starts, in pixels from the screen's top: under a top panel
@@ -584,9 +611,10 @@ mod os {
     }
 
     /// Moves an X11 window to the top center of the screen at `place`, under the desktop's top
-    /// panel. A layer-shell surface stays where the compositor put it.
-    pub fn relocate(window: &mut Window, place: Option<Place>) {
-        let (Some(id), Some(place)) = (x11_window(window), place) else { return };
+    /// panel. A layer-shell surface stays where the compositor put it. `false` when the X server
+    /// didn't move it.
+    pub fn relocate(window: &mut Window, place: Option<Place>) -> bool {
+        let (Some(id), Some(place)) = (x11_window(window), place) else { return true };
         let lowered = (super::lowered() * window.scale_factor()).round() as i32;
         let moved = || {
             let (connection, screen) = RustConnection::connect(None).ok()?;
@@ -594,12 +622,16 @@ mod os {
             let width = i32::from(connection.get_geometry(id).ok()?.reply().ok()?.width);
             let top = place.bounds.1 + panel_height(&connection, root).unwrap_or(0) + lowered;
             let to = ConfigureWindowAux::new().x(place.bounds.0 + (place.bounds.2 as i32 - width) / 2).y(top);
-            connection.configure_window(id, &to).ok()?;
-            connection.flush().ok()
+            connection.configure_window(id, &to).ok()?.check().ok()
         };
-        if moved().is_none() {
-            eprintln!("ain: could not move the island to its screen");
+        let moved = moved().is_some();
+        if !moved {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                eprintln!("ain: could not move the island to its screen");
+            }
         }
+        moved
     }
 
     const POLL: std::time::Duration = std::time::Duration::from_millis(16);

@@ -453,7 +453,8 @@ mod os {
         rust_connection::RustConnection,
     };
 
-    /// Runs `request` on the X11 window behind `window`, if it is one.
+    /// Runs `request` on the X11 window behind `window`, if it is one. Each request is checked,
+    /// which waits for the server's answer: one it refuses would otherwise fail unseen.
     fn with_x11(window: &Window, what: &str, request: impl FnOnce(&RustConnection, u32) -> Result<(), String>) {
         let id = match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
@@ -477,21 +478,23 @@ mod os {
     pub fn place(window: &mut Window, _: &mut App, area: Rect, _reveal: bool) {
         with_x11(window, "place", |connection, id| {
             let to = ConfigureWindowAux::new().x(area.x).y(area.y).width(area.w.max(1) as u32).height(area.h.max(1) as u32);
-            connection.configure_window(id, &to).map(|_| ()).map_err(|e| e.to_string())
+            connection.configure_window(id, &to).map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
         });
     }
 
     /// Lets every click through to what is under the window: an empty input shape.
     pub fn pass_clicks(window: &mut Window) {
         with_x11(window, "shape", |connection, id| {
-            connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[]).map(|_| ()).map_err(|e| e.to_string())
+            let asked = connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[]);
+            asked.map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
         });
     }
 
     /// Gives the window the keyboard.
     pub fn focus(window: &mut Window) {
         with_x11(window, "focus", |connection, id| {
-            connection.set_input_focus(InputFocus::POINTER_ROOT, id, x11rb::CURRENT_TIME).map(|_| ()).map_err(|e| e.to_string())
+            let asked = connection.set_input_focus(InputFocus::POINTER_ROOT, id, x11rb::CURRENT_TIME);
+            asked.map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
         });
     }
 }

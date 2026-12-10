@@ -60,6 +60,7 @@ pub fn show(cx: &mut App) {
         ask.update(cx, |ask, cx| ask.show(window, cx));
         native::reveal(window);
         window.activate_window();
+        native::focus(window);
     });
     // The window is gone (the system closed it): make another.
     if shown.is_err() {
@@ -92,6 +93,7 @@ fn open(cx: &mut App) {
         ask.update(cx, |ask, cx| ask.show(window, cx));
         cx.default_global::<Popup>().0 = State::Open { window: window.window_handle(), ask: ask.clone() };
         window.activate_window();
+        native::focus(window);
         // The library's root is what its text field needs around it; it must not paint the
         // window's corners, which stay see-through around the panel.
         cx.new(|cx| Root::new(ask, window, cx).bg(transparent_black()))

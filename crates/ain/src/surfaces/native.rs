@@ -35,7 +35,7 @@ pub fn popup_bounds(cx: &App, width: f32, height: f32) -> Bounds<Pixels> {
 
 #[cfg(windows)]
 pub use os::cover_later;
-pub use os::{bare, cover, hide, place_popup, reveal};
+pub use os::{bare, cover, focus, hide, place_popup, reveal};
 
 #[cfg(windows)]
 mod os {
@@ -183,6 +183,9 @@ mod os {
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
 
+    /// Activating the window (GPUI's `activate_window`) gives it the keyboard.
+    pub fn focus(_: &mut Window) {}
+
     #[repr(C)]
     struct AccentPolicy {
         state: u32,
@@ -220,9 +223,80 @@ mod os {
     }
 }
 
+/// On X11 (GNOME runs the app through XWayland) a window is put where it belongs through the X
+/// server; a Wayland window opens where the compositor puts it. Either way it is closed rather
+/// than hidden.
+#[cfg(target_os = "linux")]
+mod os {
+    use gpui_kit::Window;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::{
+        protocol::xproto::{ConfigureWindowAux, ConnectionExt as _, InputFocus},
+        rust_connection::RustConnection,
+    };
+
+    /// The X11 window behind `window`, if it is one.
+    fn x11_window(window: &Window) -> Option<u32> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+            RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn pointer() -> Option<(i32, i32)> {
+        None
+    }
+
+    pub fn screen_under_pointer() -> Option<(f32, f32, f32, f32)> {
+        None
+    }
+
+    pub fn place_popup(_: &mut Window, _: f32, _: f32) {}
+
+    /// Makes an X11 window cover exactly the area at `origin`, `size` big, in physical pixels.
+    /// Where it was asked to open isn't enough: GPUI opens a window asked for at the desktop's
+    /// very corner two pixels to its right (its fix for a GNOME bug), and gives it no other size
+    /// later.
+    pub fn cover(window: &mut Window, origin: (i32, i32), size: (u32, u32)) {
+        let Some(id) = x11_window(window) else { return };
+        let covered = RustConnection::connect(None).map_err(|e| e.to_string()).and_then(|(connection, _)| {
+            let to = ConfigureWindowAux::new().x(origin.0).y(origin.1).width(size.0.max(1)).height(size.1.max(1));
+            connection.configure_window(id, &to).map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
+        });
+        if let Err(e) = covered {
+            eprintln!("ain: couldn't place a window: {e}");
+        }
+    }
+
+    pub fn hide(_: &mut Window) -> bool {
+        false
+    }
+
+    pub fn reveal(_: &mut Window) {}
+
+    pub fn bare(_: &mut Window) {}
+
+    /// Gives an X11 window the keyboard. Activating it (GPUI's `activate_window`) asks the window
+    /// manager, which has no say over the app's popups: they are unmanaged, to sit above other
+    /// windows, and such a window gets the keys only when it takes the focus itself. Without
+    /// this, Escape and typing never reach a popup opened from a shortcut. A Wayland window is
+    /// given the keyboard by its compositor.
+    pub fn focus(window: &mut Window) {
+        let Some(id) = x11_window(window) else { return };
+        let focused = RustConnection::connect(None).map_err(|e| e.to_string()).and_then(|(connection, _)| {
+            let asked = connection.set_input_focus(InputFocus::POINTER_ROOT, id, x11rb::CURRENT_TIME);
+            asked.map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
+        });
+        if let Err(e) = focused {
+            eprintln!("ain: couldn't give a window the keyboard: {e}");
+        }
+    }
+}
+
 /// Elsewhere GPUI's own placement has to do: a window opens where its options say, and is closed
 /// rather than hidden.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod os {
     use gpui_kit::Window;
 
@@ -245,6 +319,8 @@ mod os {
     pub fn reveal(_: &mut Window) {}
 
     pub fn bare(_: &mut Window) {}
+
+    pub fn focus(_: &mut Window) {}
 }
 
 #[cfg(test)]

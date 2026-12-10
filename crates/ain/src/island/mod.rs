@@ -236,7 +236,10 @@ impl Island {
             bubbles: Vec::new(),
             held: None,
             place,
-            moving: false,
+            // GPUI opens an X11 window asked for at the screen's very corner two pixels to its
+            // right (its fix for a GNOME bug): as wide as its screen, the island would be off
+            // center. The first frame puts it back.
+            moving: cfg!(target_os = "linux"),
             _screens: cx.observe_global::<Screens>(|island, cx| island.follow_screen(cx)),
             _tasks: tasks,
             _settings: cx.observe_global::<Ain>(|island, cx| island.configure(cx)),
@@ -632,8 +635,8 @@ impl Render for Island {
         let reach = size(shape.width.max(target.width), shape.height.max(target.height));
         self.native.set_region(window, frame(reach, self.open, pill.scale));
         self.native.set_hidden(window, self.hidden);
-        if std::mem::take(&mut self.moving) {
-            self.native.relocate(window, self.place);
+        if self.moving {
+            self.moving = !self.native.relocate(window, self.place);
         }
 
         let curve = settings.general.pill_curve as f32 / 100.0;

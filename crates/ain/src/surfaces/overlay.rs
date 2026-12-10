@@ -141,6 +141,7 @@ fn open_on(cx: &mut App, origin: (i32, i32), picture: Picture) {
         let editor = cx.new(|cx| Editor::new(picture, window, cx));
         cx.default_global::<Surfaces>().overlay.open = Some((window.window_handle(), editor.downgrade()));
         window.activate_window();
+        native::focus(window);
         // The library's root is what its tooltips need around them.
         cx.new(|cx| Root::new(editor, window, cx).bg(black()))
     });
@@ -219,6 +220,7 @@ fn explain(cx: &mut App, why: String) {
         let focus = problem.read(cx).focus.clone();
         window.focus(&focus, cx);
         window.activate_window();
+        native::focus(window);
         problem
     });
     cx.spawn(async move |_| {

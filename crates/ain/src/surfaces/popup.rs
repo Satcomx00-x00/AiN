@@ -111,6 +111,7 @@ pub fn show(cx: &mut App, command: &str) {
         host.update(cx, |host, cx| host.show(shown, window, cx));
         native::reveal(window);
         window.activate_window();
+        native::focus(window);
     });
     match up {
         Ok(()) => cx.default_global::<Surfaces>().popup = State::Open { window, host, visible: true },
@@ -144,6 +145,7 @@ fn open(cx: &mut App, shown: Shown) {
         host.update(cx, |host, cx| host.show(shown, window, cx));
         cx.default_global::<Surfaces>().popup = State::Open { window: window.window_handle(), host: host.clone(), visible: true };
         window.activate_window();
+        native::focus(window);
         // The library's root is what its text field needs around it; it must not paint the
         // window's corners, which stay see-through around the panel.
         cx.new(|cx| Root::new(host, window, cx).bg(transparent_black()))

@@ -322,11 +322,19 @@ impl Toasts {
         if self.told && *parts == areas {
             return;
         }
-        self.told = true;
+        // Told again at the next frame when the window couldn't be: until then it takes every click.
         #[cfg(target_os = "linux")]
-        crate::island::take_input(window, &areas);
+        {
+            self.told = crate::island::take_input(window, &areas);
+            if !self.told {
+                window.request_animation_frame();
+            }
+        }
         #[cfg(not(target_os = "linux"))]
-        let _ = window;
+        {
+            let _ = window;
+            self.told = true;
+        }
         *parts = areas;
     }
 }

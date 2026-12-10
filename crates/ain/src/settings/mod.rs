@@ -197,6 +197,9 @@ pub fn open(cx: &mut App, target: Option<&str>) {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx))),
         window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
         titlebar: Some(TitlebarOptions { title: Some(TITLE.into()), ..TitlebarOptions::default() }),
+        // The app's own id, as on its other windows: a Linux desktop finds the window's app
+        // (its name and icon in the dock and the window switcher) by it.
+        app_id: Some("dev.satcom.ain".into()),
         ..WindowOptions::default()
     };
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
