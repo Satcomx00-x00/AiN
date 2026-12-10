@@ -83,10 +83,7 @@ fn present(cx: &mut App, content: &OverlayChanged) {
                 let drawn = shown.window.update(cx, |_, window, cx| {
                     shown.view.update(cx, |overlay, cx| overlay.draw(content.clone(), cx));
                     if shown.area != area || !shown.visible {
-                        os::place(window, area);
-                    }
-                    if !shown.visible {
-                        native::reveal(window);
+                        os::place(window, cx, area, !shown.visible);
                     }
                 });
                 match drawn {
@@ -159,7 +156,7 @@ fn open(cx: &mut App, picking: bool, area: Rect, unit: f64) {
     let opened = cx.open_window(options, move |window, cx| {
         native::bare(window);
         // Exactly over the work area, whatever frame the system gives the window.
-        os::place(window, area);
+        os::place(window, cx, area, false);
         if !picking {
             os::pass_clicks(window);
         }
@@ -407,7 +404,7 @@ impl Render for Overlay {
 #[cfg(windows)]
 mod os {
     use ain_core::features::zones::Rect;
-    use gpui_kit::Window;
+    use gpui_kit::{App, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{
         Foundation::HWND,
@@ -416,12 +413,10 @@ mod os {
 
     use crate::surfaces::native;
 
-    /// Makes the window cover exactly `area`, in physical pixels.
-    pub fn place(window: &mut Window, area: Rect) {
-        // Twice: landing on a screen with another scale resizes the window once it is there.
-        for _ in 0..2 {
-            native::cover(window, (area.x, area.y), (area.w.max(1) as u32, area.h.max(1) as u32));
-        }
+    /// Makes the window cover exactly `area`, in physical pixels, and shows it again if it was
+    /// hidden (`reveal`): once what runs now is done, so the window hears of its new size.
+    pub fn place(window: &mut Window, cx: &mut App, area: Rect, reveal: bool) {
+        native::cover_later(window, cx, (area.x, area.y), (area.w.max(1) as u32, area.h.max(1) as u32), reveal);
     }
 
     /// Lets every click through to what is under the window, which never takes the focus either:
@@ -447,7 +442,7 @@ mod os {
 #[cfg(target_os = "linux")]
 mod os {
     use ain_core::features::zones::Rect;
-    use gpui_kit::Window;
+    use gpui_kit::{App, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::{
         connection::Connection,
@@ -477,8 +472,9 @@ mod os {
         }
     }
 
-    /// Makes the window cover exactly `area`, in physical pixels.
-    pub fn place(window: &mut Window, area: Rect) {
+    /// Makes the window cover exactly `area`, in physical pixels. A window is never hidden here,
+    /// so there is none to show again.
+    pub fn place(window: &mut Window, _: &mut App, area: Rect, _reveal: bool) {
         with_x11(window, "place", |connection, id| {
             let to = ConfigureWindowAux::new().x(area.x).y(area.y).width(area.w.max(1) as u32).height(area.h.max(1) as u32);
             connection.configure_window(id, &to).map(|_| ()).map_err(|e| e.to_string())
@@ -503,9 +499,9 @@ mod os {
 #[cfg(not(any(windows, target_os = "linux")))]
 mod os {
     use ain_core::features::zones::Rect;
-    use gpui_kit::Window;
+    use gpui_kit::{App, Window};
 
-    pub fn place(_: &mut Window, _: Rect) {}
+    pub fn place(_: &mut Window, _: &mut App, _: Rect, _: bool) {}
     pub fn pass_clicks(_: &mut Window) {}
     pub fn focus(_: &mut Window) {}
 }

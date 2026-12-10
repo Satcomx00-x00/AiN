@@ -125,6 +125,8 @@ pub struct Island {
     chosen_greeting: String,
     /// The pending open or close, after its hover delay.
     intent: Option<Task<()>>,
+    /// `AIN_TRY_TAB` holds the island open, whatever the pointer does.
+    pinned: bool,
     /// The notifications on screen: the pill's own, the bubbles and the unseen dot.
     notices: Entity<Stage>,
     /// The bubbles that take the pointer, in the order the window knows their parts.
@@ -228,6 +230,7 @@ impl Island {
             greeting: None,
             chosen_greeting: cx.global::<Ain>().settings.general.greeting.clone(),
             intent: None,
+            pinned: false,
             _notices: cx.observe(&notices, |island, _, cx| island.refresh(cx)),
             notices,
             bubbles: Vec::new(),
@@ -250,7 +253,37 @@ impl Island {
                 cx.notify();
             }
         });
+        island.try_at_start(cx);
         island
+    }
+
+    /// For looking at a tab without the pointer (beside an installed AiN, or from a script): the
+    /// tab named by `AIN_TRY_TAB` (a widget's id, or "more" for the More list) opens once the
+    /// startup animation is over, and the island stays open whatever the pointer does.
+    fn try_at_start(&mut self, cx: &mut Context<Self>) {
+        let Some(wanted) = std::env::var("AIN_TRY_TAB").ok().filter(|id| !id.is_empty()) else { return };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let opened = this.update(cx, |island, cx| {
+                    if island.greeting.is_some() {
+                        return false;
+                    }
+                    island.pinned = true;
+                    island.set_open(true, cx);
+                    match island.tabs(&cx.global::<Ain>().settings).into_iter().find(|id| *id == wanted) {
+                        Some(tab) => island.select(tab, cx),
+                        None if wanted == "more" => island.list(cx),
+                        None => eprintln!("ain: AIN_TRY_TAB names no tab: {wanted}"),
+                    }
+                    true
+                });
+                if !matches!(opened, Ok(false)) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Plays the startup animation `id`, unless it is "none".
@@ -402,7 +435,7 @@ impl Island {
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.intent = None;
         // Not while a startup animation plays: it has the pill.
-        if open == self.open || (open && self.greeting.is_some()) {
+        if open == self.open || (open && self.greeting.is_some()) || (!open && self.pinned) {
             return;
         }
         self.open = open;
@@ -754,8 +787,8 @@ impl Render for Island {
         );
 
         // The ears grow with the pill size, but never past a thin style's height; a startup
-        // animation's drop has none.
-        let ears = if pose.is_some() { 0.0 } else { (10.0 * pill.scale).min(shape.height) };
+        // animation's drop has none, nor has a pill the Hidden style tucked away.
+        let ears = if pose.is_some() || self.hidden { 0.0 } else { (10.0 * pill.scale).min(shape.height) };
         let extra = pose.as_ref().map(|pose| greeting_extra(&pose.extra, shape, &look));
         div()
             .size_full()

@@ -77,7 +77,8 @@ impl Look {
     }
 }
 
-/// A 16×16 stroke icon from its inner SVG markup, 14 px and in the text color unless styled otherwise.
+/// A 16×16 stroke icon from its inner SVG markup, 14 px. It takes no color from what is around it:
+/// give it one with `.text_color(..)`, or it draws nothing.
 /// The markup is the icon's identity: the same constant always draws the same cached image.
 pub fn icon(markup: &'static str) -> Svg {
     svg().path(SharedString::from(format!("{INLINE}{markup}"))).size(px(14.0)).flex_none()

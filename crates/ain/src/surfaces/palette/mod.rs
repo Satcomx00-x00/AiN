@@ -499,7 +499,7 @@ impl Palette {
 fn tile(item: &Item, look: &Look) -> Div {
     let tile = div().flex().flex_none().items_center().justify_center().size(px(24.0)).rounded(px(7.0));
     match item.icon {
-        Some(icon) => tile.bg(look.faint).text_color(look.muted).child(ui::icon(icon)),
+        Some(icon) => tile.bg(look.faint).child(ui::icon(icon).text_color(look.muted)),
         None => {
             let (letter, hue) = initial(&item.title);
             tile.bg(hsla(hue / 360.0, 0.52, 0.40, 1.0))
@@ -550,10 +550,12 @@ impl Render for Palette {
             .children(mode);
 
         let body = if self.list.shown.is_empty() {
+            // A column, so the line is as wide as the sheet and wraps inside it.
             div()
                 .flex_1()
+                .min_h_0()
                 .flex()
-                .items_center()
+                .flex_col()
                 .justify_center()
                 .p(px(24.0))
                 .text_center()

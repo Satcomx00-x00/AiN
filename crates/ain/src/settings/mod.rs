@@ -204,6 +204,18 @@ pub fn open(cx: &mut App, target: Option<&str>) {
     .detach();
 }
 
+/// For looking at a page without the pointer (see `AIN_TRY_COMMAND`): the place named by
+/// `AIN_TRY_SETTINGS`, e.g. "notifications" or "widgets:clock", opens in the settings window two
+/// seconds after the app starts.
+pub fn try_at_start(cx: &mut App) {
+    let Some(target) = std::env::var("AIN_TRY_SETTINGS").ok().filter(|target| !target.is_empty()) else { return };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        cx.update(|cx| open(cx, Some(&target)));
+    })
+    .detach();
+}
+
 /// Takes the open window to `target`, if it names a place. Safe to call from inside the window:
 /// it moves once what is running now is done.
 pub fn go(cx: &mut App, target: &str) {

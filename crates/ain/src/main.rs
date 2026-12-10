@@ -64,5 +64,6 @@ fn main() {
         tray::init(cx);
         shortcuts::init(cx);
         surfaces::zones::init(cx);
+        settings::try_at_start(cx);
     });
 }

@@ -320,7 +320,7 @@ impl Render for MediaView {
             ui::round_button(id, 36.0, &look)
                 .bg(transparent_black())
                 .hover(move |button| button.bg(look.hover))
-                .child(ui::icon(markup).size(px(16.0)))
+                .child(ui::icon(markup).size(px(16.0)).text_color(look.fg))
                 .on_click(cx.listener(move |view, _, _, cx| view.act(control, cx)))
         };
         let toggle = ui::round_button("toggle", 44.0, &look)

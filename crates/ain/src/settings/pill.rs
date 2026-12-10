@@ -235,6 +235,8 @@ impl Render for Ghost {
             .border_1()
             .border_color(theme.primary)
             .bg(theme.popover)
+            // It is drawn outside the window's own view: nothing around it gives it a text color.
+            .text_color(theme.foreground)
             .text_sm()
             .shadow_md()
             .child(ui::icon(self.0.icon).text_color(theme.foreground))

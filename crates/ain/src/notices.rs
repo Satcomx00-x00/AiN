@@ -24,6 +24,8 @@ const CLOSE: &str = r#"<path d="M4 4l8 8M12 4l-8 8"/>"#;
 
 /// Width of a card, in a bubble or a toast.
 pub const CARD_WIDTH: f32 = 300.0;
+/// How round a card's corners are.
+const CARD_RADIUS: f32 = 16.0;
 /// How long the dot on the pill ripples once something new is unseen, in ms; then it rests.
 pub const RIPPLE_MS: u64 = 9600;
 
@@ -353,6 +355,8 @@ pub fn card(card: &Card, now: u64, follows_pointer: bool, stage: &Entity<Stage>,
         .gap(px(2.0))
         .border_l_1()
         .border_color(tones.line)
+        // The card clips to its box, not to its round corners: the column's highlight rounds its own.
+        .rounded_r(px(CARD_RADIUS - 1.0))
         .cursor_pointer()
         .hover(move |close| close.bg(hover))
         .on_click(move |_, _, cx| {
@@ -372,7 +376,7 @@ pub fn card(card: &Card, now: u64, follows_pointer: bool, stage: &Entity<Stage>,
         .relative()
         .flex()
         .overflow_hidden()
-        .rounded(px(16.0))
+        .rounded(px(CARD_RADIUS))
         .border_1()
         .border_color(tones.line)
         .bg(tones.bg)

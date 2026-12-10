@@ -445,7 +445,7 @@ impl Render for VolumeView {
             .text_color(look.muted)
             .cursor_pointer()
             .hover(move |button| button.bg(hover).text_color(fg))
-            .children((!picking).then(|| ui::icon(LIST)))
+            .children((!picking).then(|| ui::icon(LIST).text_color(look.muted)))
             .child(if picking { "Done" } else { "Sources" })
             .on_click(cx.listener(move |view, _, _, cx| view.pick(!picking, cx)));
         let pins = pinned(cx);

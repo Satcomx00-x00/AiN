@@ -33,11 +33,13 @@ pub fn popup_bounds(cx: &App, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
 }
 
+#[cfg(windows)]
+pub use os::cover_later;
 pub use os::{bare, cover, hide, place_popup, reveal};
 
 #[cfg(windows)]
 mod os {
-    use gpui_kit::Window;
+    use gpui_kit::{App, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::{
         Foundation::{HWND, POINT, RECT},
@@ -49,7 +51,7 @@ mod os {
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             WindowsAndMessaging::{
-                GetClientRect, GetCursorPos, GetWindowRect, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+                GetClientRect, GetCursorPos, GetWindowRect, IsWindow, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
                 SetWindowPos, ShowWindow,
             },
         },
@@ -138,6 +140,32 @@ mod os {
     pub fn cover(window: &mut Window, origin: (i32, i32), size: (u32, u32)) {
         let Some(hwnd) = hwnd_of(window) else { return };
         place_content(hwnd, origin.0, origin.1, Some((size.0 as i32, size.1 as i32)));
+    }
+
+    /// As `cover`, for a window that is already drawing, once what runs now is done; then shows
+    /// it again if it was hidden (`reveal`). Resizing a window calls back into it at once, and
+    /// GPUI drops that call while the app is busy (as it is whenever a window is at hand): the
+    /// window would go on drawing at its old size, clipped. Later, the app is free to hear it.
+    pub fn cover_later(window: &Window, cx: &mut App, origin: (i32, i32), size: (u32, u32), reveal: bool) {
+        let Some(hwnd) = hwnd_of(window) else { return };
+        // A window handle is not `Send`; its address is.
+        let address = hwnd.0 as isize;
+        cx.spawn(async move |_| {
+            let hwnd = HWND(address as *mut _);
+            // SAFETY: only asks whether the window still exists.
+            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                return;
+            }
+            // Twice: landing on a screen with another scale resizes the window once it is there.
+            for _ in 0..2 {
+                place_content(hwnd, origin.0, origin.1, Some((size.0 as i32, size.1 as i32)));
+            }
+            if reveal {
+                // SAFETY: shows this process's own window.
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            }
+        })
+        .detach();
     }
 
     /// Takes the window off the screen without closing it. `false` when it couldn't.
