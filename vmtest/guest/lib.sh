@@ -48,7 +48,7 @@ wait_for() {
 # metric ID NAME VALUE: a number the run keeps, shown in the summary's Metrics table.
 metric() { echo "METRIC $1 $2 $3"; }
 # resources PID: sets RSS_KB, FD_COUNT and THREAD_COUNT for that process, and CGROUP_MB and
-# PROCESS_COUNT for the app's whole systemd cgroup (WebKit's web and network processes included).
+# PROCESS_COUNT for the app's whole systemd cgroup (any helper process it starts included).
 resources() {
   RSS_KB=$(awk '/^VmRSS:/ {print $2}' "/proc/$1/status" 2>/dev/null)
   FD_COUNT=$(find "/proc/$1/fd" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)
@@ -440,8 +440,8 @@ fold_island() {
 # Update it when the default layout changes; 30-tabs' screenshots show what each click opened.
 TABS=(media clock timer volume clipboard stats privacy dictation tts persona)
 # Where they are in the open island's input area: the input region carries the pointer margin
-# (window.rs INPUT_MARGIN, 8 logical px on each side), so the visible panel starts 8 px in and the
-# measured centres shift by it. First tab's centre, the gap in tenths of a pixel, the bar's height,
+# (crates/ain/src/island/native.rs MARGIN), so the visible panel starts that far in and the
+# measured centres shift by it. These were measured on the Tauri app's island (an 8 px margin). First tab's centre, the gap in tenths of a pixel, the bar's height,
 # the settings gear from the right. Re-measure if the panel's width or the margin changes.
 # shellcheck disable=SC2034  # used by the tests
 TAB_X=52 TAB_DX10=300 BAR_Y=42 GEAR_FROM_RIGHT=106

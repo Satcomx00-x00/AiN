@@ -1,17 +1,19 @@
-//! Self-update, on Windows (NSIS), macOS (.app) and Linux (AppImage), through
+//! Self-update, on Windows (NSIS) and Linux (AppImage), through
 //! `cargo-packager-updater`.
 //!
 //! Each release publishes, next to its installers, a `latest.json` manifest (version, notes, and
 //! a download URL plus signature per platform). The app reads the latest one from GitHub Releases
-//! ([`REPO`]), compares versions, and on the user's go downloads the installer for its own
+//! ([`config::REPO`]), compares versions, and on the user's go downloads the installer for its own
 //! platform, checks its signature against [`PUBLIC_KEY`], and installs it; the app then restarts.
 //!
 //! The app only ever checks on its own (shortly after launch, then every few hours); downloading
-//! and installing wait for the user. Debug builds report `disabled` and never reach the network.
+//! and installing wait for the user. Debug builds and copies installed by npm or bun (which update
+//! them) report `disabled` and never reach the network.
 //! A copy installed from a `.deb` or `.rpm` is updated by its package manager, not here: there the
 //! install step says so.
 
 use std::{
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
     time::Duration,
@@ -20,31 +22,30 @@ use std::{
 use cargo_packager_updater::{Config, Update, semver::Version, url::Url};
 use serde::{Deserialize, Serialize};
 
-use crate::{Core, Error, Event, Res};
+use crate::{Core, Error, Event, Res, config};
 
-/// The GitHub repository (`owner/repo`) whose releases carry `latest.json`.
-pub const REPO: &str = "Satcomx00-x00/AiN";
+/// The repository (`owner/repo`) whose releases carry `latest.json`: [`config::REPO`].
+fn repo() -> String {
+    config::REPO.get()
+}
 
 /// The key releases are signed with (minisign, base64): an update signed by another is refused.
 pub const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJEREIxQjYzNjU5RTVBMTgKUldRWVdwNWxZeHZiTFR6ckFET0ZtT1lJWFBQME5LTkExY01EL0RtcnJGcWZaSkVsNEczMHdsWmQK";
 
+/// The releases page of `repo` on `github`, for people who'd rather download by hand.
+pub fn releases(github: &str, repo: &str) -> String {
+    format!("{}/{repo}/releases", github.trim_end_matches('/'))
+}
+
 /// The latest release's `latest.json`.
-pub fn manifest(repo: &str) -> String {
-    format!("https://github.com/{repo}/releases/latest/download/latest.json")
+pub fn manifest(github: &str, repo: &str) -> String {
+    format!("{}/latest/download/latest.json", releases(github, repo))
 }
 
-/// Overrides where `latest.json` is read from, to try updates against a local server (see
-/// docs/updates.md). The signature is checked all the same.
-const MANIFEST_OVERRIDE: &str = "AIN_UPDATE_URL";
-
-/// `latest.json`'s URL: GitHub's, unless overridden.
+/// `latest.json`'s URL: GitHub's, unless [`config::UPDATE_URL`] overrides it, to try updates against
+/// a local server (see docs/updates.md). The signature is checked all the same.
 fn manifest_url() -> String {
-    std::env::var(MANIFEST_OVERRIDE).ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| manifest(REPO))
-}
-
-/// The releases page, for people who'd rather download by hand.
-pub fn releases(repo: &str) -> String {
-    format!("https://github.com/{repo}/releases")
+    config::UPDATE_URL.set().unwrap_or_else(|| manifest(&config::GITHUB_URL.get(), &repo()))
 }
 
 /// First check, once the app has settled after launch.
@@ -56,7 +57,7 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum State {
-    /// Updates are off in this build (a debug build).
+    /// Updates are off in this build (a debug build, or one a package manager updates).
     Disabled {
         reason: String,
     },
@@ -204,7 +205,7 @@ impl Updates {
 
     /// Opens the releases page in the browser.
     pub fn open_releases(&self) -> Res<()> {
-        crate::platform::open_url(&releases(REPO))?;
+        crate::platform::open_url(&releases(&config::GITHUB_URL.get(), &repo()))?;
         Ok(())
     }
 }
@@ -232,16 +233,31 @@ impl Progress {
     }
 }
 
+/// Whether this path lies in a package manager's install (npm, bun, pnpm, yarn: all `node_modules`).
+fn in_node_modules(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "node_modules")
+}
+
+/// The installed file: the AppImage itself rather than its mount point, else the executable.
+fn installed_path() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())
+}
+
 /// Why updates are off in this build, if they are.
 fn disabled_reason() -> Option<&'static str> {
-    cfg!(debug_assertions).then_some("Development build: updates are off.")
+    if cfg!(debug_assertions) {
+        return Some("Development build: updates are off.");
+    }
+    installed_path()
+        .is_some_and(|p| in_node_modules(&p))
+        .then_some("Installed with npm or bun: update with `bun update -g @satcomx00/ain`.")
 }
 
 /// Starts the updater: it checks shortly after launch, then every few hours, on a thread of its own.
 pub fn init(core: &Core) -> std::io::Result<Arc<Updates>> {
     let disabled = disabled_reason();
     let state = disabled.map_or(State::Idle, |reason| State::Disabled { reason: reason.into() });
-    let report = Report { current: env!("CARGO_PKG_VERSION").to_string(), state, releases: releases(REPO) };
+    let report = Report { current: env!("CARGO_PKG_VERSION").to_string(), state, releases: releases(&config::GITHUB_URL.get(), &repo()) };
     let updates = core.manage(Updates { core: core.clone(), report: Mutex::new(report), pending: Mutex::new(None) });
     if disabled.is_none() {
         let checker = Arc::clone(&updates);
@@ -262,9 +278,16 @@ mod tests {
 
     #[test]
     fn github_urls() {
-        assert_eq!(manifest("me/app"), "https://github.com/me/app/releases/latest/download/latest.json");
-        assert_eq!(releases("me/app"), "https://github.com/me/app/releases");
-        assert!(manifest(REPO).parse::<Url>().is_ok());
+        assert_eq!(manifest("https://github.com/", "me/app"), "https://github.com/me/app/releases/latest/download/latest.json");
+        assert_eq!(releases("https://git.example", "me/app"), "https://git.example/me/app/releases");
+        assert!(manifest(config::GITHUB_URL.default, config::REPO.default).parse::<Url>().is_ok());
+    }
+
+    #[test]
+    fn package_manager_installs() {
+        assert!(in_node_modules(Path::new("/usr/lib/node_modules/@satcomx00/ain-linux-x64/AiN.AppImage")));
+        assert!(in_node_modules(Path::new("C:/Users/me/.bun/install/global/node_modules/@satcomx00/ain-win32-x64/ain.exe")));
+        assert!(!in_node_modules(Path::new("/opt/not_node_modules/AiN.AppImage")));
     }
 
     #[test]

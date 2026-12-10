@@ -5,7 +5,7 @@ sherpa-onnx's static libraries); only the AI models are downloaded, once, when y
 
 ## Certificates
 
-Every connection (AI providers, the community store, model downloads, updates, PersonaPlex) checks
+Every connection (AI providers, model downloads, updates, PersonaPlex) checks
 the server's certificate against the **system's trust store**. A company CA installed on the machine
 is trusted, as by the browser:
 

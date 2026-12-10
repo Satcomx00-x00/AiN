@@ -54,7 +54,7 @@ fn tool_face(tool: Tool) -> (&'static str, &'static str, &'static str) {
 
 /// The key that goes with C, S and Z here.
 fn command_key() -> &'static str {
-    if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" }
+    "Ctrl"
 }
 
 /// What a key asks of the editor while a picture is being drawn on.

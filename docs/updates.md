@@ -1,19 +1,17 @@
 # Updates
 
-AiN updates itself on Windows, macOS and Linux with
+AiN updates itself on Windows and Linux with
 [`cargo-packager-updater`](https://docs.rs/cargo-packager-updater). The code is in
 [`crates/ain-core/src/updater.rs`](../crates/ain-core/src/updater.rs); Settings › About shows it
 ([`crates/ain/src/settings/about.rs`](../crates/ain/src/settings/about.rs)).
 
-> [!IMPORTANT]
-> The app's side is in place. The release workflow (`.github/workflows/release.yml`) and its
-> manifest checker still build and publish the way the Tauri app did, and must be rewritten for
-> `cargo packager` before a release is cut from the native app: see [Not done yet](#not-done-yet).
-
 ## How it works
 
-1. **Publish.** Each release build signs its installer with the private key and adds an entry for
-   its platform to the release's `latest.json`:
+1. **Publish.** Each release build (`cargo packager`, in
+   [`release.yml`](../.github/workflows/release.yml)) signs its installer with the private key: a
+   `.sig` beside it. Once every build is uploaded,
+   [`make-update-manifest.py`](../.github/scripts/make-update-manifest.py) gathers them into the
+   release's `latest.json`, one entry per platform:
 
    ```json
    {
@@ -22,7 +20,6 @@ AiN updates itself on Windows, macOS and Linux with
      "pub_date": "2026-12-16T12:00:00Z",
      "platforms": {
        "windows-x86_64": { "url": "https://…/AiN_0.12.0_x64-setup.exe", "signature": "…", "format": "nsis" },
-       "macos-x86_64":   { "url": "https://…/AiN.app.tar.gz",            "signature": "…", "format": "app" },
        "linux-x86_64":   { "url": "https://…/AiN_0.12.0_x86_64.AppImage", "signature": "…", "format": "appimage" }
      }
    }
@@ -38,9 +35,9 @@ AiN updates itself on Windows, macOS and Linux with
 | Platform | Installed as | What the updater does |
 | --- | --- | --- |
 | Windows | NSIS (`-setup.exe`) | runs the installer in passive mode (progress bar, no questions); per-user install, so no admin prompt |
-| macOS | `.app` | replaces the bundle with the one from `.app.tar.gz` |
 | Linux | AppImage | replaces the AppImage file in place |
 | Linux | `.deb` / `.rpm` | not updated by the app: the package manager does it |
+| any | npm / bun (under `node_modules`) | nothing: updates are off, `bun update -g @satcomx00/ain` updates it ([npm.md](npm.md)) |
 
 The state the backend reports (and emits as `UpdateChanged` on every change):
 
@@ -77,7 +74,8 @@ The repository must stay public: a private one would need a token shipped inside
 
 Releases are signed with a minisign key pair; the app trusts the public half built into it
 (`PUBLIC_KEY`), the same one the Tauri app trusted, so a native release can be offered to the
-installed Tauri app as an update. The private half and its password are the repository secrets
+installed Tauri app as an update (it asks for the same `windows-x86_64` and `linux-x86_64`
+entries). The private half and its password are the repository secrets
 `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
 Losing the private key means installed apps can never be updated again (they only trust the key
@@ -88,7 +86,7 @@ they were built with): back it up.
 | Where | What | When |
 | --- | --- | --- |
 | `updater.rs`, `about.rs` (`#[cfg(test)]`) | The updater's states (one check or install at a time, off in debug builds), download progress, what the Updates card shows for each state, the built-in key is a minisign public key | every CI run |
-| [`check-update-manifest.py`](../.github/scripts/check-update-manifest.py) | The release's `latest.json` announces this version, has every platform, points each entry at a file of the release, and each signature verifies against the app's key | each release, while still a draft: a failure leaves it unpublished |
+| [`check-update-manifest.py`](../.github/scripts/check-update-manifest.py) | The release's `latest.json` announces this version, has `windows-x86_64` and `linux-x86_64`, points each entry at a file of the release, and each signature verifies against the app's key | each release, while still a draft: a failure leaves it unpublished |
 | [`test-check-update-manifest.sh`](../.github/scripts/test-check-update-manifest.sh) | The checker above, against the signed fixtures (`crates/ain-core/tests/fixtures/updater/`, signed with a test-only key) | every CI run |
 
 Not covered: the download-verify-install flow against a local server (the Tauri app had such a
@@ -97,7 +95,8 @@ test on Tauri's mock runtime), and running the installers themselves.
 ## Testing an update by hand
 
 Without publishing anything: an older build reads `latest.json` from a local server through
-`AIN_UPDATE_URL` (the signature is still checked). Build an old and a new version (release builds:
+`AIN_UPDATE_URL` (the signature is still checked; other overrides in
+[configuration](configuration.md)). Build an old and a new version (release builds:
 debug builds have updates off), sign the new installer (`cargo packager signer sign`), put it
 beside a `latest.json` whose entry carries the installer's URL and the content of its `.sig`,
 serve the folder (`python -m http.server 8765`), and start the old build with
@@ -106,13 +105,10 @@ Install and restart.
 
 ## Not done yet
 
-- **The release workflow.** `release.yml` still bumps `ain/package.json`, builds with
-  `tauri-action` and checks `latest.json` against `tauri.conf.json`: it must bump the workspace
-  version, build with `cargo packager` (plus an `.rpm`), sign, write `latest.json` (with both the
-  native platform names and, for the release that moves Tauri installs over, Tauri's
-  `darwin-x86_64`), and the checker must read the key from `updater.rs`. Until then, don't merge
-  the native app into `main`: every green run there cuts a release.
+- **A release cut from the native app.** `release.yml` bumps the workspace version, builds with
+  `cargo packager` (plus an `.rpm`), signs, writes and checks `latest.json`, but none of it has run
+  yet: the first native release is its first test, and it is also the one that moves installed
+  Tauri apps over. Watch it, and keep it a draft if anything looks off.
 - A notice on the island itself when an update is available (only Settings and the tray show it).
 - A setting to turn automatic checks off, or a beta channel (a second `latest.json`).
-- macOS code signing and notarization; arm64 builds (Apple Silicon, Windows/Linux ARM) — each
-  new target adds its own entry to `latest.json`.
+- arm64 builds (Windows/Linux ARM) — each new target adds its own entry to `latest.json`.

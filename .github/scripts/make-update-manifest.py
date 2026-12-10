@@ -3,8 +3,8 @@
 
 For each platform it finds the installer the app updates itself with and its `.sig` in the assets
 folder, and writes the entry installed apps read: the file's download URL, its signature, and its
-format. macOS gets two names: `macos-x86_64`, which the native app asks for, and `darwin-x86_64`,
-which the Tauri app before it asked for, so that those installs move over too.
+format. The names (`windows-x86_64`, `linux-x86_64`) are the ones the Tauri app before this one
+asked for too, so those installs move over.
 
 Usage: make-update-manifest.py ASSETS_DIR REPO TAG NOTES_FILE > latest.json
 """
@@ -19,7 +19,6 @@ from urllib.parse import quote
 INSTALLERS = [
     (("windows-x86_64",), "-setup.exe", "nsis"),
     (("linux-x86_64",), ".AppImage", "appimage"),
-    (("macos-x86_64", "darwin-x86_64"), ".app.tar.gz", "app"),
 ]
 
 

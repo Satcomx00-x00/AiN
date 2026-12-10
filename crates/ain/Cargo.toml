@@ -26,16 +26,14 @@ global-hotkey = "0.11"
 rfd = "0.18"
 
 # The tray icon. Linux speaks StatusNotifierItem over D-Bus by itself: no GTK, which this app doesn't run.
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+[target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 # Shapes the island's input on X11, where GPUI has no call for it.
 x11rb = { version = "0.13", features = ["shape"] }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
 
 # Gives the Windows executable its icon.
 [target.'cfg(windows)'.build-dependencies]
@@ -45,7 +43,7 @@ winresource = "0.1"
 workspace = true
 
 # Installers and packages, built by cargo-packager (`cargo packager --release`, from this folder):
-# NSIS on Windows, .deb and AppImage on Linux, .app and .dmg on macOS. The .rpm is built separately
+# NSIS on Windows, .deb and AppImage on Linux. The .rpm is built separately
 # (see [package.metadata.generate-rpm]).
 [package.metadata.packager]
 product-name = "AiN"
@@ -59,17 +57,13 @@ before-packaging-command = "cargo build --release --locked -p ain"
 binaries-dir = "../../target/release"
 out-dir = "../../target/packages"
 binaries = [{ path = "ain", main = true }]
-icons = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
 # The PersonaPlex package the conversation feature installs: the app looks for it in its resources.
 resources = [{ src = "resources/personaplex/*.whl", target = "personaplex" }]
 
 # Per-user: no administrator prompt, which also lets the app update itself silently.
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
-
-[package.metadata.packager.macos]
-# Why the app asks for the microphone, to control the music player, and so on.
-info-plist-path = "Info.plist"
 
 # The .rpm, built by cargo-generate-rpm from the release build (`cargo generate-rpm -p crates/ain`).
 [package.metadata.generate-rpm]

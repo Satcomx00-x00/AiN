@@ -16,8 +16,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   BUN_VERSION: "1.3.14"
-  LLVM_COV_VERSION: "0.9.1"
+  LLVM_COV_VERSION: "0.9.2"
   PACKAGER_VERSION: "0.11.8"
+  GENERATE_RPM_VERSION: "0.21.1"
 
 defaults:
   run:
@@ -70,12 +71,12 @@ jobs:
       # The commit-stage hooks (prek.toml) on every file: hygiene, spelling, secrets, workflows,
       # shell scripts. The Rust and TypeScript hooks are left to the jobs below, which set up
       # those toolchains anyway.
-      - uses: j178/prek-action@1382ad72dea72f9d53832f2bcb65b3e87a947204 # v3.0.1
+      - uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d # v3.1.0
         with:
           prek-version: "0.5.5"
           extra-args: --all-files --no-group rust --no-group tooling
 
-  # The repository's own tooling: the VM test runner's types.
+  # The repository's own tooling: the VM test runner's types. (npm/ has its own job below.)
   tooling:
     name: Tooling
     runs-on: ubuntu-latest
@@ -104,6 +105,72 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet cryptography==49.0.0
       - run: PYTHON="$RUNNER_TEMP/venv/bin/python" ./.github/scripts/test-check-update-manifest.sh
 
+  # The npm packages Release publishes (npm/): built from stand-in binaries, installed from their
+  # tarballs as a registry install would, and launched.
+  npm:
+    name: npm packages
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      # Installs the tarballs just built, not packages from the registry.
+      - name: Build, install and launch
+        run: | # zizmor: ignore[adhoc-packages]
+          bin="$RUNNER_TEMP/bin" out="$RUNNER_TEMP/out" ran="$RUNNER_TEMP/ran"
+          mkdir -p "$bin/linux-x64" "$bin/fedora43" "$bin/fedora44" "$bin/win32-x64"
+          # Stand-ins that write their name and arguments where the checks below look.
+          for app in linux-x64/AiN.AppImage fedora43/ain fedora44/ain; do
+            printf '#!/bin/sh\necho %s "$@" > %s\n' "${app%%/*}" "$ran" > "$bin/$app"
+            chmod +x "$bin/$app"
+          done
+          touch "$bin/win32-x64/ain.exe"
+          # What the app keeps beside its executable (release.yml stages it the same way).
+          mkdir -p "$bin/fedora44/personaplex" && touch "$bin/fedora44/personaplex/stand-in.whl"
+          bun build.ts 1.2.3 "$bin" "$out"
+          [[ -f "$out/ain-fedora44/personaplex/stand-in.whl" ]]
+          # The Fedora packages are only ever installed by name.
+          jq -e '.optionalDependencies | keys == ["@satcomx00/ain-linux-x64", "@satcomx00/ain-win32-x64"]' \
+            "$out/ain/package.json"
+          (cd "$out" && npm pack ./ain-linux-x64 ./ain-fedora44 ./ain)
+
+          ran_with() { # <expected output>: what the stand-in app last ran with
+            for _ in $(seq 20); do [[ -s "$ran" ]] && break; sleep 0.5; done
+            grep -qx -- "$1" "$ran" || { echo "expected '$1', got '$(cat "$ran")'"; exit 1; }
+            rm -f "$ran"
+          }
+          npm_install() { # <prefix> <tarballs…>
+            local prefix="$1"; shift
+            npm install --global --prefix "$prefix" "$@"
+          }
+
+          npm_install "$RUNNER_TEMP/main" "$out"/satcomx00-ain-{linux-x64-,}1.2.3.tgz
+          "$RUNNER_TEMP/main/bin/ain" --from-npm
+          ran_with "linux-x64 --from-npm"
+
+          npm_install "$RUNNER_TEMP/fedora" "$out"/satcomx00-ain-fedora44-1.2.3.tgz
+          "$RUNNER_TEMP/fedora/bin/ain" --from-npm
+          ran_with "fedora44 --from-npm"
+
+          # Uninstalling cleans up through the app, then removes the package.
+          "$RUNNER_TEMP/fedora/bin/ain" uninstall --purge
+          ran_with "fedora44 --cleanup --purge"
+          [[ ! -e "$RUNNER_TEMP/fedora/lib/node_modules/@satcomx00/ain-fedora44" ]]
+
+          # Next to a copy from an installer, it refuses to start.
+          sudo touch /usr/bin/ain
+          if "$RUNNER_TEMP/main/bin/ain" 2> "$RUNNER_TEMP/err"; then echo "started next to /usr/bin/ain"; exit 1; fi
+          grep -q "already installed at /usr/bin/ain" "$RUNNER_TEMP/err"
+          sudo rm /usr/bin/ain
+
   rust-fmt:
     name: Rust format
     runs-on: ubuntu-latest
@@ -111,8 +178,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The toolchain rust-toolchain.toml pins, with the component this job needs.
-      - run: rustup toolchain install --component rustfmt
+      # The toolchain rust-toolchain.toml pins, with its components (rustfmt, clippy, llvm-tools).
+      - run: rustup toolchain install
       - run: cargo fmt --all --check
 
   rust:
@@ -127,8 +194,6 @@ jobs:
           # (24H2, build 26100), the same kernel, Win32, WinRT and Core Audio.
           - name: Windows 11 x64
             os: windows-2025
-          - name: macOS x64
-            os: macos-15-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,13 +202,18 @@ jobs:
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: ./.github/scripts/linux-deps.sh
-      - run: rustup toolchain install --component clippy --component llvm-tools-preview
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked --version "$LLVM_COV_VERSION"
+      # Over GitHub's file limit, Windows' archive isn't in the repository: put it where the build reads it.
+      - name: Fetch sherpa-onnx's Windows libraries
+        if: runner.os == 'Windows'
+        run: ./.github/scripts/sherpa-onnx-windows.sh
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
-      # under target/, which it then never fetches again: make it start over.
-      - name: Refetch sherpa-onnx's native libraries
+      # under target/, which it then never extracts again: make it start over, from the archive in
+      # vendor/sherpa-onnx.
+      - name: Re-extract sherpa-onnx's native libraries
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys
@@ -167,12 +237,18 @@ jobs:
           path: lcov.info
           retention-days: 7
 
-  # Fedora 44 in a container: its own libraries (PipeWire, Wayland, Vulkan) and toolchain, the
-  # tests against them, then the app launched on a virtual display.
+  # Fedora 43 and 44 in containers: their own libraries (PipeWire, Wayland, Vulkan) and toolchain,
+  # the tests against them, then the .rpm installed with dnf and the installed app launched on a
+  # virtual display.
   fedora:
-    name: Fedora 44 x64
+    name: Fedora ${{ matrix.release }} x64
+    strategy:
+      fail-fast: false
+      matrix:
+        # The releases the npm packages `@satcomx00/ain-fedora<release>` are built for (release.yml).
+        release: [43, 44]
     runs-on: ubuntu-24.04
-    container: fedora:44
+    container: fedora:${{ matrix.release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,30 +260,42 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: fedora-44
+          key: fedora-${{ matrix.release }}
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
-      # under target/, which it then never fetches again: make it start over.
-      - name: Refetch sherpa-onnx's native libraries
+      # under target/, which it then never extracts again: make it start over, from the archive in
+      # vendor/sherpa-onnx.
+      - name: Re-extract sherpa-onnx's native libraries
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys
       - name: Tests
         run: cargo test --locked --workspace
       - run: cargo build --locked --release -p ain
-      - name: Launch the app
-        run: ./.github/scripts/launch-check.sh target/release/ain launch-check
+      # The .rpm as Release builds it (cargo-generate-rpm, from the release build), installed as a
+      # user would: dnf brings the libraries it requires.
+      - name: Package and install the .rpm
+        run: |
+          cargo install cargo-generate-rpm --locked --version "$GENERATE_RPM_VERSION"
+          cargo generate-rpm -p crates/ain -o target/packages/
+          rpms=(target/packages/*.rpm)
+          rpm=${rpms[0]}
+          dnf install -y "$rpm"
+          grep -m 1 '^/usr/bin/' <<< "$(rpm -qlp "$rpm")" > installed-binary
+          echo "Installed $(rpm -qp "$rpm") as $(cat installed-binary)"
+      - name: Launch the installed app
+        run: ./.github/scripts/launch-check.sh "$(cat installed-binary)" launch-check
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: launch-check-fedora-44
+          name: launch-check-fedora-${{ matrix.release }}
           path: launch-check
           if-no-files-found: ignore
           retention-days: 7
 
-  # The packaged app on Windows and macOS, as users get it: installed (Windows) and launched.
-  # Linux's counterparts are the AppImage job below and Fedora's above.
+  # The packaged app on Windows, as users get it: installed and launched.
+  # Linux's counterparts are the AppImage job below and Fedora's .rpm above.
   launch:
     name: Install and launch (${{ matrix.name }})
     if: github.event_name == 'push' || github.event_name == 'pull_request'
@@ -218,21 +306,23 @@ jobs:
           - name: Windows 11 x64
             os: windows-2025
             formats: nsis
-          - name: macOS x64
-            os: macos-15-intel
-            formats: app
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: launch
+      # Over GitHub's file limit, Windows' archive isn't in the repository: put it where the build reads it.
+      - name: Fetch sherpa-onnx's Windows libraries
+        if: runner.os == 'Windows'
+        run: ./.github/scripts/sherpa-onnx-windows.sh
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
-      # under target/, which it then never fetches again: make it start over.
-      - name: Refetch sherpa-onnx's native libraries
+      # under target/, which it then never extracts again: make it start over, from the archive in
+      # vendor/sherpa-onnx.
+      - name: Re-extract sherpa-onnx's native libraries
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys
@@ -253,11 +343,6 @@ jobs:
           if (-not $exe) { Write-Output "::error::nothing installed in $dir"; exit 1 }
           ./.github/scripts/launch-check.ps1 -App $exe.FullName -Out launch-check
           Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
-      - name: Launch (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          app=(target/packages/*.app)
-          ./.github/scripts/launch-check-macos.sh "${app[0]}" launch-check
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -278,12 +363,13 @@ jobs:
       - name: Install Linux system dependencies
         run: ./.github/scripts/linux-deps.sh
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: appimage
       # rust-cache keeps sherpa-onnx-sys's build output but prunes the native libraries it extracted
-      # under target/, which it then never fetches again: make it start over.
-      - name: Refetch sherpa-onnx's native libraries
+      # under target/, which it then never extracts again: make it start over, from the archive in
+      # vendor/sherpa-onnx.
+      - name: Re-extract sherpa-onnx's native libraries
         run: |
           rm -rf target/sherpa-onnx-prebuilt
           cargo clean --locked -p sherpa-onnx-sys

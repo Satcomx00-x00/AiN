@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{FEATURE, KEEP_WARM, Phase, Request, Shared, lock, model::Model};
 use crate::{
-    features::{audio, speakers},
+    common::{audio, speakers},
     providers::{self, Engine},
     settings,
 };

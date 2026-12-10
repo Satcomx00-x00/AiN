@@ -1,4 +1,6 @@
 version: 2
+# Groups take minor and patch updates together; a major opens its own PR, so a breaking one fails
+# alone instead of blocking the group's fixes (including its security updates).
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -13,9 +15,11 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
 
+  # The repository's tooling (commitlint, the VM test runner) and the npm packages' builder.
   - package-ecosystem: bun
-    directory: /
+    directories: [/, /npm]
     schedule:
       interval: weekly
     # Wait a week before taking a release, so a broken or compromised one can be pulled first
@@ -27,6 +31,7 @@ updates:
     groups:
       tooling:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: cargo
     directory: /
@@ -41,3 +46,4 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+        update-types: ["minor", "patch"]

@@ -18,22 +18,27 @@ async-channel.workspace = true
 thiserror = "2"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system", "network"] }
 arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
+# Images in the clipboard history: kept as PNG, with a small thumbnail to show (arboard already uses it).
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Launch at login, and removing the entry the app had under its old name (see renamed.rs).
 auto-launch = "0.6"
 dirs = "7"
 # Features' secrets (API keys, tokens), in the system's credential store rather than settings.json.
-keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+keyring = { version = "3.6", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
 xcap = "0.9.8"
 cpal = { version = "0.18.2", optional = true }
-ureq = "3.4.2"
+ureq = { version = "3.4.2", features = ["platform-verifier"] }
+# TLS for the WebSocket (PersonaPlex): the system's trust store, or any certificate when the user says so.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
 base64 = "0.23"
 # Multipart boundaries for the AI providers' uploads.
-getrandom = "0.3"
+getrandom = "0.4"
 # Checks the release host for a newer version, verifies its signature and installs it.
 cargo-packager-updater = "0.2"
 # Speech recognition for dictation and speech synthesis for read aloud, from prebuilt static
-# libraries (Windows, Linux and macOS x64).
-sherpa-onnx = { version = "1.13.8", optional = true }
+# libraries (Windows and Linux x64), taken from vendor/sherpa-onnx (see .cargo/config.toml).
+sherpa-onnx = { version = "2.0.1", optional = true }
 sha2 = { version = "0.11.1", optional = true }
 # Read aloud's voices come as .tar.bz2 archives (bzip2 in pure Rust: no C toolchain needed).
 tar = { version = "0.4.46", optional = true }
@@ -43,15 +48,18 @@ bzip2 = { version = "0.5.2", default-features = false, features = ["libbz2-rs-sy
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
 opus = { version = "0.4", optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSScreen", "NSResponder", "NSRunningApplication", "NSWorkspace", "NSPasteboard", "libc"] }
-
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
 # So helper processes (pactl) end with the app, however it ends.
 libc = "0.2"
+# Dictation's Ctrl+V on Wayland through the desktop's Remote Desktop portal: nothing to install.
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
+# The runtime ashpd's calls are awaited on.
+tokio = { version = "1", features = ["rt-multi-thread"] }
 # Now playing, from MPRIS players over D-Bus.
 mpris = "2.1"
+# Global shortcuts on Wayland, through the desktop portal (the same D-Bus library as mpris).
+dbus = "0.9"
 
 [target."cfg(windows)".dependencies]
 clipboard-win = "5.4.1"

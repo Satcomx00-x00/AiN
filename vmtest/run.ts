@@ -141,7 +141,7 @@ async function runTarget(t: Target): Promise<TargetResult> {
       await reboot(guest);
     }
     await sendGuestScripts(guest, app);
-    await sendTestSettings(guest, stage?.app ?? app);
+    await sendTestSettings(guest);
     if (stage && vendor) {
       await ensureCmake(guest, host);
       const sent = await syncVendor(guest, host, vendor, t.name);
@@ -211,7 +211,7 @@ async function ensureVm(t: Target, log: (s: string) => void): Promise<string> {
     await pve.clone(t.template, t.vmid, `VMTEST-${t.name.toUpperCase()}`);
     await pve.qemu("PUT", t.vmid, "/config", {
       tags: `${VM_TAG};ain-test;${t.name}`,
-      description: `AiN VM test target \`${t.name}\`: linked clone of template ${t.template}, managed by ain/vmtest (\`bun run vmtest\`).`,
+      description: `AiN VM test target \`${t.name}\`: linked clone of template ${t.template}, managed by vmtest/ (\`bun run vmtest\`).`,
     });
   }
   if ((await pve.vm(t.vmid))?.status !== "running") {

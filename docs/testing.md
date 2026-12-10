@@ -10,8 +10,9 @@ tests runs in CI (`.github/workflows/ci.yml`) on every pull request and every pu
 | Unit, core | `cargo test` | `#[cfg(test)]` in `crates/ain-core/src/**` | Each feature's logic, its OS backend on the OS that has it, the settings file, secrets, AI providers, the updater's states |
 | Unit, app | `cargo test` | `#[cfg(test)]` in `crates/ain/src/**` | What the views are drawn from: the settings as parsed, geometry, colors, each widget's state and wording, startup animations frame by frame, shortcuts, the screenshot editor's strokes and their compositing |
 | Install & launch | shell, PowerShell | `.github/scripts/launch-check*` | The packaged app installs, starts, shows its window and keeps running without a crash |
-| Real desktops | the VM runner | `vmtest/` | The app in GNOME (Wayland) sessions on Fedora VMs, with a real pointer and keyboard (see `vmtest/README.md`); run by hand |
+| Real desktops | the VM runner | `vmtest/` | The app in GNOME (Wayland) sessions on Fedora VMs, with a real pointer and keyboard (see [below](#on-a-real-desktop-vm-tests)); run by hand |
 | Release checks | Python | `.github/scripts/test-check-update-manifest.sh` | The update manifest a release publishes |
+| npm packages | bun, npm | the `npm` job of `ci.yml` | The packages a release publishes (`npm/`), built from stand-in binaries, installed from their tarballs, started and uninstalled |
 
 The views themselves (what GPUI draws for a given state) have no automated tests yet: they are
 checked by eye, and through the launch checks. Logic is kept out of them, in plain functions that
@@ -25,8 +26,7 @@ All x64 (64-bit).
 | --- | --- | --- | --- |
 | **Windows 11** | `windows-2025` | Rust (MSVC), with coverage | NSIS installer, silent, per user; the installed `AiN.exe` launched, its window found; uninstalled |
 | **Linux (Ubuntu 24.04)** | `ubuntu-24.04` | Rust, with coverage | AppImage on Xvfb: the island's window must be on screen |
-| **Fedora 44** | `fedora:44` container | Rust, against Fedora's own PipeWire, Wayland and Vulkan | the release binary launched on Xvfb |
-| **macOS** (Intel) | `macos-15-intel` | Rust, with coverage | `AiN.app` launched, its window found through the window server |
+| **Fedora 43, 44** | `fedora:43`, `fedora:44` containers | Rust, against Fedora's own PipeWire, Wayland and Vulkan | `.rpm` built (`cargo generate-rpm`), installed with `dnf`, the installed binary launched on Xvfb |
 
 GitHub offers no hosted Windows 11 x64 runner. Windows Server 2025 is built from the same release
 as Windows 11 24H2 (build 26100): the same kernel, Win32, WinRT media controls, Core Audio and
@@ -37,7 +37,7 @@ it as a self-hosted runner and add it to the matrices.
 
 `cargo llvm-cov` measures each OS's run; the summary is on the job's page and `lcov.info` is an
 artifact. There is no single figure to hold the code to: each OS compiles only its own backends
-(`windows.rs`, `linux.rs`, `macos/`), so every line is covered on the OS it runs on, and the three
+(`windows.rs`, `linux.rs`), so every line is covered on the OS it runs on, and the two
 reports together cover the code. What a CI machine can't do is tested by hand: the hardware smoke
 tests, marked `#[ignore]`, list this machine's microphones and download the voice archives:
 
@@ -56,11 +56,29 @@ bun run vmtest             # the app on the Fedora VMs (needs the Proxmox host: 
 To look at the app without touching an installed one, see the `AIN_HOME`, `AIN_ISLAND_TOP` and
 `AIN_TRY_COMMAND` variables in the README.
 
+## On a real desktop (VM tests)
+
+`vmtest/` is the layer CI cannot run: the built app on real GNOME Wayland desktops in Proxmox,
+driven with the kernel's input device (`ydotool`) and read through XWayland. It covers what an
+Xvfb launch check cannot: hover and fold, tabs, click-through, clipboard between Wayland and X11,
+typing into a native Wayland app, window rules, and the desktop's global-shortcut portal. Its
+stability files soak the island and measure memory, file descriptors and threads over time; its
+shortcut file presses the real default shortcuts and checks the window or action each opens. See
+[vmtest/README.md](../vmtest/README.md) for the targets (Fedora 43/44 clones, and the
+Fedora 44 dev desktop tested in place), setup and the report's Metrics table.
+
+```sh
+bun install          # once, at the repository root
+bun run vmtest --targets f44dev --tests stability,rapid,restart,shortcuts
+```
+
+These need the Proxmox host and its VMs, so they run on demand, not in CI.
+
 ## Writing tests
 
 - Name tests after behavior: "reads the last text again, or stops a reading".
 - Keep what a view shows in a plain function (`glance_of`, `describe`, `mark_of`…) and test that;
   the view only lays it out.
 - Keep OS code thin and behind a small function or trait, and test the logic around it on every
-  OS (see `features/models.rs`, `tts/selection.rs`).
+  OS (see `common/models.rs`, `common/selection.rs`).
 - A test may `unwrap`; code may not (`clippy.toml`).

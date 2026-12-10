@@ -3,18 +3,15 @@
 [files]
 extend-exclude = [
   # Generated: fixed by regenerating, not by hand.
-  "**/bindings.ts",
-  "**/bindings/*.ts",
-  "ain/src-tauri/gen/",
   "CHANGELOG.md",
   # Lockfiles hold hashes and package names.
   "*.lock",
   "bun.lock",
   # Spelling's own code and tests are full of misspellings on purpose: what it corrects.
-  "ain/src-tauri/src/features/spelling/",
-  "ain/src/features/spelling/",
+  "crates/ain-core/src/features/spelling/",
+  "crates/ain/src/widgets/spelling.rs",
   # The dictionaries themselves.
-  "ain/src-tauri/dictionaries/",
+  "crates/ain-core/dictionaries/",
 ]
 
 [default.extend-words]

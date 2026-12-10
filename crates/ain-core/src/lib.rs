@@ -2,15 +2,21 @@
 //! screen captures and updates. The app crate draws the island over it.
 
 pub mod capture;
+pub mod cleanup;
+pub mod common;
+pub mod config;
 mod core;
 mod error;
 pub mod features;
+pub mod island;
+pub mod net;
 pub mod platform;
 pub mod popup;
 pub mod providers;
 pub mod renamed;
 pub mod secrets;
 pub mod settings;
+pub mod toasts;
 pub mod updater;
 
 pub use core::{Core, Event, Paths};
@@ -74,7 +80,7 @@ pub fn start(paths: Paths) -> Res<Services> {
     }
     Ok(Services {
         stats: features::stats::init()?,
-        clipboard: core.manage(features::clipboard::init()?),
+        clipboard: features::clipboard::init(&core)?,
         media: features::media::init(&core)?,
         volume: features::volume::init(&core)?,
         privacy: features::privacy::init(&core)?,

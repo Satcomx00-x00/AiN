@@ -1,15 +1,182 @@
 //! Linux specifics shared by several backends.
 
+/// A Wayland session, whether our own windows go through XWayland or not.
+pub fn wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+/// What an AppImage's launcher sets for the app inside it: libraries, GTK and GStreamer modules
+/// from the image, which other programs must not load.
+const APPIMAGE_ENV: &[&str] = &[
+    "APPDIR",
+    "APPIMAGE",
+    "ARGV0",
+    "OWD",
+    "LD_LIBRARY_PATH",
+    "GDK_PIXBUF_MODULE_FILE",
+    "GDK_PIXBUF_MODULEDIR",
+    "GIO_MODULE_DIR",
+    "GIO_EXTRA_MODULES",
+    "GSETTINGS_SCHEMA_DIR",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_SCANNER",
+    "GTK_DATA_PREFIX",
+    "GTK_EXE_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GTK_PATH",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PERLLIB",
+    "QT_PLUGIN_PATH",
+];
+
+/// Starts `command` with a clean environment when we run from an AppImage.
+pub fn leave_appimage(command: &mut std::process::Command) {
+    if std::env::var_os("APPIMAGE").is_some() {
+        for name in APPIMAGE_ENV {
+            command.env_remove(name);
+        }
+    }
+}
+
+/// Key presses through the desktop's Remote Desktop portal (GNOME, KDE): built into the desktop,
+/// nothing to install. The desktop asks the user once; the answer is remembered (its restore token
+/// is kept in the config folder) and the session stays open while the app runs. Keys are sent by
+/// their position (evdev codes), so Ctrl+V is right whatever the keyboard layout.
+pub mod portal {
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::{
+            Arc, Mutex, OnceLock, TryLockError,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    use ashpd::desktop::{
+        PersistMode, Session,
+        remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions},
+    };
+
+    /// evdev codes: left Ctrl, V.
+    const CTRL: i32 = 29;
+    const V: i32 = 47;
+
+    struct Open {
+        proxy: RemoteDesktop,
+        session: Session<RemoteDesktop>,
+    }
+
+    static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+
+    /// The runtime the portal's calls are awaited on, and its session kept alive by; none when it
+    /// couldn't start.
+    fn runtime() -> Option<&'static tokio::runtime::Runtime> {
+        static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+        RUNTIME
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .thread_name("portal-keys")
+                    .enable_all()
+                    .build()
+                    .inspect_err(|e| eprintln!("island: remote desktop portal: {e}"))
+                    .ok()
+            })
+            .as_ref()
+    }
+
+    fn token_file() -> Option<PathBuf> {
+        Some(crate::config::config_dir()?.join("remote-desktop-token"))
+    }
+
+    async fn open() -> ashpd::Result<Open> {
+        let proxy = RemoteDesktop::new().await?;
+        let session = proxy.create_session(Default::default()).await?;
+        let token = token_file().and_then(|f| fs::read_to_string(f).ok());
+        let devices = SelectDevicesOptions::default()
+            .set_devices(ashpd::enumflags2::BitFlags::from_flag(DeviceType::Keyboard))
+            .set_persist_mode(PersistMode::ExplicitlyRevoked)
+            .set_restore_token(token.as_deref().map(str::trim));
+        proxy.select_devices(&session, devices).await?;
+        let started = proxy.start(&session, None, Default::default()).await?.response()?;
+        if let (Some(token), Some(file)) = (started.restore_token(), token_file()) {
+            let _ = file.parent().map(fs::create_dir_all);
+            let _ = fs::write(file, token);
+        }
+        Ok(Open { proxy, session })
+    }
+
+    async fn press(open: &Open, keys: &[(i32, KeyState)]) -> ashpd::Result<()> {
+        for &(key, state) in keys {
+            open.proxy.notify_keyboard_keycode(&open.session, key, state, Default::default()).await?;
+        }
+        Ok(())
+    }
+
+    /// How long the desktop's "allow remote interaction" dialog may stay unanswered. The portal has
+    /// no timeout of its own: without one, a dialog left open held the dictation in "transcribing".
+    const ANSWER: Duration = Duration::from_secs(30);
+
+    /// Presses Ctrl+V; false when the portal is missing, the user said no, or didn't answer in time
+    /// (the text stays copied, to paste by hand).
+    pub fn paste() -> bool {
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let late = Arc::clone(&gave_up);
+        let pasted = crate::platform::within(ANSWER, move || paste_unless(&late));
+        if pasted.is_none() {
+            gave_up.store(true, Ordering::SeqCst);
+        }
+        pasted.unwrap_or(false)
+    }
+
+    /// Presses Ctrl+V, unless `gave_up` was set while the desktop asked: a paste allowed minutes
+    /// later would land in whatever has the focus by then.
+    fn paste_unless(gave_up: &AtomicBool) -> bool {
+        let keys = [(CTRL, KeyState::Pressed), (V, KeyState::Pressed), (V, KeyState::Released), (CTRL, KeyState::Released)];
+        // A request still waiting on the dialog holds the lock: don't queue another behind it.
+        let mut open = match OPEN.try_lock() {
+            Ok(open) => open,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return false,
+        };
+        let Some(runtime) = runtime() else { return false };
+        runtime.block_on(async {
+            // A session the desktop closed meanwhile is opened again, once.
+            for _ in 0..2 {
+                if open.is_none() {
+                    match self::open().await {
+                        Ok(o) => *open = Some(o),
+                        Err(e) => {
+                            eprintln!("island: remote desktop portal: {e}");
+                            return false;
+                        }
+                    }
+                }
+                if gave_up.load(Ordering::SeqCst) {
+                    return false;
+                }
+                let Some(session) = open.as_ref() else { return false };
+                match press(session, &keys).await {
+                    Ok(()) => return true,
+                    Err(_) => *open = None,
+                }
+            }
+            false
+        })
+    }
+}
+
 /// Synthetic key presses, through whichever tool the session allows: `xdotool` on X11; on Wayland,
-/// which lets no app type into another by itself, `wtype` (wlroots and KDE compositors) or, for
-/// Ctrl+V only, `ydotool` (any, with its daemon running). Without one, callers fall back to the
-/// clipboard.
+/// which lets no app type into another by itself, the desktop's portal (Ctrl+V only, see `portal`),
+/// `wtype` (wlroots and KDE compositors) or, for Ctrl+V only, `ydotool` (any, with its daemon
+/// running). Without one, callers fall back to the clipboard.
 pub mod keys {
     use std::process::{Command, Stdio};
 
-    fn wayland() -> bool {
-        std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
-    }
+    use super::wayland;
 
     /// Runs a tool; its output when it ran and succeeded.
     fn run(program: &str, args: &[&str]) -> Option<String> {
@@ -42,7 +209,8 @@ pub mod keys {
     pub fn paste(window: Option<isize>) -> bool {
         if wayland() {
             // ydotool takes Linux key codes: 29 is left Ctrl, 47 is V.
-            return run("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_some()
+            return super::portal::paste()
+                || run("wtype", &["-M", "ctrl", "-k", "v", "-m", "ctrl"]).is_some()
                 || run("ydotool", &["key", "29:1", "47:1", "47:0", "29:0"]).is_some();
         }
         let window = window.map(|w| w.to_string());
@@ -51,7 +219,7 @@ pub mod keys {
             args.extend(["windowactivate", "--sync", w]);
         }
         args.extend(["key", "--clearmodifiers", "ctrl+v"]);
-        run("xdotool", &args).is_some()
+        run("xdotool", &args).is_some() || super::portal::paste()
     }
 }
 

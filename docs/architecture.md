@@ -25,7 +25,7 @@ crates/ain-core/src/
   capture.rs     screen captures, and saving them as PNG
   popup/         what a shortcut command is; pasting into the app that had the focus
   features/      one module per feature (see below)
-  platform/      helpers several backends share (pactl, synthetic keys, Core Audio…)
+  platform/      helpers several backends share (pactl, synthetic keys…)
 ```
 
 A feature that changes by itself broadcasts an event (`TrackChanged`, `OutputChanged`,
@@ -43,7 +43,6 @@ features/volume/
   mixer.rs    logic every backend shares
   windows.rs  Core Audio
   linux.rs    PipeWire/PulseAudio, through pactl
-  macos.rs    Core Audio
 ```
 
 `open()` picks the backend for the platform it was built for, or returns `None` where there is
@@ -51,15 +50,17 @@ none: the feature then reports "unsupported" (or nothing) instead of failing. Th
 (`Shared::poll`) is plain code tested against a fake backend, so recovering when a device
 disappears is tested on every platform.
 
-| Feature | Windows | Linux | macOS |
-| --- | --- | --- | --- |
-| media | Media transport controls | MPRIS (D-Bus) | Spotify and Music, scripted through `osascript` |
-| volume | Core Audio | PipeWire/PulseAudio (`pactl`) | Core Audio (output devices; macOS has no per-app volume) |
-| privacy | Capability Access Manager | recording streams (`pactl`) and open `/dev/video*` | Core Audio's process list (macOS 14+) and Core Media IO (camera on or off) |
-| dictation | types the text | types it with `xdotool`, `wtype` or `ydotool`, else copies it | types it once Accessibility is allowed, else copies it |
-| tts (read aloud) | copies the selection (Ctrl+C), then puts the clipboard back | reads the primary selection | copies the selection (Cmd+C) once Accessibility is allowed, then puts the clipboard back |
-| paste from the popup | `SendInput` | the same tools | Cmd+V, once Accessibility is allowed |
-| clipboard, stats, capture | all platforms | | |
+| Feature | Windows | Linux |
+| --- | --- | --- |
+| media | Media transport controls | MPRIS (D-Bus) |
+| volume | Core Audio | PipeWire/PulseAudio (`pactl`) |
+| privacy | Capability Access Manager | recording streams (`pactl`) and open `/dev/video*` |
+| dictation | types the text | types it with `xdotool`, `wtype` or `ydotool`, else copies it |
+| tts (read aloud) | copies the selection (Ctrl+C), then puts the clipboard back | reads the primary selection |
+| paste from the popup | `SendInput` | the same tools |
+| clipboard, stats, capture | both platforms | |
+
+AiN targets Windows and Linux (x64) only.
 
 The speech features (dictation, read aloud, conversation) link heavy native libraries; they sit
 behind the core's `speech` cargo feature, on by default.
@@ -93,7 +94,6 @@ only the part where the pill is drawn takes the pointer. How that is done depend
 | Linux, Wayland with layer-shell (KDE, Sway, Hyprland…) | a layer-shell surface on the overlay layer | the surface's input region |
 | Linux, GNOME | GNOME has no layer-shell: the app runs through XWayland there, as an unmanaged X11 window | the X11 input shape |
 | Linux, X11 | an unmanaged window | the X11 input shape |
-| macOS | a pop-up window | not yet: the whole window takes the pointer |
 
 ### Widgets
 
@@ -119,5 +119,5 @@ a widget notifies between beats.
 
 ## Third-party plugins
 
-The web-based plugin API (JavaScript files drawing in the island's page) went away with the web
-frontend. A native plugin API is planned; until then AiN ships its built-in widgets only.
+Suspended: the web-based plugin API (JavaScript files drawing in the island's page) went away with
+the web frontend, and AiN ships its built-in widgets only.

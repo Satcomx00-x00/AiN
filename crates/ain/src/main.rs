@@ -25,6 +25,11 @@ use std::sync::Arc;
 use ain_core::Paths;
 
 fn main() {
+    // `ain --cleanup`: undo what the app registered outside its files, and stop there. Before the
+    // crash log, which would recreate the data folder a purge removes.
+    if let Some(request) = ain_core::cleanup::Request::parse(std::env::args()) {
+        std::process::exit(ain_core::cleanup::run(&request));
+    }
     ain_core::log_panics();
     // AIN_HOME keeps everything under one folder instead of the system's: tests, and trying a
     // build without touching the installed app's settings.

@@ -382,27 +382,3 @@ mod os {
         None
     }
 }
-
-/// macOS, for now, has only what GPUI gives a pop-up window: it floats above other windows and
-/// reports its own hover, but takes the pointer over its whole canvas.
-#[cfg(not(any(windows, target_os = "linux")))]
-mod os {
-    use gpui_kit::{Bounds, Pixels, Window, WindowKind};
-
-    use super::{Pointer, Region, Rule};
-    use crate::geometry::Size;
-
-    pub fn kind() -> WindowKind {
-        WindowKind::PopUp
-    }
-
-    pub fn shape(_: &mut Window, _: Bounds<Pixels>) {}
-
-    pub fn top_inset(_: Option<f32>) -> f32 {
-        0.0
-    }
-
-    pub fn attach(_: &mut Window, _: Size, _: Region, _: Rule) -> Option<async_channel::Receiver<Pointer>> {
-        None
-    }
-}

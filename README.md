@@ -33,7 +33,8 @@ system stats, clipboard history and more, then folds back when you leave.
 
 ### The pill
 
-Folded, the island is a pill showing one widget on each side. You choose which in **Settings → Layout**,
+Folded, the island is a pill showing widgets on each side. You place them by dragging them onto a live
+preview in **Settings → Pill**, where each one's icon and content are set too,
 and its [style and size](#the-island) in **Settings → Appearance**.
 
 <p align="center"><img src="img/pill.png" alt="The folded pill showing the time and CPU load" width="460"></p>
@@ -77,14 +78,16 @@ Global shortcuts work even while the island is folded.
 | Clipboard picker (<kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>) | Screenshot editor (<kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd>) |
 | :---: | :---: |
 | <img src="img/clipboard-picker.png" alt="Searchable clipboard history picker"> | <img src="img/screenshot-editor.png" alt="Screenshot editor with pen, shapes and colour toolbar"> |
+| **Command palette** (<kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>) | **Zones** (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Win</kbd>+<kbd>Z</kbd>, or drag with <kbd>Shift</kbd>) |
+| <img src="img/palette.png" alt="Command palette listing apps, a command and a web search for what was typed"> | <img src="img/zones-picker.png" alt="Zone picker: three numbered zones of a priority grid over the screen"> |
 
 ### Settings
 
 Changes apply immediately and are saved automatically.
 
-| General | Layout |
+| General | Pill |
 | :---: | :---: |
-| <img src="img/settings-general.png" alt="General settings: launch at login, hover delays"> | <img src="img/settings-layout.png" alt="Layout settings: pill slots and tab order"> |
+| <img src="img/settings-general.png" alt="General settings: launch at login, hover delays"> | <img src="img/settings-pill.png" alt="Pill settings: a live preview of the pill to drag widgets onto, and the selected widget's settings"> |
 | **Shortcuts** | **Widgets** |
 | <img src="img/settings-shortcuts.png" alt="Shortcut settings with rebindable keys"> | <img src="img/settings-widgets.png" alt="Per-widget options"> |
 | **Appearance** | |
@@ -98,37 +101,39 @@ Everything below is **built in**: it comes with the app, nothing to install.
 
 ### The island
 
-| Feature | What it does | Windows | macOS | Linux |
-| --- | --- | :---: | :---: | :---: |
-| **The pill** | Sits at the top center of the screen, above other windows and on every workspace | ✅ | ✅ | ✅ X11<br>⚠️ Wayland: pinned to the top on compositors with layer-shell (KDE, Sway, Hyprland…); on GNOME, through XWayland, just below the top bar |
-| **Hover to open** | Unfolds into one tab per widget, folds back when the pointer leaves; the delays are adjustable | ✅ | ⚠️ the island's whole window takes the pointer, not just the pill | ✅ |
-| **Live activities** | Music, a volume change or a dictation widens the pill for a moment, with a bounce | ✅ | ✅ | ✅ |
-| **Notch** | On a MacBook with a notch, the pill wraps around it, with a glance on each side | — | ⚠️ not yet in the native app | — |
-| **Pill styles** | **Pill** (a glance at each end), **Solo** (one glance in the middle), **Stub** (a small tab with one mark), **Sliver** (a thin strip without text), **Hidden** (shows only while the cursor rests at the top center) | ✅ | ⚠️ Hidden stays shown | ⚠️ Hidden stays shown |
-| **Pill sizes** | Low profile (20 px), normal (32 px) or large (44 px), for every style; text, icons and corners ease to the new size live | ✅ | ✅ (a notch keeps its own size) | ✅ |
-| **Startup animations** | Hello, Boing, Sparkle or Typewriter when the island starts, or none; a Play button to preview | ✅ | ✅ | ✅ |
-| **Themes and colors** | 54 themes (AiN, Dracula, Nord, Tokyo Night, Gruvbox, Solarized…), your own pill and accent colors, the pill's width and corner curve | ✅ | ✅ | ✅ |
-| **Layout** | Which widgets show on each side of the pill (the first with something to say wins) and the order of the tabs | ✅ | ✅ | ✅ |
-| **Settings** | A settings window; changes apply at once and are saved automatically | ✅ | ✅ | ✅ |
-| **Tray icon** | Opens the settings, checks for updates, quits the app | ✅ | ✅ | ⚠️ needs a tray that shows StatusNotifier items (GNOME: the AppIndicator extension) |
-| **Launch at login** | Starts the island when you sign in | ✅ | ✅ | ✅ |
+| Feature | What it does | Windows | Linux |
+| --- | --- | :---: | :---: |
+| **The pill** | Sits at the top center of the screen, above other windows and on every workspace | ✅ | ✅ X11<br>⚠️ Wayland: pinned to the top on compositors with layer-shell (KDE, Sway, Hyprland…); on GNOME, through XWayland, just below the top bar |
+| **Hover to open** | Unfolds into one tab per widget, folds back when the pointer leaves; the delays are adjustable | ✅ | ✅ |
+| **Live activities** | Music, a volume change or a dictation widens the pill for a moment, with a bounce | ✅ | ✅ |
+| **Notch** | On a MacBook with a notch, the pill wraps around it, with a glance on each side | — | — |
+| **Pill styles** | **Pill** (a glance at each end), **Solo** (one glance in the middle), **Stub** (a small tab with one mark), **Sliver** (a thin strip without text), **Hidden** (shows only while the cursor rests at the top center) | ✅ | ✅ X11<br>⚠️ Wayland: Hidden stays shown, the compositor doesn't tell where the cursor is |
+| **Pill sizes** | Low profile (20 px), normal (32 px) or large (44 px), for every style; text, icons and corners ease to the new size live | ✅ | ✅ |
+| **Startup animations** | Hello, Boing, Sparkle or Typewriter when the island starts, or none; a Play button to preview; skipped when the system asks for reduced motion | ✅ | ✅ |
+| **Themes and colors** | 54 themes (AiN, Dracula, Nord, Tokyo Night, Gruvbox, Solarized…), your own pill and accent colors, the pill's width and corner curve | ✅ | ✅ |
+| **Pill layout** | Drag widgets onto a live preview of the pill: each side in priority order, one to four side by side, each with its icon or kept while idle, and the order of the tabs | ✅ | ✅ |
+| **Settings** | A settings window; changes apply at once and are saved automatically | ✅ | ✅ |
+| **Tray icon** | Opens the settings, quits the app | ✅ | ⚠️ needs a tray that supports AppIndicator (GNOME: the AppIndicator extension) |
+| **Launch at login** | Starts the island when you sign in | ✅ | ✅ |
 
 ### Widgets
 
 Each widget can show on the pill, in its own tab, or both.
 
-| Widget | What it does | Windows | macOS | Linux |
-| --- | --- | :---: | :---: | :---: |
-| **Clock** | The time on the pill; its tab shows a counter-style clock with the date and week number. 12h, 24h or the system format | ✅ | ✅ | ✅ |
-| **Timer** | A countdown with presets, shown on the pill while it runs; asks for attention when it ends | ✅ | ✅ | ✅ |
-| **Stats** | CPU, memory and network usage, with a live load graph on the pill | ✅ | ✅ | ✅ |
-| **Now playing** | What plays, with its cover art, seek and playback controls | ✅ any app using the system media controls | ⚠️ Spotify and Music only | ✅ MPRIS players (Spotify, Firefox, Chromium, VLC, mpv…) |
-| **Volume** | A mixer for your outputs and apps; pin the ones you want. A pop-up shows on the pill when the volume changes | ✅ outputs and apps, with a level meter | ⚠️ outputs only (macOS has no per-app volume), no level meter | ⚠️ outputs and apps, no level meter |
-| **Mic & camera** | Which apps use the microphone (orange) or the camera (green) right now | ✅ | ⚠️ apps on the mic from macOS 14; for the camera, only that one is in use | ✅ your own apps |
-| **Clipboard** | Your recently copied text, one click to copy it again; kept in memory only, never written to disk | ✅ | ✅ | ✅ |
-| **Dictation** | Speak, and the words are typed where your cursor is. Recognized on your computer by one of 7 models you download once (Parakeet, Whisper, SenseVoice, Moonshine) | ✅ | ⚠️ typing needs Accessibility access | ⚠️ typing needs `xdotool` (X11), `wtype` or `ydotool` (Wayland) |
-| **Read aloud** | Select text in any app, press the shortcut, and it is read out loud. Spoken on your computer by one of 6 voice models you download once (Kokoro, Kitten, Piper in English, French, German and Spanish), with a choice of voice and speed | ✅ | ⚠️ reading the selection needs Accessibility access | ✅ |
-| **Conversation** | Talk with NVIDIA [PersonaPlex](https://github.com/NVIDIA/personaplex), a full-duplex speech-to-speech model: it listens while it speaks, so you can interrupt it. Pick one of its 18 voices and the persona it plays. The model runs on this computer, where the app installs PersonaPlex (with [uv](https://docs.astral.sh/uv/)), starts its server when you talk and stops it once unused (an NVIDIA GPU with 24 GB, or less with CPU offload; a Hugging Face token for its weights), or on a server behind one of your AI providers, which brings its token | ✅ | ✅ | ✅ |
+| Widget | What it does | Windows | Linux |
+| --- | --- | :---: | :---: |
+| **Clock** | The time on the pill; its tab shows a counter-style clock with the date and week number. 12h, 24h or the system format | ✅ | ✅ |
+| **Timer** | A countdown with presets, shown on the pill while it runs; asks for attention when it ends | ✅ | ✅ |
+| **Stats** | CPU, memory and network usage, with a live load graph on the pill | ✅ | ✅ |
+| **Now playing** | What plays, with its cover art, seek and playback controls | ✅ any app using the system media controls | ✅ MPRIS players (Spotify, Firefox, Chromium, VLC, mpv…) |
+| **Volume** | A mixer for your outputs and apps; pin the ones you want. A pop-up shows on the pill when the volume changes | ✅ outputs and apps, with a level meter | ⚠️ outputs and apps, no level meter |
+| **Mic & camera** | Which apps use the microphone (orange) or the camera (green) right now | ✅ | ✅ your own apps |
+| **Clipboard** | Your recently copied text, one click to copy it again; kept in memory only, never written to disk | ✅ | ✅ |
+| **Dictation** | Speak, and the words are typed where your cursor is. Recognized on your computer by one of 7 models you download once (Parakeet, Whisper, SenseVoice, Moonshine) | ✅ | ✅ pasted through the desktop's Remote Desktop portal (asks once), any keyboard layout; or `xdotool`, `wtype`, `ydotool` |
+| **Transcript** | Writes down what your computer plays (a video, a call, a chat app) as it is heard, with the time of each line; copy it in one click. Recognized by dictation's speech model on your computer, or by one of your AI providers | ✅ | ⚠️ PipeWire (the default on Fedora and Ubuntu); nothing to install |
+| **Read aloud** | Select text in any app, press the shortcut, and it is read out loud. Spoken on your computer by one of 6 voice models you download once (Kokoro, Kitten, Piper in English, French, German and Spanish), with a choice of voice and speed | ✅ | ✅ |
+| **Spelling** | Select French or English text in any app, press the shortcut, and its mistakes are corrected in place. On your computer, a small language model you download once (Qwen2.5, 1.5B or 0.5B, run by llama.cpp) fixes spelling and grammar, and the Hunspell dictionaries built into the app take over when it can't; or one of your AI providers' chat models | ✅ | ⚠️ typing needs `xdotool` (X11), `wtype` or `ydotool` (Wayland) |
+| **Conversation** | Talk with NVIDIA [PersonaPlex](https://github.com/NVIDIA/personaplex), a full-duplex speech-to-speech model: it listens while it speaks, so you can interrupt it. Pick one of its 18 voices and the persona it plays. The model runs on this computer, where the app installs PersonaPlex (with [uv](https://docs.astral.sh/uv/)), starts its server when you talk and stops it once unused (an NVIDIA GPU with 24 GB, or less with CPU offload; a Hugging Face token for its weights), or on a server behind one of your AI providers, which brings its token | ✅ | ✅ |
 
 Where typing isn't allowed, dictated text is copied for you to paste (see [permissions](#permissions-and-helper-tools)).
 
@@ -136,21 +141,25 @@ Where typing isn't allowed, dictated text is copied for you to paste (see [permi
 
 Global shortcuts open these even while the island is folded. You can rebind them in **Settings → Shortcuts**.
 
-| Tool | What it does | Windows | macOS | Linux |
-| --- | --- | :---: | :---: | :---: |
-| **Clipboard picker** | Search your clipboard history, pick with the arrows or <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd>, and it is pasted into the app you were in | ✅ | ⚠️ pasting needs Accessibility access | ⚠️ shortcut on X11 only; pasting needs `xdotool`, `wtype` or `ydotool` |
-| **Screenshot editor** | Freezes the screen; select an area, draw on it (pen, marker, rectangle, ellipse, colors, sizes, undo), then copy or save it as a PNG | ✅ | ✅ | ⚠️ shortcut on X11 only |
-| **Dictation** | Starts and stops dictating | ✅ | ✅ | ⚠️ shortcut on X11 only |
-| **Read aloud** | Reads the selected text, or stops reading | ✅ | ✅ | ⚠️ shortcut on X11 only |
-| **Conversation** | Starts or ends a conversation with PersonaPlex | ✅ | ✅ | ⚠️ shortcut on X11 only |
+| Tool | What it does | Windows | Linux |
+| --- | --- | :---: | :---: |
+| **Clipboard picker** | Search your clipboard history, pick with the arrows or <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd>, and it is pasted into the app you were in | ✅ | ⚠️ pasting needs `xdotool`, `wtype` or `ydotool` |
+| **Screenshot editor** | Freezes the screen; select an area, draw on it (pen, marker, rectangle, ellipse, colors, sizes, undo), then copy or save it as a PNG | ✅ | ✅ |
+| **Dictation** | Starts and stops dictating | ✅ | ✅ |
+| **Transcript** | Starts and stops writing down the computer's sound | ✅ | ✅ |
+| **Read aloud** | Reads the selected text, or stops reading | ✅ | ✅ |
+| **Spelling** | Corrects the selected text | ✅ | ✅ |
+| **Conversation** | Starts or ends a conversation with PersonaPlex | ✅ | ✅ |
+| **Command palette** | One search for your apps, files, the app's own commands and system actions (lock, sleep, sign out, restart, shut down, empty the trash), with a calculator; `>` runs a command line in a terminal, `?` searches the web, a typed path browses its folder. What you pick often comes first | ✅ apps from the Start menu (desktop and Store) | ✅ apps from desktop entries (Flatpak and Snap too) |
+| **Zones** | Snap windows into a layout of zones (priority grid, columns, rows, grid, focus) on every screen: drag a window with <kbd>Shift</kbd> held (<kbd>Ctrl</kbd> too to span zones), pick a zone by its number, or send a window to the next or previous zone, on to the next screen | ✅ | ✅ X11<br>⚠️ GNOME on Wayland: with AiN's GNOME Shell helper, installed from **Settings → Zones**, running after you log in again<br>⚠️ other Wayland desktops (KDE, Sway…): not yet, they let no app move another's windows |
 
-On Wayland, Linux gives apps no global shortcuts: the island and its tabs work, the shortcuts don't.
+On Wayland, the shortcuts go through the desktop's shortcuts portal (GNOME 48+, so Fedora 42+; KDE Plasma; Hyprland): the
+desktop asks once to allow them, then keeps them in its own keyboard settings, where you change them. Desktops without it
+(Sway…) run the island and its tabs, not the shortcuts.
 
 ### Plugins
 
-AiN used to load widgets written in JavaScript from a plugins folder and a community store. That API drew in a
-web page, and went away when the app became native. A native plugin API is planned; until then AiN ships its
-built-in widgets only.
+Third-party plugins and the plugin store are suspended for now: the native app ships its built-in widgets only.
 
 ## Shortcuts
 
@@ -159,57 +168,112 @@ built-in widgets only.
 | Clipboard history picker | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> |
 | Annotate a screenshot | <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>S</kbd> |
 | Start or stop dictation | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> |
+| Start or stop transcribing the computer's sound | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>H</kbd> |
+| Command palette | <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> |
+| Snap to a zone | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Win</kbd>+<kbd>Z</kbd> |
+| Move to the next or previous zone | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Win</kbd>+<kbd>→</kbd> / <kbd>←</kbd> |
 | Read the selected text aloud, or stop | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> |
 | Start or end a conversation with PersonaPlex | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>T</kbd> |
 
 You can rebind them all in **Settings → Shortcuts**. On Windows, <kbd>Win</kbd> + a single letter is reserved by the
-OS, so add <kbd>Shift</kbd> or <kbd>Alt</kbd>. On macOS, <kbd>Win</kbd> is <kbd>Cmd</kbd>; on Linux, the Super key.
-On Linux, global shortcuts work on X11 only.
+OS, so add <kbd>Shift</kbd> or <kbd>Alt</kbd>. On Linux, <kbd>Win</kbd> is the Super key.
+On Wayland, the desktop's shortcuts portal binds them, [as above](#shortcut-tools).
 
 ## Install
 
-Download the latest build for your OS from [Releases](https://github.com/Satcomx00-x00/AiN/releases) (x64 only):
+Every build is x64. Pick one way to install:
 
-| OS | Packages |
-| --- | --- |
-| Windows | `.msi`, NSIS `.exe` (per-user install) |
-| Linux | `.deb`, `.rpm`, `.AppImage` |
-| macOS | `.dmg`, `.app` |
+| Way | Windows | Linux |
+| --- | --- | --- |
+| [Releases](https://github.com/Satcomx00-x00/AiN/releases) | NSIS `-setup.exe` (per-user, no admin) | `.deb`, `.rpm`, `.AppImage` |
+| npm / bun ([details](npm/README.md)) | `@satcomx00/ain` | `@satcomx00/ain` (AppImage), or `@satcomx00/ain-fedora43` / `-fedora44` |
+
+```sh
+bun i -g @satcomx00/ain   # or: npm i -g @satcomx00/ain
+ain                       # starts it
+```
+
+Installed from Releases, AiN updates itself; installed with npm or bun, `bun update -g @satcomx00/ain` updates it, and
+`ain uninstall` removes it (add `--purge` to also delete its settings and speech models). Keep a single copy: `ain`
+refuses to start when an installer already put AiN on the machine.
 
 > [!NOTE]
-> The binaries are not signed yet, so Windows SmartScreen and macOS Gatekeeper will show a warning on first launch.
+> The binaries are not signed yet, so Windows SmartScreen will show a warning on first launch
+> of a downloaded installer (npm and bun installs don't get this warning).
+
+### What each install needs
+
+| Install | Needs |
+| --- | --- |
+| Windows (any) | Windows 10 or 11 x64 |
+| `.deb` | Ubuntu 24.04+ or Debian 13+ (built on Ubuntu 24.04), installed with `apt install ./<file>.deb` |
+| `.rpm` | Fedora 40+ or another rpm distro of the same age. `dnf install ./ain-*.rpm` pulls the libraries the app links (ALSA, PipeWire, xkbcommon, Vulkan, fontconfig…) |
+| `.AppImage`, `@satcomx00/ain-linux-x64` | Any distro with glibc 2.39+ (Ubuntu 24.04, Fedora 40, Debian 13 or newer), a Vulkan driver, and FUSE 2 (`libfuse2t64` on Ubuntu/Debian, `fuse-libs` on Fedora) |
+| `@satcomx00/ain-fedora43`, `@satcomx00/ain-fedora44` | That Fedora release. A Workstation install has the libraries the app links; on a minimal one: `sudo dnf install alsa-lib pipewire-libs libxkbcommon-x11 libxcb libwayland-client vulkan-loader fontconfig freetype` |
+| npm / bun (all) | Node.js 18+ or Bun, for the `ain` command |
+
+On Linux, the tray icon needs a tray: GNOME shows it only with the
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/) (on by default on Ubuntu).
+What dictation, the clipboard picker and read aloud need on top is [below](#permissions-and-helper-tools).
 
 > [!IMPORTANT]
 > Up to v0.1.2 the app was called **widget**. AiN installs as a new app: quit the old one, start AiN once (it brings
-> over your settings, plugins, downloaded speech models and launch-at-login choice), then uninstall **widget**.
+> over your settings, downloaded speech models and launch-at-login choice), then uninstall **widget**.
 
 ### Permissions and helper tools
 
-Typing dictated text and pasting from the clipboard picker press keys in another app, which macOS and Linux only
-allow in some conditions. When they can't, the text stays on the clipboard for you to paste. Read aloud copies the
-selection on Windows and macOS (then puts back the text you had copied); on Linux it reads the primary selection,
+Typing dictated text and pasting from the clipboard picker press keys in another app, which Linux only allows in
+some conditions. When they can't, the text stays on the clipboard for you to paste. Read aloud and spelling copy the
+selection on Windows (then puts back the text you had copied); on Linux it reads the primary selection,
 with no keys pressed.
 
 | OS | What it needs |
 | --- | --- |
-| macOS | Allow AiN under **System Settings → Privacy & Security → Accessibility** (macOS asks the first time). Now playing asks once to control Spotify or Music, and dictation to use the microphone. |
-| Linux, X11 | [`xdotool`](https://github.com/jordansissel/xdotool) |
-| Linux, Wayland | [`wtype`](https://github.com/atx/wtype) (wlroots compositors, KDE), or [`ydotool`](https://github.com/ReimuNotMoe/ydotool) with its daemon running and its socket open to you (any compositor, GNOME included; Fedora's `ydotool.service` keeps its socket root-only in `/tmp`, where the client doesn't look: run `ydotoold --socket-path=$XDG_RUNTIME_DIR/.ydotool_socket --socket-own=$(id -u):$(id -g)` instead) |
+| Linux | Dictation pastes its text (so AZERTY and other layouts come out right) by pressing Ctrl+V through the desktop's Remote Desktop portal (GNOME, KDE): nothing to install, the desktop asks once and remembers. Pick **Typing keys** in Dictation's settings to type instead. |
+| Linux, X11 | [`xdotool`](https://github.com/jordansissel/xdotool) (else the portal) |
+| Linux, Wayland | The portal, [`wtype`](https://github.com/atx/wtype) (wlroots compositors, KDE), or [`ydotool`](https://github.com/ReimuNotMoe/ydotool) with its daemon running and its socket open to you (any compositor, GNOME included; Fedora's `ydotool.service` keeps its socket root-only in `/tmp`, where the client doesn't look: run `ydotoold --socket-path=$XDG_RUNTIME_DIR/.ydotool_socket --socket-own=$(id -u):$(id -g)` instead) |
+
+## Closed networks and offline machines
+
+See [docs/offline.md](docs/offline.md): servers with a self-signed or internal certificate, and models without internet.
 
 ## Development
 
-AiN is a native Rust app drawn with [GPUI](https://www.gpui.rs/) through [GPUI Kit](https://gpui-kit.com/).
+AiN is a native Rust app drawn with [GPUI](https://www.gpui.rs/) through [GPUI Kit](https://gpui-kit.com/), in a Cargo
+workspace at the repository root.
 
-Requirements: Rust (the version in `rust-toolchain.toml`, which `rustup` installs by itself), CMake (libopus is
-built from source), and on Linux the system libraries in `.github/scripts/linux-deps.sh` (Debian/Ubuntu) or
-`.github/scripts/fedora-deps.sh` (Fedora).
+Requirements: Rust (the version and components in `rust-toolchain.toml`, which `rustup` installs by itself), CMake and
+a C++ compiler (libopus and llama.cpp are built from source), clang (for the bindings to llama.cpp), and on Linux the
+system libraries in `.github/scripts/linux-deps.sh` (Debian/Ubuntu) or `.github/scripts/fedora-deps.sh` (Fedora).
+[Bun](https://bun.sh) 1.3+ is only for the repository's tooling: commitlint, the VM tests, the npm packages.
+
+On Fedora, the system libraries to build the app are:
 
 ```sh
-cargo run -p ain                                    # run the app
+sudo dnf install gcc-c++ cmake pkgconf-pkg-config clang clang-devel openssl-devel \
+    alsa-lib-devel dbus-devel pipewire-devel wayland-devel mesa-libgbm-devel mesa-libEGL-devel \
+    libxcb-devel libXrandr-devel libX11-devel libX11-xcb libxkbcommon-devel libxkbcommon-x11-devel \
+    fontconfig-devel freetype-devel vulkan-loader-devel file patchelf
+```
+
+`fedora-deps.sh` installs these plus what CI needs to package the `.rpm` and launch-check it (`rpm-build`, Xvfb, …);
+keep the two in step.
+
+The build needs no network beyond the crate registry (crates.io): sherpa-onnx's prebuilt libraries for Linux x64 are
+in the repository, in `vendor/sherpa-onnx`, where its build script reads them (`SHERPA_ONNX_ARCHIVE_DIR` in
+`.cargo/config.toml`). Windows' archive is over GitHub's 100 MB file limit: put it in that folder before building
+(`bun scripts/sherpa-onnx-windows.ts`, or `.github/scripts/sherpa-onnx-windows.sh` from Git Bash, fetches it and checks
+it against `SHA256SUMS`; `make` does it for you).
+
+```sh
+cargo run -p ain                                    # run the app (or: make)
 cargo test --workspace                              # every test
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+cargo packager --release                            # installers, from crates/ain (needs cargo-packager)
 ```
+
+`make` wraps these (`make run`, `make release`, `make test`, `make check`): see the [`Makefile`](Makefile).
 
 To try a build beside an installed AiN without touching its settings:
 
@@ -219,19 +283,23 @@ To try a build beside an installed AiN without touching its settings:
 | `AIN_ISLAND_TOP=<px>` | Puts the island that much lower on the screen |
 | `AIN_TRY_COMMAND=<id>` | Runs a shortcut command (e.g. `clipboard.history`) two seconds after start |
 
-The Git hooks ([prek](https://prek.j178.dev): `prek install --prepare-hooks`) format on commit, and lint and test on
-push; commit messages follow [Conventional Commits](https://www.conventionalcommits.org) (checked by commitlint:
-`bun install` once at the root).
+The whole test strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43 and 44, all x64), is in
+[docs/testing.md](docs/testing.md).
 
 How the code is organized, and how to add a feature: [docs/architecture.md](docs/architecture.md).
+Every built-in URL and folder can be overridden by an `AIN_*` environment variable: [docs/configuration.md](docs/configuration.md).
 
 ## Project layout
 
 | Path | Content |
 | --- | --- |
-| `crates/ain-core/` | What AiN does without a window: each feature's OS backends (`windows.rs`, `linux.rs`, `macos.rs`), settings, secrets, AI providers, screen captures, updates |
-| `crates/ain/` | The app: the island and its window on each platform, the widgets, the Settings window, the tray icon and global shortcuts |
+| `crates/ain-core/` | What AiN does without a window: each feature with one backend per OS (`windows.rs`, `linux.rs`), settings, secrets, AI providers, screen captures, updates |
+| `crates/ain/` | The app: the island and its window on each platform, the widgets, the Settings window, the tray icon and global shortcuts; packaging metadata in its `Cargo.toml` |
+| `vendor/sherpa-onnx/` | sherpa-onnx's prebuilt static libraries, as published upstream, with their `SHA256SUMS` |
+| `npm/` | The npm packages (`@satcomx00/ain` and one per platform), built from a release's binaries: [docs/npm.md](docs/npm.md) |
 | `vmtest/` | The app on real Fedora desktops, in Proxmox VMs (see its README) |
+| `scripts/` | Helpers: the commit-msg hook's linter, fetching sherpa-onnx's Windows archive, building the PersonaPlex wheel |
+| `package.json` (`ain-tools`) | Repository tooling only: commitlint and the VM test runner |
 | `cliff.toml` | [git-cliff](https://git-cliff.org) changelog configuration |
 | `.github/workflows/` | CI and release pipelines |
 
@@ -247,6 +315,7 @@ They are linted in CI, and for pull requests the title is linted too, since it b
 
 ```sh
 prek install --prepare-hooks
+bun install        # commitlint, for the commit-msg hook
 ```
 
 Hooks only run where the change is, and keep the slow ones for `git push`:
@@ -268,22 +337,29 @@ To skip one hook once: `PREK_SKIP=cargo-test git push`. Configuration: [`prek.to
 Every push to `main` and every pull request runs:
 
 - commit message linting (commitlint) and the repository's hooks (prek)
-- `rustfmt`, then `clippy -D warnings` and `cargo test` with coverage on Linux, Windows and macOS (x64)
-- the tests again on Fedora 44, in a container, against its own libraries, and the app launched there
-- the packaged app installed and launched on Windows (NSIS installer) and macOS (`.app`), and an AppImage built,
-  uploaded as a workflow artifact and launched on a virtual display: each must start, show its window and keep
-  running (`.github/scripts/launch-check*`)
+- `rustfmt`, then `clippy -D warnings` and `cargo test` with coverage on Linux and Windows (x64)
+- the tests again on Fedora 43 and 44, in containers, against their own libraries; the `.rpm` built, installed with
+  `dnf` and the installed app launched there
+- the packaged app installed and launched on Windows (NSIS installer), and an AppImage built, uploaded as a workflow
+  artifact and launched on a virtual display: each must start, show its window and keep running
+  (`.github/scripts/launch-check*`)
+- the npm packages built from stand-in binaries, installed from their tarballs and run
+- the checker of the update manifest, against signed fixtures
 
 The whole strategy is in [docs/testing.md](docs/testing.md).
 
-Releases are continuous: every green CI run on `main` (a merged pull request, a push) can cut one.
+Releases are continuous: every green CI run on `main` (a merged pull request, a push) can cut one. Pull requests
+never release: only CI runs of pushes to this repository's `main` are considered.
 
 1. git-cliff reads the Conventional Commits since the last tag. Only `feat`, `fix`, `perf` and breaking changes
    (`feat!:`, `BREAKING CHANGE:`) release; `docs`, `ci`, `chore`, `refactor`, `test`… wait for the next one.
 2. It derives the bump (pre-1.0: a feature or a breaking change bumps the minor, anything else the patch), updates
-   `package.json`, `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and pushes the tag.
-3. The app is built for Windows, Linux and macOS (x64).
-4. The release is published with the changelog section as its notes.
+   the workspace version in `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, commits `chore(release): vX.Y.Z` and pushes
+   the tag.
+3. The app is built and packaged for Windows and Linux (x64) with `cargo packager` (plus an `.rpm`), each installer
+   signed for the updater.
+4. The release is published with the changelog section as its notes and its update manifest (`latest.json`, see
+   [docs/updates.md](docs/updates.md)); then, when npm publishing is on, the npm packages ([docs/npm.md](docs/npm.md)).
 
 Commits merged while CI runs are released together, by the run of the newest one. To release anyway, or to pick
 the bump (`major` for 1.0.0), use **Actions → Release → Run workflow** on `main`: CI then runs first, as a gate.

@@ -5,8 +5,9 @@
 //
 //   bun build.ts <version> <binaries> <out>
 //
-// <binaries>/<platform>/ holds what release.yml staged for that platform (see `PLATFORMS`); missing
-// platforms are skipped. Writes <out>/<package>/ for each package and prints their folders, the
+// <binaries>/<platform>/ holds what release.yml staged for that platform (see `PLATFORMS`): the AppImage
+// `cargo packager` made, or the plain `ain` executable with the resources it looks for beside it
+// (crates/ain/resources). The whole folder goes into the package. Missing platforms are skipped. Writes <out>/<package>/ for each package and prints their folders, the
 // main package last: publish them in that order, so it never points at a version that isn't out.
 import { access, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,7 +30,7 @@ const fedora = (release: number): Platform => ({
   cpu: "x64",
   executable: async () => "ain",
   automatic: false,
-  description: `AiN for Fedora ${release} x64, using the system's WebKitGTK (see the README for the dnf line).`,
+  description: `AiN for Fedora ${release} x64, built against the system's libraries (see the README for the dnf line).`,
 });
 
 const PLATFORMS = {
@@ -40,7 +41,7 @@ const PLATFORMS = {
     automatic: true,
     description: "AiN for Windows x64.",
   },
-  // The AppImage carries WebKitGTK and the rest: it runs on any distro.
+  // The AppImage carries the libraries the app links: it runs on any distro.
   "linux-x64": {
     os: "linux",
     cpu: "x64",

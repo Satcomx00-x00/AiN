@@ -1,7 +1,7 @@
 //! Audio shaping for the recognizer: mono 16 kHz, decoded in bounded chunks while the user talks.
 //! Same approach as Orca's offline dictation.
 
-pub use crate::features::audio::{level, resample};
+pub use crate::common::audio::{level, resample};
 
 /// The rate Parakeet expects.
 pub const RATE: u32 = 16_000;

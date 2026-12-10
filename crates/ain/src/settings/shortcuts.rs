@@ -164,7 +164,7 @@ impl Shortcuts {
         let keys = if recording {
             div().text_xs().text_color(muted).child("Esc to cancel, Backspace to turn off").into_any_element()
         } else if let Some(shortcut) = &current {
-            h_flex().gap_1().children(keycaps(shortcut, cfg!(target_os = "macos")).into_iter().map(Kbd::label)).into_any_element()
+            h_flex().gap_1().children(keycaps(shortcut).into_iter().map(Kbd::label)).into_any_element()
         } else {
             div().text_sm().text_color(muted).child("Off").into_any_element()
         };
@@ -277,6 +277,6 @@ mod tests {
     #[test]
     fn recorded_shortcuts_show_as_keycaps() {
         let shortcut = from_key(held(false, false, true, true), "b").unwrap();
-        assert_eq!(keycaps(&shortcut, false), ["Shift", "Win", "B"]);
+        assert_eq!(keycaps(&shortcut), ["Shift", "Win", "B"]);
     }
 }

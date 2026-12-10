@@ -17,7 +17,7 @@ use crate::{Core, Error, Event, Res};
 
 const FILE: &str = "settings.json";
 /// The name launching at login is registered under.
-const APP_NAME: &str = "AiN";
+pub(crate) const APP_NAME: &str = "AiN";
 
 /// The settings, as saved; sent to every listener after each save.
 #[derive(Debug, Clone)]
@@ -58,6 +58,19 @@ pub fn option<'a>(settings: &'a Value, feature: &str, key: &str) -> Option<&'a V
 pub fn set(core: &Core, value: Value) -> Res<()> {
     let store = core.state::<Store>()?;
     let _guard = store.lock.lock().unwrap_or_else(|e| e.into_inner());
+    write(&store.path, &value)?;
+    crate::net::follow(&value);
+    SettingsChanged(value).emit(core);
+    Ok(())
+}
+
+/// Changes the saved settings from a feature's backend (the cockpit remembering "always allow"),
+/// then tells every listener, as a save from Settings does.
+pub fn update(core: &Core, change: impl FnOnce(&mut Value)) -> Res<()> {
+    let store = core.try_state::<Store>().ok_or(Error::WorkerGone)?;
+    let _guard = store.lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut value = read(&store.path);
+    change(&mut value);
     write(&store.path, &value)?;
     SettingsChanged(value).emit(core);
     Ok(())
@@ -100,17 +113,22 @@ pub fn play_greeting(core: &Core, id: String) -> Res<()> {
     Ok(())
 }
 
-/// This app's launch-at-login entry: the registry's Run key on Windows, a launch agent on macOS,
-/// an autostart desktop file on Linux.
+/// Asks the island to show a sample notification: the Test button in Settings → Notifications.
+#[derive(Debug, Clone)]
+pub struct TestNotification;
+impl Event for TestNotification {}
+
+/// Shows a sample notification on the island, as the notification settings have it.
+pub fn test_notification(core: &Core) {
+    TestNotification.emit(core);
+}
+
+/// This app's launch-at-login entry: the registry's Run key on Windows, an autostart desktop file
+/// on Linux.
 pub fn launcher() -> Res<auto_launch::AutoLaunch> {
     let failed = |e: &dyn std::fmt::Display| Error::msg(format!("launch at login: {e}"));
     let exe = std::env::current_exe()?;
-    auto_launch::AutoLaunchBuilder::new()
-        .set_app_name(APP_NAME)
-        .set_app_path(&exe.display().to_string())
-        .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
-        .build()
-        .map_err(|e| failed(&e))
+    auto_launch::AutoLaunchBuilder::new().set_app_name(APP_NAME).set_app_path(&exe.display().to_string()).build().map_err(|e| failed(&e))
 }
 
 pub fn autostart() -> Res<bool> {
@@ -125,7 +143,9 @@ pub fn set_autostart(enabled: bool) -> Res<()> {
 
 /// Starts keeping the settings, in the app's config folder.
 pub fn init(core: &Core) {
-    core.manage(Store { path: core.paths().config.join(FILE), lock: Mutex::new(()) });
+    let path = core.paths().config.join(FILE);
+    crate::net::follow(&read(&path));
+    core.manage(Store { path, lock: Mutex::new(()) });
 }
 
 #[cfg(test)]

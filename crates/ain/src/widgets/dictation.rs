@@ -113,7 +113,7 @@ pub(super) const SHOW_PROBLEM_MS: u64 = 5000;
 /// The pill's tint while the microphone listens.
 const LISTENING: u32 = 0xff453a;
 /// The modifier for copy and paste, as people call it on this system.
-const PRIMARY_KEY: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+const PRIMARY_KEY: &str = "Ctrl";
 
 /// Unix time in milliseconds: when a phase began, to be compared with a glance's `now`.
 pub(super) fn now_ms() -> u64 {

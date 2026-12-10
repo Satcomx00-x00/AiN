@@ -32,3 +32,6 @@ RELEASE_NOTES.md
 # VM tests: staged builds, vendored crates, downloads; and each run's results
 vmtest/.cache/
 vmtest/results/
+
+# sherpa-onnx's Windows libraries, fetched there (scripts/sherpa-onnx-windows.ts): over GitHub's file limit, never committed
+vendor/sherpa-onnx/*-win-*.tar.bz2

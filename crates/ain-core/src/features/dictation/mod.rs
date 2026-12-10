@@ -6,15 +6,10 @@
 //!
 //! A worker thread owns the microphone stream. While listening it feeds 16 kHz audio to a
 //! decoder thread in 30 s chunks, so long dictations are mostly transcribed by the time they end.
-//! The text is then typed at the cursor (`windows.rs`; on macOS and Linux, the platform's key
-//! helpers), or put on the clipboard when the system won't let us type: macOS until the user allows
-//! Accessibility access, Wayland without `wtype` or `ydotool`, X11 without `xdotool`.
+//! The text is then typed at the cursor, or pasted (by default on Linux, the "typing" option), or
+//! put on the clipboard when the system won't let us type (`common/delivery`).
 
-mod chunk;
 mod engine;
-mod model;
-#[cfg(windows)]
-mod windows;
 
 use std::{
     sync::{Arc, atomic::AtomicU64},
@@ -24,11 +19,14 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{
+pub use crate::common::delivery::Delivery;
+use crate::common::{
+    delivery::deliver,
     live::Live,
     lock,
     microphone::{self, Microphone},
     models::{ModelInfo, ModelStore},
+    speech::{self, SpeechModels, model},
     worker::Worker,
 };
 use crate::{
@@ -45,21 +43,6 @@ const TICK: Duration = Duration::from_millis(50);
 const MAX_SECONDS: f32 = 300.0;
 /// The model takes about 1 GB of memory; it is let go after this long unused.
 const KEEP_WARM: Duration = Duration::from_secs(10 * 60);
-
-/// The microphone the settings pick, or `None` for the system's default one.
-pub fn chosen_microphone(settings: &Value) -> Option<String> {
-    settings::option(settings, FEATURE, "microphone").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
-}
-
-/// How the text reached the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Delivery {
-    /// Typed at the cursor.
-    Typed,
-    /// Put on the clipboard, to paste.
-    Copied,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
@@ -106,7 +89,7 @@ pub enum Command {
 struct Shared {
     phase: Live<Phase>,
     /// The chosen speech model, its download, and the loaded recognizer.
-    models: Arc<ModelStore<model::Model, sherpa_onnx::OfflineRecognizer>>,
+    models: Arc<SpeechModels>,
     /// Bumped by every start and cancel, so a stale decoder's result is thrown away.
     session: AtomicU64,
 }
@@ -126,54 +109,9 @@ pub struct Dictation {
     worker: Worker<Command>,
 }
 
-/// Types `text` where the cursor is; false where the system doesn't let us.
-fn type_text(text: &str) -> bool {
-    #[cfg(windows)]
-    {
-        windows::type_text(text);
-        true
-    }
-    #[cfg(target_os = "macos")]
-    return crate::platform::macos::keys::type_text(text);
-    #[cfg(target_os = "linux")]
-    return crate::platform::linux::keys::type_text(text);
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = text;
-        false
-    }
-}
-
-/// Hands the recognized text over: typed at the cursor where the OS allows it, else copied, and
-/// pasted where only a paste key can be pressed.
-fn deliver(app: &Core, text: &str) -> Delivery {
-    if type_text(text) {
-        return Delivery::Typed;
-    }
-    let copied = match app.try_state::<super::clipboard::Clipboard>().map(|c| c.copy(text.to_string())) {
-        Some(Ok(())) => true,
-        Some(Err(e)) => {
-            eprintln!("island: dictation: couldn't copy the text: {e}");
-            false
-        }
-        None => false,
-    };
-    if copied && paste_copied() {
-        return Delivery::Typed;
-    }
-    Delivery::Copied
-}
-
-/// Presses the paste key where typing isn't possible but that is (ydotool on GNOME).
-fn paste_copied() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        // Lets the compositor see the new clipboard before the target app asks for it.
-        std::thread::sleep(Duration::from_millis(80));
-        crate::platform::linux::keys::paste(None)
-    }
-    #[cfg(not(target_os = "linux"))]
-    false
+/// Whether the text is pasted rather than typed key by key (the "typing" option).
+pub fn pastes(settings: &Value) -> bool {
+    crate::common::delivery::pastes(settings, FEATURE)
 }
 
 /// The speech models on offer, the default first: what the "model" option stores for each, and
@@ -245,14 +183,16 @@ fn on_shortcut(app: &Core, action: &popup::Action) {
 }
 
 fn spawn(app: Core, shared: Arc<Shared>) -> std::io::Result<Worker<Command>> {
-    super::worker::spawn("dictation", TICK, engine::Mic::default, move |mic, command| mic.step(&app, &shared, command))
+    crate::common::worker::spawn("dictation", TICK, engine::Mic::default, move |mic, command| mic.step(&app, &shared, command))
 }
 
 pub fn init(core: &Core) -> std::io::Result<Arc<Dictation>> {
     let default_dir = core.paths().data.join("models");
     let emit = |core: &Core, info| ModelChanged(info).emit(core);
-    let models = Arc::new(ModelStore::new(FEATURE, model::MODELS, &settings::current(core), default_dir, emit, engine::load));
+    let models = Arc::new(ModelStore::new(FEATURE, model::MODELS, &settings::current(core), default_dir, emit, speech::load));
     models.preload();
+    // The other speech features (transcript) run on the same store: `speech::models`.
+    core.manage::<SpeechModels>(Arc::clone(&models));
     let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), models, session: AtomicU64::new(0) });
     let worker = spawn(core.clone(), Arc::clone(&shared))?;
     let (handle, followed) = (core.clone(), Arc::clone(&shared));
@@ -290,9 +230,9 @@ mod tests {
     #[test]
     fn reads_the_chosen_microphone() {
         let with = |id: &str| serde_json::json!({ "options": { "dictation": { "microphone": id } } });
-        assert_eq!(chosen_microphone(&with("wasapi:{0.0.1}")).as_deref(), Some("wasapi:{0.0.1}"));
-        assert_eq!(chosen_microphone(&with("")), None, "empty means the system's default");
-        assert_eq!(chosen_microphone(&serde_json::json!({})), None);
+        assert_eq!(microphone::chosen(&with("wasapi:{0.0.1}")).as_deref(), Some("wasapi:{0.0.1}"));
+        assert_eq!(microphone::chosen(&with("")), None, "empty means the system's default");
+        assert_eq!(microphone::chosen(&serde_json::json!({})), None);
     }
 
     #[test]

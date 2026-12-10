@@ -15,28 +15,6 @@ pub mod stats;
 pub mod tts;
 pub mod volume;
 
-#[cfg(feature = "speech")]
-mod audio;
-#[cfg(feature = "speech")]
-mod download;
-mod live;
-#[cfg(feature = "speech")]
-mod microphone;
-#[cfg(feature = "speech")]
-mod models;
-#[cfg(feature = "speech")]
-mod speakers;
-mod worker;
-
 /// A speech feature's chosen model and how far its download is, as its `ModelChanged` event carries them.
 #[cfg(feature = "speech")]
-pub use self::{download::Status, models::ModelInfo};
-
-#[cfg(feature = "speech")]
-use std::sync::{Mutex, MutexGuard};
-
-/// A poisoned lock still holds usable audio or state: carry on with it.
-#[cfg(feature = "speech")]
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
+pub use crate::common::{download::Status, models::ModelInfo};

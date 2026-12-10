@@ -20,8 +20,8 @@ use std::{
 
 use serde::Serialize;
 
-use super::super::{download, live::Live, lock};
-use crate::platform;
+use crate::common::{download, live::Live, lock};
+use crate::{config, platform};
 
 /// NVIDIA's package, bundled with the app as a wheel (made by `scripts/personaplex-wheel.py`), so
 /// installing it clones nothing; only its dependencies come from PyPI.
@@ -31,10 +31,20 @@ pub const WHEEL: &str = "moshi_personaplex-0.1.0-py3-none-any.whl";
 const PACKAGE: &str =
     "moshi-personaplex @ git+https://github.com/NVIDIA/personaplex.git@3428dfd95309a7f3c84fd93259ded0f810d1ff91#subdirectory=moshi";
 /// PyTorch built for NVIDIA GPUs (CUDA 12.4), at the newest version the package allows (< 2.5),
-/// installed before it from PyTorch's own index: PyPI's is built for the CPU alone on Windows. macOS
-/// has no CUDA, so PyPI's is all there is.
+/// installed before it from PyTorch's own index: PyPI's is built for the CPU alone on Windows.
 const TORCH: &str = "torch==2.4.1";
-const TORCH_INDEX: Option<&str> = if cfg!(target_os = "macos") { None } else { Some("https://download.pytorch.org/whl/cu124") };
+/// Points huggingface_hub at [`config::HF_URL`] when overridden; else leaves the user's own `HF_ENDPOINT` be.
+fn hf_endpoint(command: &mut Command) {
+    if let Some(url) = config::HF_URL.set() {
+        command.env("HF_ENDPOINT", url.trim_end_matches('/'));
+    }
+}
+
+/// PyTorch's index: [`config::TORCH_INDEX_URL`].
+fn torch_index() -> String {
+    let index = config::TORCH_INDEX_URL;
+    index.set().unwrap_or_else(|| index.default.into())
+}
 /// What `--cpu-offload` needs besides.
 const EXTRAS: &[&str] = &["accelerate"];
 /// The Python its pinned torch supports; uv fetches it when the computer has none.
@@ -187,7 +197,7 @@ fn find_uv() -> Option<PathBuf> {
 /// What an install records: the package, and the PyTorch build under it. An install made otherwise
 /// (an older package, or PyTorch for the CPU alone) is redone.
 fn build() -> String {
-    format!("{PACKAGE}\n{TORCH} from {}", TORCH_INDEX.unwrap_or("PyPI"))
+    format!("{PACKAGE}\n{TORCH} from {}", torch_index())
 }
 
 /// A Python that can make PersonaPlex's environment when uv is missing: how to start it, and its
@@ -376,10 +386,11 @@ fn install(place: &Place, wheel: &Path, cancel: &AtomicBool, report: &mut dyn Fn
             let mut venv = Command::new(&uv);
             venv.args(["venv", "--python", PYTHON]).arg(place.venv());
             run(venv, "uv", "Making its Python environment…", cancel, report)?;
-            if let Some(index) = TORCH_INDEX {
+            {
+                let index = torch_index();
                 report("Installing PyTorch for NVIDIA GPUs (about 2.5 GB)…");
                 let mut torch = Command::new(&uv);
-                torch.args(["pip", "install", "--python"]).arg(place.python()).args([TORCH, "--index-url", index]);
+                torch.args(["pip", "install", "--python"]).arg(place.python()).args([TORCH, "--index-url", &index]);
                 run(torch, "uv", "Installing PyTorch for NVIDIA GPUs (about 2.5 GB)…", cancel, report)?;
             }
             let mut pip = Command::new(&uv);
@@ -391,11 +402,12 @@ fn install(place: &Place, wheel: &Path, cancel: &AtomicBool, report: &mut dyn Fn
             let mut venv = python.command();
             venv.args(["-m", "venv"]).arg(place.venv());
             run(venv, "Python", "Making its Python environment…", cancel, report)?;
-            if let Some(index) = TORCH_INDEX {
+            {
+                let index = torch_index();
                 report("Installing PyTorch for NVIDIA GPUs (about 2.5 GB)…");
                 let mut torch = Command::new(place.python());
                 torch
-                    .args(["-m", "pip", "install", "--disable-pip-version-check", TORCH, "--index-url", index])
+                    .args(["-m", "pip", "install", "--disable-pip-version-check", TORCH, "--index-url", &index])
                     .env("PYTHONUNBUFFERED", "1");
                 run(torch, "pip", "Installing PyTorch for NVIDIA GPUs (about 2.5 GB)…", cancel, report)?;
             }
@@ -429,6 +441,7 @@ fn fetch_weights(place: &Place, token: Option<&str>, cancel: &AtomicBool, report
     fetch.args(["-c", FETCH, REPO]).args(FILES).env("HF_HOME", place.hf()).env("HF_TOKEN", token).env("PYTHONUNBUFFERED", "1");
     // Without links (Windows without developer mode), the cache only copies: nothing to warn about.
     fetch.env("HF_HUB_DISABLE_SYMLINKS_WARNING", "1");
+    hf_endpoint(&mut fetch);
     run(fetch, "the download", "Downloading the model…", cancel, report)?;
     if place.downloaded() { Ok(()) } else { Err("the download ended without every file.".into()) }
 }
@@ -497,6 +510,7 @@ impl Server {
             command.arg("--cpu-offload");
         }
         command.env("HF_HOME", place.hf()).env("PYTHONUNBUFFERED", "1");
+        hf_endpoint(&mut command);
         if let Some(token) = &launch.token {
             command.env("HF_TOKEN", token);
         }

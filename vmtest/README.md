@@ -59,12 +59,13 @@ A direct target is a desktop that already exists, so its preparation is not in t
 dev desktop is set up once, as root:
 
 ```sh
-# The tools the tests drive the desktop with, and the build's system libraries.
-dnf install -y ydotool xdotool python3-gobject gcc webkit2gtk4.1-devel gtk3-devel \
-  gtk-layer-shell-devel libayatana-appindicator-gtk3-devel librsvg2-devel openssl-devel \
-  alsa-lib-devel libxdo-devel dbus-devel pipewire-devel wayland-devel \
-  mesa-libgbm-devel mesa-libEGL-devel libxcb-devel libXrandr-devel gcc-c++ cmake \
-  pkgconf-pkg-config clang clang-devel file patchelf pulseaudio-utils
+# The tools the tests drive the desktop with, and the build's system libraries (those of
+# .github/scripts/fedora-deps.sh).
+dnf install -y ydotool xdotool python3-gobject pulseaudio-utils gcc gcc-c++ cmake \
+  pkgconf-pkg-config clang clang-devel file patchelf openssl-devel alsa-lib-devel dbus-devel \
+  pipewire-devel wayland-devel mesa-libgbm-devel mesa-libEGL-devel libxcb-devel libXrandr-devel \
+  libX11-devel libX11-xcb libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel \
+  freetype-devel vulkan-loader-devel mesa-vulkan-drivers
 
 # A GNOME session on seat0 without a greeter in the way.
 cat >/etc/gdm/custom.conf <<'EOF'
@@ -121,13 +122,12 @@ the scripts fall back to ydotool's relative moves.
 
 ## The settings the tests drive
 
-Before each target, the runner generates `guest/settings.test.json` from the source under test:
-the app's defaults, `general.greeting` set to `"none"`, and the tab order in `TABS`
-(media, clock, timer, volume, clipboard, stats, privacy, dictation, tts, persona, …). `start_app`
-copies it after wiping the app's folders, so every test drives the same layout. The startup
-animation is off because the island attaches its pointer listeners after the animation's promise;
-on a software-rendered VM that promise can stall (WebKit pauses the animation while the window has
-no focus), and the pill is drawn but inert. The animation has its own frontend tests.
+Before each target, the runner writes `guest/settings.test.json` (`TEST_SETTINGS` in
+[lib/deliver.ts](lib/deliver.ts)): `general.greeting` set to `"none"`, the default glance spots,
+and the tab order in `TABS` (media, clock, timer, volume, clipboard, stats, privacy, dictation,
+tts, persona, …); the app fills in its defaults for the rest. `start_app` copies it after wiping
+the app's folders, so every test drives the same layout. The startup animation is off so the
+island is interactive from the first second; it has its own unit tests.
 
 The **GlobalShortcuts grant** is seeded before each start from `guest/shortcuts.dconf`, the
 defaults the build binds. The portal then binds them without showing its "Add Keyboard Shortcuts"
@@ -174,17 +174,21 @@ The VMs have no internet, so everything comes from this machine, cached in `vmte
    with `cargo build --release -p ain`.
 2. **Crates**: `cargo vendor` once per `Cargo.lock`; each guest is sent only the crates it lacks.
 3. **Tools**: CMake (for libopus) from Kitware, checked against its SHA-256. sherpa-onnx's
-   libraries come with the source (`src-tauri/vendor/sherpa-onnx`): the build downloads nothing.
+   libraries come with the source (`vendor/sherpa-onnx`): the build downloads nothing.
 
 The guest builds in its own target folder (`~/vmtest/target`), kept between runs. Rust and the
 system libraries are the template's: a revision needing a newer toolchain (`rust-toolchain.toml`)
 or other libraries (`.github/scripts/fedora-deps.sh`) needs new templates.
 
 > [!IMPORTANT]
-> The templates were prepared for the Tauri app. The native app needs Rust 1.100 or later and
-> GPUI's libraries (`libxkbcommon-x11-devel`, `vulkan-loader-devel`, `fontconfig-devel`…) in them,
-> and the tests' helpers in `guest/lib.sh` (how the island's window is found and measured, the
-> tabs' positions) still describe the old windows: both need updating before a run means anything.
+> The templates were prepared for the Tauri app. The native app needs the toolchain of
+> `rust-toolchain.toml` and GPUI's libraries (`libxkbcommon-x11-devel`, `vulkan-loader-devel`,
+> `fontconfig-devel`…) in them. The guest scripts (`guest/lib.sh`, `guest/tests/`) are still the
+> ones written against the Tauri app's windows: how the island is told from the app's other
+> windows (by their titles), the tabs' and the gear's positions (`TAB_X`, `TAB_DX10`, `BAR_Y`,
+> `GEAR_FROM_RIGHT`), the waits written for a web view, the process counts that expected WebKit's
+> helpers. Paths and the build are native; those measurements must be redone on a VM before a run
+> means anything.
 
 ## The desktop
 
@@ -217,7 +221,7 @@ fold_island
 - `check ID WHAT CONDITION DETAIL`: PASS or FAIL; DETAIL says what was seen.
 - `look ID WHAT SHOT`: a result only a screenshot shows; listed in the summary to check.
 - `metric ID NAME VALUE`: a number for the summary's Metrics table.
-- `wait_for SECONDS CONDITION` rather than `sleep`: GNOME and the web view take their time,
+- `wait_for SECONDS CONDITION` rather than `sleep`: GNOME and the app take their time,
   more on a busy host.
 - The pointer: `reach X Y` onto the island, `glide_to`/`hover_click` within it, `point X Y`
   elsewhere, `under` (the X11 window under it); keys: `keys CODE...` (Linux key codes, the same

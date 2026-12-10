@@ -9,8 +9,6 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use crate::renamed::NEW_ID;
-
 /// The app's folders. They are named after its identifier, as they were under Tauri: a user's
 /// settings and downloaded models stay where they are.
 #[derive(Debug, Clone)]
@@ -22,9 +20,10 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// The real folders, or `None` on a system that has no home for them.
+    /// The real folders (or the ones `AIN_CONFIG_DIR` and `AIN_DATA_DIR` name), or `None` on a
+    /// system that has no home for them.
     pub fn system() -> Option<Self> {
-        Some(Self { config: dirs::config_dir()?.join(NEW_ID), data: dirs::data_dir()?.join(NEW_ID), resources: resources() })
+        Some(Self { config: crate::config::config_dir()?, data: crate::config::data_dir()?, resources: resources() })
     }
 
     /// Everything under one folder: tests, and portable runs.
@@ -37,13 +36,10 @@ impl Paths {
     }
 }
 
-/// Where the packaged app keeps its resources: beside the executable on Windows, in the bundle's
-/// `Resources` on macOS, under `/usr/lib/ain` on Linux (beside the executable when run in place).
+/// Where the packaged app keeps its resources: beside the executable on Windows, under
+/// `/usr/lib/ain` on Linux (beside the executable when run in place).
 fn resources() -> PathBuf {
     let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        return exe_dir.parent().map_or_else(|| exe_dir.clone(), |contents| contents.join("Resources"));
-    }
     let installed = Path::new("/usr/lib/ain");
     if cfg!(target_os = "linux") && installed.is_dir() { installed.to_path_buf() } else { exe_dir }
 }

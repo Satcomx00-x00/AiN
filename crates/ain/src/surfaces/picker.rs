@@ -86,7 +86,7 @@ impl Picker {
 
     /// Starts over, each time the popup is shown: an empty search over the history as it is now.
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clips = cx.global::<Ain>().services.clipboard.items();
+        self.clips = crate::widgets::clipboard::texts(cx);
         self.search.update(cx, |search, cx| {
             search.set_value("", window, cx);
             search.focus(window, cx);
@@ -280,7 +280,7 @@ mod tests {
     use super::*;
 
     fn clips(texts: &[&str]) -> Vec<Clip> {
-        texts.iter().map(|text| Clip { text: text.to_string(), copied_at: 0 }).collect()
+        texts.iter().zip(1..).map(|(text, id)| Clip { id, text: text.to_string(), image: None, copied_at: 0 }).collect()
     }
 
     fn texts(clips: &[Clip]) -> Vec<&str> {

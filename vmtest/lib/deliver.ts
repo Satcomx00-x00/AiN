@@ -2,7 +2,6 @@
 import { writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Guest } from "./guest.ts";
-import { check } from "./proc.ts";
 import type { Host, Stage, Vendor } from "./stage.ts";
 
 /** Where everything lives on the guest. */
@@ -169,21 +168,24 @@ export async function sendGuestScripts(guest: Guest, app: string): Promise<void>
 }
 
 /**
- * The settings every test starts from: the app's defaults, with the startup animation off.
+ * The settings every test starts from: the startup animation off, and the layout the tests click.
+ * The app fills in its defaults for everything a settings file leaves out.
  *
- * The island attaches its pointer listeners after that animation's promise resolves. On a
- * software-rendered VM the animation can stall (WebKit pauses it while the window has no focus),
- * and then hover and clicks never work — the pill is drawn but inert. The animation has its own
- * frontend tests; the desktop tests need the island interactive from the first second.
- *
- * Generated from the source under test, so a changed default reaches the tests with it.
+ * The animation is off because the desktop tests need the island interactive from the first
+ * second; it has its own unit tests. The glance spots are the app's defaults
+ * (crates/ain/src/config.rs, `default_layout`): a layout is only read when it is whole. The tabs
+ * are the order guest/lib.sh's TABS expects, then the widgets it doesn't click.
  */
-export async function sendTestSettings(guest: Guest, app: string): Promise<void> {
-  // The tab order the tests click (lib.sh TABS): the defaults carry more widgets than the bar
-  // shows, and the tests need each one at a known position.
-  const script = 'import { defaults } from "./src/shell/settings.ts"; import { layout } from "./src/features/layout.ts"; const s = defaults(layout); s.general.greeting = "none"; s.layout.tabs = ["media", "clock", "timer", "volume", "clipboard", "stats", "privacy", "dictation", "tts", "persona", "transcript", "spelling", "notifications"]; process.stdout.write(JSON.stringify(s, null, 2));';
-  const json = await check("bun", ["-e", script], { cwd: app, timeoutMs: 60_000 });
-  JSON.parse(json);
+const TEST_SETTINGS = {
+  general: { greeting: "none" },
+  layout: {
+    glance: { left: ["clock"], right: ["dictation", "tts", "persona", "volume", "privacy", "timer", "media", "stats"] },
+    tabs: ["media", "clock", "timer", "volume", "clipboard", "stats", "privacy", "dictation", "tts", "persona", "transcript", "spelling", "notifications"],
+  },
+};
+
+export async function sendTestSettings(guest: Guest): Promise<void> {
+  const json = JSON.stringify(TEST_SETTINGS, null, 2);
   const r = await guest.exec(`cat > ${REMOTE}/guest/settings.test.json`, { input: json });
   if (r.code !== 0) throw new Error(`sending the test settings failed: ${r.stderr.trim()}`);
 }

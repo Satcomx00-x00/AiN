@@ -65,7 +65,7 @@ const QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 pub fn quit(cx: &mut App) {
     let _ = std::thread::Builder::new().name("quit-deadline".into()).spawn(|| {
         std::thread::sleep(QUIT_GRACE);
-        std::process::exit(0);
+        ain_core::platform::end_now();
     });
     // The conversation's server holds the GPU: it goes with the app.
     cx.global::<Ain>().services.persona.shut_down();

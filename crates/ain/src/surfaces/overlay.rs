@@ -95,7 +95,7 @@ pub fn capture(cx: &mut App, command: &str) {
         // Grabbing a screen and turning its pixels around takes a while: off the main thread.
         let shot = cx
             .background_spawn(async move {
-                let Capture { origin, size, rgba } = capture::capture_at(at.0, at.1).map_err(|e| e.to_string())?;
+                let Capture { origin, size, rgba } = capture::capture_or_explain(at.0, at.1)?;
                 let picture = Picture::new(rgba, size.0, size.1).ok_or("the capture is empty")?;
                 Ok::<_, String>((origin, picture))
             })

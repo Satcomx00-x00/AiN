@@ -37,7 +37,7 @@ pub const META: Meta = Meta {
         |cx| {
             mount(cx, |cx| {
                 // Read at once, so the tab is not empty until its first beat.
-                ClipboardView { clips: cx.global::<Ain>().services.clipboard.items(), flashes: Vec::new(), serial: 0 }
+                ClipboardView { clips: texts(cx), flashes: Vec::new(), serial: 0 }
             })
         },
     )
@@ -194,9 +194,14 @@ pub struct ClipboardView {
     serial: u64,
 }
 
+/// The history's text clips: the lists here don't show the pictures it keeps yet.
+pub fn texts(cx: &gpui_kit::App) -> Vec<Clip> {
+    cx.global::<Ain>().services.clipboard.items().into_iter().filter(|clip| clip.image.is_none()).collect()
+}
+
 impl ClipboardView {
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.clips = cx.global::<Ain>().services.clipboard.items();
+        self.clips = texts(cx);
         cx.notify();
     }
 

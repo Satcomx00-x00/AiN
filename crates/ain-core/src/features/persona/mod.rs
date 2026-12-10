@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use self::local::{Launch, Local, Place};
 pub use self::local::{LocalInfo, Setup, Weights};
-use super::{dictation, download, live::Live, lock, microphone, speakers, worker::Worker};
+use crate::common::{download, live::Live, lock, microphone, speakers, worker::Worker};
 use crate::{
     Core, Event, Res, platform,
     popup::{self, ActionKind},
@@ -210,7 +210,7 @@ impl Line {
         };
         let place = place(&current, &shared.models);
         let mic = microphone::Captured::default();
-        let (mic_stream, mic_rate) = match microphone::open(dictation::chosen_microphone(&current).as_deref(), Arc::clone(&mic)) {
+        let (mic_stream, mic_rate) = match microphone::open(microphone::chosen(&current).as_deref(), Arc::clone(&mic)) {
             Ok(s) => s,
             Err(message) => return fail(message),
         };
@@ -378,7 +378,7 @@ pub fn init(core: &Core) -> std::io::Result<Arc<Persona>> {
     let local = Arc::new(Local::new(&place(&settings::current(core), &models), wheel, move |info| LocalChanged(info).emit(&handle)));
     let shared = Arc::new(Shared { phase: Live::new(Phase::Idle), session: AtomicU64::new(0), local, models });
     let (handle, stepped) = (core.clone(), Arc::clone(&shared));
-    let worker = super::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
+    let worker = crate::common::worker::spawn("persona", TICK, Line::default, move |line, command| line.step(&handle, &stepped, command))?;
     let persona = core.manage(Persona { core: core.clone(), shared, worker, stop_test: Arc::new(AtomicBool::new(false)) });
     let handle = core.clone();
     popup::Action::listen_any(core, move |action| on_shortcut(&handle, action));

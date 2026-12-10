@@ -5,11 +5,10 @@
 //!
 //! A worker thread owns the speakers. Each reading gets a thread that writes the speech a sentence
 //! at a time, so it starts after the first sentence rather than once the whole text is written.
-//! The selection comes from `selection.rs`, the model and its download from `features/models.rs`.
+//! The selection comes from `common/selection.rs`, the model and its download from `common/models.rs`.
 
 mod engine;
 mod model;
-mod selection;
 
 use std::{
     sync::{Arc, atomic::AtomicU64},
@@ -18,7 +17,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{
+use crate::common::{
     live::Live,
     lock,
     models::{ModelInfo, ModelStore},
@@ -144,6 +143,23 @@ impl Tts {
         self.worker.send(Request::Say(text))
     }
 
+    /// Reads `text` aloud for another feature (the cockpit's replies), with the voice the user picked;
+    /// nothing when reading isn't set up.
+    pub fn say(&self, text: &str) -> Res<()> {
+        let engine = crate::providers::chosen(&settings::current(&self.core), FEATURE);
+        let ready = match engine {
+            Ok(crate::providers::Engine::Local) => self.shared.models.ready(),
+            Ok(_) => true,
+            Err(_) => false,
+        };
+        if ready { self.worker.send(Request::Say(text.to_owned())) } else { Ok(()) }
+    }
+
+    /// Stops reading, e.g. because the user started talking.
+    pub fn hush(&self) -> Res<()> {
+        self.worker.send(Request::Stop)
+    }
+
     /// Starts downloading the model in the background; progress arrives as `ModelChanged` events.
     pub fn download_model(&self) -> Res<()> {
         self.shared.models.download(self.core.clone())?;
@@ -177,10 +193,10 @@ fn on_shortcut(app: &Core, action: &popup::Action) {
 }
 
 fn spawn(app: Core, shared: Arc<Shared>) -> std::io::Result<Worker<Request>> {
-    super::worker::spawn(
+    crate::common::worker::spawn(
         "tts",
         TICK,
-        || engine::Speaker::new(selection::selected),
+        || engine::Speaker::new(crate::common::selection::selected),
         move |speaker, request| speaker.step(&app, &shared, request),
     )
 }

@@ -47,17 +47,14 @@ pub fn bindings(entries: &[Entry], chosen: &BTreeMap<String, Option<String>>) ->
     entries.iter().filter_map(|entry| Some((entry.id(), (shortcut_of(entry, chosen)?, entry.command.surface)))).collect()
 }
 
-/// "Super+Shift+KeyB" → ["Win", "Shift", "B"] (["Cmd", "Shift", "B"] on macOS), for display as keycaps.
-pub fn keycaps(shortcut: &str, mac: bool) -> Vec<String> {
+/// "Super+Shift+KeyB" → ["Win", "Shift", "B"], for display as keycaps.
+pub fn keycaps(shortcut: &str) -> Vec<String> {
     shortcut
         .split('+')
         .map(|part| {
-            let named = match (part, mac) {
-                ("Super", true) => "Cmd",
-                ("Ctrl", true) => "Control",
-                ("Alt", true) => "Option",
-                ("Super", false) => "Win",
-                ("Backquote", _) => "`",
+            let named = match part {
+                "Super" => "Win",
+                "Backquote" => "`",
                 _ => part.strip_prefix("Key").or_else(|| part.strip_prefix("Digit")).or_else(|| part.strip_prefix("Arrow")).unwrap_or(part),
             };
             named.to_string()
@@ -190,10 +187,10 @@ mod tests {
 
     #[test]
     fn shows_shortcuts_as_keycaps() {
-        assert_eq!(keycaps("Super+Shift+KeyB", false), ["Win", "Shift", "B"]);
-        assert_eq!(keycaps("Super+Alt+Digit4", true), ["Cmd", "Option", "4"]);
-        assert_eq!(keycaps("Ctrl+ArrowUp", false), ["Ctrl", "Up"]);
-        assert_eq!(keycaps("F5", false), ["F5"]);
+        assert_eq!(keycaps("Super+Shift+KeyB"), ["Win", "Shift", "B"]);
+        assert_eq!(keycaps("Super+Alt+Digit4"), ["Win", "Alt", "4"]);
+        assert_eq!(keycaps("Ctrl+ArrowUp"), ["Ctrl", "Up"]);
+        assert_eq!(keycaps("F5"), ["F5"]);
     }
 
     #[test]
