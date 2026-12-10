@@ -278,6 +278,7 @@ jobs:
       - name: Package and install the .rpm
         run: |
           cargo install cargo-generate-rpm --locked --version "$GENERATE_RPM_VERSION"
+          mkdir -p target/packages
           cargo generate-rpm -p crates/ain -o target/packages/
           rpms=(target/packages/*.rpm)
           rpm=${rpms[0]}
@@ -377,7 +378,9 @@ jobs:
         run: cargo install cargo-packager --locked --version "$PACKAGER_VERSION"
       - name: Package
         working-directory: crates/ain
-        run: cargo packager --release --formats appimage
+        run: |
+          ../../.github/scripts/appimage-launcher.sh
+          cargo packager --release --formats appimage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: appimage

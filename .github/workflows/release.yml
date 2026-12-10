@@ -225,6 +225,7 @@ jobs:
             echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: this release won't offer itself as an update."
             unset CARGO_PACKAGER_SIGN_PRIVATE_KEY CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
           fi
+          [[ "$RUNNER_OS" != Linux ]] || ../../.github/scripts/appimage-launcher.sh
           cargo packager --release --formats ${{ matrix.formats }}
       # Fedora and its kin: cargo-packager has no .rpm, cargo-generate-rpm does (from the same build).
       - name: Package the .rpm
@@ -232,6 +233,7 @@ jobs:
         shell: bash
         run: |
           cargo install cargo-generate-rpm --locked --version "$GENERATE_RPM_VERSION"
+          mkdir -p target/packages
           cargo generate-rpm -p crates/ain -o target/packages/
       - name: Upload to the draft release
         shell: bash

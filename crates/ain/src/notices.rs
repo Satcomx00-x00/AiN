@@ -438,8 +438,10 @@ mod tests {
         let card = shown(Notice::new("Hi"), |_| {});
         assert_eq!(byline(&card.notification, NOW + 59_999), "Mail · now");
         let later = byline(&card.notification, NOW + 2 * 3_600_000);
+        // As the system writes its times: 24-hour, or 12-hour with its marker.
         let time = later.strip_prefix("Mail · ").unwrap();
-        assert!(time.len() == 5 && time.as_bytes()[2] == b':' && time.bytes().filter(u8::is_ascii_digit).count() == 4, "{later}");
+        let clock = time.trim_end_matches(" AM").trim_end_matches(" PM");
+        assert!(clock.len() == 5 && clock.as_bytes()[2] == b':' && clock.bytes().filter(u8::is_ascii_digit).count() == 4, "{later}");
     }
 
     #[test]
