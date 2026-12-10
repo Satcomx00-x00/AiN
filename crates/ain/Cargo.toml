@@ -12,7 +12,7 @@ gpui-kit = "0.13.0"
 serde.workspace = true
 serde_json.workspace = true
 async-channel.workspace = true
-jiff = "0.2"
+jiff = "1.1"
 raw-window-handle = "0.6"
 # Reads album art out of the `data:` URL the media feature gives.
 base64 = "0.23"
