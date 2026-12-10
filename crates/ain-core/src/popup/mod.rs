@@ -104,12 +104,16 @@ struct Heard {
     surfaces: Mutex<BTreeMap<String, Surface>>,
 }
 
+/// What a pressed or released shortcut is handed to: the command, its surface and which it was.
+#[cfg(target_os = "linux")]
+type Trigger = Arc<dyn Fn(&str, Surface, ActionKind) + Send + Sync>;
+
 /// Global shortcuts through the desktop portal: what binds them on Wayland, where
 /// [`Portal::wanted`] says so. The portal's client starts with the first `bind`.
 #[cfg(target_os = "linux")]
 pub struct Portal {
     heard: Arc<Heard>,
-    trigger: Arc<dyn Fn(&str, Surface, ActionKind) + Send + Sync>,
+    trigger: Trigger,
     client: OnceLock<Option<portal::Portal>>,
 }
 
