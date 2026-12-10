@@ -80,7 +80,7 @@ x11rb = { version = "0.13", features = ["randr"] }
 [target."cfg(windows)".dependencies]
 clipboard-win = "5.4.1"
 winreg = "0.56"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Foundation",
     "Foundation_Collections",
     "Media_Control",
