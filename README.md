@@ -283,6 +283,7 @@ To try a build beside an installed AiN without touching its settings:
 | `AIN_ISLAND_TOP=<px>` | Puts the island that much lower on the screen |
 | `AIN_TRY_COMMAND=<id>` | Runs a shortcut command (e.g. `clipboard.history`) two seconds after start |
 | `AIN_TRY_SETTINGS=<place>` | Opens the settings window at a place (e.g. `notifications`, `widgets:clock`) two seconds after start |
+| `AIN_TRY_NOTIFICATION=1` | Shows the sample notification of Settings → Notifications three seconds after start |
 | `AIN_TRY_TAB=<id>` | Opens the island on a widget's tab (e.g. `clock`, or `more` for the More list) after start, and keeps it open whatever the pointer does |
 
 The whole test strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43 and 44, all x64), is in

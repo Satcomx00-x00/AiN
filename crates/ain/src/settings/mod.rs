@@ -216,8 +216,16 @@ pub fn open(cx: &mut App, target: Option<&str>) {
 
 /// For looking at a page without the pointer (see `AIN_TRY_COMMAND`): the place named by
 /// `AIN_TRY_SETTINGS`, e.g. "notifications" or "widgets:clock", opens in the settings window two
-/// seconds after the app starts.
+/// seconds after the app starts. `AIN_TRY_NOTIFICATION` shows the sample notification of the
+/// Test button in Settings → Notifications, three seconds after the app starts.
 pub fn try_at_start(cx: &mut App) {
+    if std::env::var("AIN_TRY_NOTIFICATION").is_ok_and(|asked| !asked.is_empty()) {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            cx.update(|cx| ain_core::settings::test_notification(&cx.global::<Ain>().services.core));
+        })
+        .detach();
+    }
     let Some(target) = std::env::var("AIN_TRY_SETTINGS").ok().filter(|target| !target.is_empty()) else { return };
     cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_secs(2)).await;
