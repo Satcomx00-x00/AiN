@@ -33,7 +33,6 @@ const DICTATION_MODEL: Own = Own { label: "On this computer", detail: "Dictation
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(256.0),
     options: &[
         // Drawn by the settings panel, which knows the providers.
         ENGINE,
@@ -59,6 +58,8 @@ pub const META: Meta = Meta {
 
 /// The pill's tint while the computer is listened to.
 const LISTENING: u32 = 0xff453a;
+/// The tallest the list of lines gets in the tab, in px: past it, it scrolls.
+const LINES: f32 = 180.0;
 /// How close to its end (px) the list is still taken to follow the newest line.
 const PINNED: f32 = 24.0;
 
@@ -206,8 +207,7 @@ impl Render for Transcript {
         });
         let list = div()
             .id("lines")
-            .flex_1()
-            .min_h_0()
+            .max_h(px(LINES))
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -216,7 +216,7 @@ impl Render for Transcript {
             .overflow_y_scroll()
             .track_scroll(&self.list)
             .children(rows);
-        div().flex_1().min_h_0().flex().flex_col().gap(px(12.0)).child(head).children(heard.then_some(list))
+        div().flex().flex_col().gap(px(12.0)).child(head).children(heard.then_some(list))
     }
 }
 

@@ -1,6 +1,6 @@
 //! What every view shares: the running features, the settings and the colors they give.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use ain_core::{Services, settings};
 use gpui_kit::{App, AssetSource, BorrowAppContext, Global, Result, SharedString};
@@ -39,15 +39,67 @@ fn colors(settings: &Settings) -> Palette {
     palette(theme_by_id(&general.theme), &general.pill_color, &general.accent_color)
 }
 
+/// Where a change to the settings stands, as the settings window says it at the foot of its menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Saving {
+    #[default]
+    Saved,
+    /// Changes are coming in: said until they stop for a moment.
+    Pending,
+    /// The last change couldn't be written.
+    Failed,
+}
+
+impl Saving {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Saved => "Saved",
+            Self::Pending => "Saving…",
+            Self::Failed => "Not saved",
+        }
+    }
+}
+
+/// Where the last change stands, and which change that was.
+#[derive(Default)]
+pub struct SaveState {
+    pub state: Saving,
+    turn: usize,
+}
+
+impl Global for SaveState {}
+
+/// How long after the last change "Saving…" becomes "Saved".
+const SETTLED: Duration = Duration::from_millis(250);
+
 /// Changes the settings and saves them; every view follows through the global.
 pub fn save(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let mut next = cx.global::<Ain>().settings.clone();
     change(&mut next);
     let core = cx.global::<Ain>().services.core.clone();
-    if let Err(e) = settings::set(&core, next.to_value()) {
-        eprintln!("ain: couldn't save the settings: {e}");
-    }
+    let written = settings::set(&core, next.to_value());
     cx.update_global::<Ain, _>(|ain, _| ain.apply(next));
+    cx.default_global::<SaveState>();
+    let state = if written.is_ok() { Saving::Pending } else { Saving::Failed };
+    let turn = cx.update_global::<SaveState, _>(|saving, _| {
+        (saving.state, saving.turn) = (state, saving.turn + 1);
+        saving.turn
+    });
+    if let Err(e) = written {
+        return crate::settings::problem(cx, "Your changes weren't saved", e, "SETTINGS_SAVE");
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(SETTLED).await;
+        cx.update(|cx| {
+            cx.update_global::<SaveState, _>(|saving, _| {
+                // A change made meanwhile has its own moment to wait.
+                if saving.turn == turn {
+                    saving.state = Saving::Saved;
+                }
+            });
+        });
+    })
+    .detach();
 }
 
 /// Opens the settings window, at `target` when given: a section, or "widgets:<widget id>" for a

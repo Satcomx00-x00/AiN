@@ -4,8 +4,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, Context, Div, Entity, Focusable, FontWeight, Global, IntoElement, ParentElement, Pixels,
-    SharedString, Styled, Subscription, Window, canvas,
+    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, FocusHandle, Focusable, FontWeight, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, black, canvas,
     component::{
         ActiveTheme, IndexPath, Sizable,
         button::{Button, ButtonVariants},
@@ -14,14 +15,19 @@ use gpui_kit::{
         searchable_list::SearchableListItem,
         select::{Select, SelectEvent, SelectState},
         slider::{Slider, SliderEvent, SliderState},
+        tooltip::Tooltip,
         v_flex,
     },
-    div,
+    div, linear_color_stop, linear_gradient,
     prelude::FluentBuilder,
-    px,
+    px, relative, transparent_black, white,
 };
 
-use crate::{config::Range, theme::parse_hex, ui};
+use crate::{
+    config::Range,
+    theme::{Hsv, hex_to_hsv, hsv_to_hex, parse_hex, typed_hex},
+    ui,
+};
 
 /// A page: its title, one line saying what it is for, then its groups.
 pub fn page(title: impl Into<SharedString>, lead: impl Into<SharedString>, cx: &App) -> Div {
@@ -507,29 +513,328 @@ fn edit_of(event: &InputEvent) -> Option<Edit> {
     }
 }
 
-/// A color's box with the color itself beside it, and a way back to `fallback` when it differs.
-pub fn color_field(
-    id: &'static str,
-    text: &TextBox,
-    color: &str,
-    fallback: &str,
-    cx: &App,
-    on_reset: impl Fn(&mut Window, &mut App) + 'static,
-) -> Div {
-    let swatch = parse_hex(color).map_or(cx.theme().secondary, ui::color);
-    h_flex()
-        .items_center()
-        .gap_2()
-        .when(color != fallback, |field| {
-            field.child(Button::new((id, 0usize)).label("Reset").ghost().small().on_click(move |_, window, cx| on_reset(window, cx)))
-        })
-        .child(div().size(px(26.0)).flex_none().rounded(px(6.0)).border_1().border_color(cx.theme().border).bg(swatch))
-        .child(text.render(110.0))
+/// The palette's width, the height of its square, and its hue strip with the thumb on it, in px.
+const PALETTE: f32 = 240.0;
+const SQUARE: f32 = 140.0;
+const STRIP: f32 = 12.0;
+const THUMB: f32 = 16.0;
+const KNOB: f32 = 14.0;
+/// The highest hue the strip gives: 360 would be red again.
+const TOP_HUE: f64 = 359.0;
+/// How far an arrow key moves the square's knob, and with Shift.
+const NUDGE: f64 = 0.02;
+const LEAP: f64 = 0.1;
+/// The colors the hue strip runs through, end to end.
+const HUES: [u32; 7] = [0xff0000, 0xffff00, 0x00ff00, 0x00ffff, 0x0000ff, 0xff00ff, 0xff0000];
+
+/// Saturation and value where the square is pressed: `at` from its left and top, in a square
+/// `size` wide and tall. Outside it, the nearest edge.
+pub fn picked(at: (f32, f32), size: (f32, f32)) -> (f64, f64) {
+    let part = |at: f32, of: f32| if of > 0.0 { f64::from(at / of).clamp(0.0, 1.0) } else { 0.0 };
+    (part(at.0, size.0), 1.0 - part(at.1, size.1))
+}
+
+/// The hue where the strip is pressed, `x` from its left: the thumb's center runs from half a
+/// thumb inside one end to half a thumb inside the other.
+pub fn hue_at(x: f32, width: f32) -> f64 {
+    let run = width - THUMB;
+    if run <= 0.0 { 0.0 } else { (f64::from((x - THUMB / 2.0) / run).clamp(0.0, 1.0) * TOP_HUE).round() }
+}
+
+/// `hsv` once an arrow key moved the square's knob by `step`; `None` for any other key.
+pub fn nudged([hue, saturation, value]: Hsv, key: &str, step: f64) -> Option<Hsv> {
+    let within = |part: f64| part.clamp(0.0, 1.0);
+    match key {
+        "left" => Some([hue, within(saturation - step), value]),
+        "right" => Some([hue, within(saturation + step), value]),
+        "up" => Some([hue, saturation, within(value + step)]),
+        "down" => Some([hue, saturation, within(value - step)]),
+        _ => None,
+    }
+}
+
+/// Told every color a picker takes.
+type Told = Box<dyn Fn(&str, &mut App)>;
+
+/// What of a palette the pointer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Square,
+    Strip,
+}
+
+/// A press on a palette, kept while the pointer moves: which picker's, and what of it.
+#[derive(Clone)]
+struct Picking {
+    picker: EntityId,
+    part: Part,
+}
+
+impl Render for Picking {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// Any color: its swatch, which opens a palette (a saturation and brightness square over a hue
+/// strip), its hex code to type, and a way back to `fallback` when it differs.
+pub struct ColorPicker {
+    /// As the settings store it.
+    color: String,
+    /// What the palette shows: kept apart from the color, so a gray keeps the hue it was picked on.
+    hsv: Hsv,
+    fallback: String,
+    /// What the way back is called: "Theme color", "Default".
+    reset: &'static str,
+    hex: TextBox,
+    open: bool,
+    /// Where the square and the strip were drawn, for a press on them.
+    square: Rc<Cell<Bounds<Pixels>>>,
+    strip: Rc<Cell<Bounds<Pixels>>>,
+    focus: FocusHandle,
+    on_change: Told,
+}
+
+impl ColorPicker {
+    /// A picker showing `color`; `on_change` gets every color picked, dragged to or typed.
+    pub fn new(
+        color: &str,
+        fallback: &str,
+        reset: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_change: impl Fn(&str, &mut App) + 'static,
+    ) -> Self {
+        let hex = TextBox::line(color, "#rrggbb", false, window, cx, |picker: &mut Self, edit, text, window, cx| {
+            // Taken once it reads as a color, without rewriting what is being typed; tidied once the box is left.
+            if let Some(color) = typed_hex(text).filter(|color| *color != picker.color) {
+                picker.hsv = hex_to_hsv(&color);
+                picker.take(color, cx);
+            }
+            if edit == Edit::Done && text != picker.color {
+                picker.hex.set(&picker.color.clone(), window, cx);
+            }
+        });
+        Self {
+            color: color.to_string(),
+            hsv: hex_to_hsv(color),
+            fallback: fallback.to_string(),
+            reset,
+            hex,
+            open: false,
+            square: Rc::default(),
+            strip: Rc::default(),
+            focus: cx.focus_handle(),
+            on_change: Box::new(on_change),
+        }
+    }
+
+    /// Shows `color` and goes back to `fallback`, when the settings changed somewhere else.
+    pub fn sync(&mut self, color: &str, fallback: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if fallback != self.fallback {
+            self.fallback = fallback.to_string();
+            cx.notify();
+        }
+        if color != self.color {
+            self.color = color.to_string();
+            self.hsv = hex_to_hsv(color);
+            self.hex.sync(color, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// `color` is the one picked now: told, unless it already was.
+    fn take(&mut self, color: String, cx: &mut Context<Self>) {
+        cx.notify();
+        if color != self.color {
+            self.color = color;
+            (self.on_change)(&self.color, cx);
+        }
+    }
+
+    /// Shows what the palette holds, in the box too.
+    fn picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let color = hsv_to_hex(self.hsv);
+        self.hex.sync(&color, window, cx);
+        self.take(color, cx);
+    }
+
+    /// The pointer holds `part` at `at`, in the window.
+    fn hold(&mut self, part: Part, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let bounds = if part == Part::Square { self.square.get() } else { self.strip.get() };
+        let (x, y) = (f32::from(at.x - bounds.origin.x), f32::from(at.y - bounds.origin.y));
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        match part {
+            Part::Square => (self.hsv[1], self.hsv[2]) = picked((x, y), (width, height)),
+            Part::Strip => self.hsv[0] = hue_at(x, width),
+        }
+        self.picked(window, cx);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let step = if event.keystroke.modifiers.shift { LEAP } else { NUDGE };
+        if let Some(next) = nudged(self.hsv, event.keystroke.key.as_str(), step) {
+            self.hsv = next;
+            self.picked(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    /// `element` as something of the palette to press and drag on; `seen` keeps where it is drawn.
+    fn held<E: StatefulInteractiveElement + ParentElement>(
+        element: E,
+        part: Part,
+        seen: &Rc<Cell<Bounds<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> E {
+        let (seen, picker) = (seen.clone(), cx.entity_id());
+        element
+            .child(canvas(move |bounds, _, _| seen.set(bounds), |_, (), _, _| {}).absolute().top_0().left_0().size_full())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |picker, event: &MouseDownEvent, window, cx| picker.hold(part, event.position, window, cx)),
+            )
+            .on_drag(Picking { picker, part }, |picking, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| picking.clone())
+            })
+            .on_drag_move(cx.listener(move |picker, event: &DragMoveEvent<Picking>, window, cx| {
+                // Every palette on the page hears the drag: only the one pressed follows it.
+                let picking = event.drag(cx);
+                if picking.picker == cx.entity_id() && picking.part == part {
+                    picker.hold(part, event.event.position, window, cx);
+                }
+            }))
+    }
+
+    fn palette(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let [hue, saturation, value] = self.hsv;
+        let accent = cx.theme().primary;
+        let shown = parse_hex(&self.color).map_or(black(), ui::color);
+        let pure = parse_hex(&hsv_to_hex([hue, 1.0, 1.0])).map_or(black(), ui::color);
+        let ring = |size: f32| div().absolute().size(px(size)).rounded_full().border_2().border_color(white()).shadow_md();
+        let knob = ring(KNOB).left(relative(saturation as f32)).top(relative(1.0 - value as f32)).ml(px(-KNOB / 2.0)).mt(px(-KNOB / 2.0));
+        let square = div()
+            .id("square")
+            .relative()
+            .w_full()
+            .h(px(SQUARE))
+            .rounded(px(10.0))
+            .bg(linear_gradient(90.0, linear_color_stop(white(), 0.0), linear_color_stop(pure, 1.0)))
+            .cursor_crosshair()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .child(div().absolute().top_0().left_0().size_full().rounded(px(10.0)).bg(linear_gradient(
+                0.0,
+                linear_color_stop(black(), 0.0),
+                linear_color_stop(transparent_black(), 1.0),
+            )))
+            // The arrow keys move the knob while the square has the keyboard: ringed then, around it.
+            .when(self.focus.is_focused(window), |square| {
+                let ring = div().absolute().top(px(-4.0)).left(px(-4.0)).right(px(-4.0)).bottom(px(-4.0));
+                square.child(ring.rounded(px(14.0)).border_2().border_color(accent))
+            });
+        let square = Self::held(square, Part::Square, &self.square, cx).child(knob.bg(shown));
+
+        let last = HUES.len() - 2;
+        let band = h_flex().w_full().h(px(STRIP)).children(HUES.windows(2).enumerate().map(|(at, pair)| {
+            div()
+                .flex_1()
+                .h_full()
+                .bg(linear_gradient(90.0, linear_color_stop(ui::color(pair[0]), 0.0), linear_color_stop(ui::color(pair[1]), 1.0)))
+                .when(at == 0, |end| end.rounded_l(px(STRIP / 2.0)))
+                .when(at == last, |end| end.rounded_r(px(STRIP / 2.0)))
+        }));
+        let along = (PALETTE - THUMB) * (hue / TOP_HUE).clamp(0.0, 1.0) as f32;
+        let strip = div().id("hue").relative().w_full().h(px(THUMB)).flex().items_center().cursor_pointer().child(band);
+        let strip = Self::held(strip, Part::Strip, &self.strip, cx).child(ring(THUMB).top_0().left(px(along)).bg(pure));
+
+        v_flex().w(px(PALETTE)).gap_2p5().child(square).child(strip)
+    }
+}
+
+impl Render for ColorPicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (accent, edge) = (theme.primary, theme.foreground.opacity(0.2));
+        let shown = parse_hex(&self.color).map_or(theme.secondary, ui::color);
+        let open = self.open;
+        // Open, the swatch is ringed; the ring's room is always there, so nothing moves.
+        let swatch = div()
+            .id("swatch")
+            .flex_none()
+            .p(px(2.0))
+            .rounded(px(10.0))
+            .border_2()
+            .border_color(if open { accent } else { transparent_black() })
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(if open { "Close the palette" } else { "Open the palette" }).build(window, cx))
+            .on_click(cx.listener(|picker, _, _, cx| {
+                picker.open = !picker.open;
+                cx.notify();
+            }))
+            .child(div().w(px(34.0)).h(px(28.0)).rounded(px(8.0)).border_1().border_color(edge).bg(shown));
+        let back = (self.color != self.fallback).then(|| {
+            Button::new("reset").label(self.reset).small().on_click(cx.listener(|picker, _, window, cx| {
+                picker.hsv = hex_to_hsv(&picker.fallback);
+                picker.picked(window, cx);
+            }))
+        });
+        let line = h_flex().items_center().gap_1p5().child(swatch).child(self.hex.render(96.0)).children(back);
+        v_flex().items_end().gap_2p5().child(line).children(open.then(|| self.palette(window, cx)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_saturation_and_brightness_where_the_square_is_pressed() {
+        let color = |at| {
+            let (saturation, value) = picked(at, (100.0, 100.0));
+            hsv_to_hex([0.0, saturation, value])
+        };
+        assert_eq!(color((50.0, 25.0)), "#bf6060");
+        assert_eq!(color((100.0, 0.0)), "#ff0000");
+        assert_eq!(color((0.0, 0.0)), "#ffffff");
+        // A drag that leaves the square stays on its nearest edge.
+        assert_eq!(picked((140.0, -30.0), (100.0, 100.0)), (1.0, 1.0));
+        assert_eq!(picked((-5.0, 400.0), (100.0, 100.0)), (0.0, 0.0));
+        assert_eq!(picked((5.0, 5.0), (0.0, 0.0)), (0.0, 1.0), "a square not drawn yet");
+    }
+
+    #[test]
+    fn reads_the_hue_under_the_strips_thumb() {
+        // The thumb stays whole inside the strip: its center stops half a thumb from each end.
+        assert_eq!([hue_at(0.0, 240.0), hue_at(8.0, 240.0), hue_at(232.0, 240.0), hue_at(900.0, 240.0)], [0.0, 0.0, 359.0, 359.0]);
+        assert_eq!(hue_at(120.0, 240.0), 180.0);
+        assert_eq!(hsv_to_hex([hue_at(8.0 + 224.0 * 120.0 / 359.0, 240.0), 1.0, 1.0]), "#00ff00");
+        assert_eq!(hue_at(10.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_squares_knob_further_with_shift() {
+        let gray = hex_to_hsv("#808080");
+        let up = nudged(gray, "up", LEAP).unwrap();
+        assert_eq!(hsv_to_hex(up), "#9a9a9a");
+        assert_eq!(hsv_to_hex(nudged(up, "down", LEAP).unwrap()), "#808080");
+        let right = nudged(gray, "right", NUDGE).unwrap();
+        assert_eq!(hsv_to_hex(nudged(right, "left", NUDGE).unwrap()), "#808080");
+        // Never past an edge, and no other key moves it.
+        assert_eq!(nudged([0.0, 0.95, 0.05], "right", LEAP), Some([0.0, 1.0, 0.05]));
+        assert_eq!(nudged([0.0, 0.95, 0.05], "down", LEAP), Some([0.0, 0.95, 0.0]));
+        assert_eq!(nudged(gray, "a", NUDGE), None);
+        assert_eq!(nudged(gray, "enter", NUDGE), None);
+    }
+
+    #[test]
+    fn the_hue_strip_runs_through_the_whole_wheel() {
+        for (at, color) in HUES.iter().enumerate() {
+            let hue = (at * 60 % 360) as f64;
+            assert_eq!(hsv_to_hex([hue, 1.0, 1.0]), format!("#{color:06x}"));
+        }
+    }
 
     #[test]
     fn finds_what_is_chosen_among_a_menus_lines() {

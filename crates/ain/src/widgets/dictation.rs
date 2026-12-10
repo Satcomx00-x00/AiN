@@ -71,7 +71,6 @@ pub(super) const MODEL_DIR: Field = Field::new("modelDir", "Model folder", Kind:
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(200.0),
     options: &[
         Field::new(
             "mode",

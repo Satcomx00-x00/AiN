@@ -26,7 +26,6 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(PANEL),
     options: &[
         Field::new("wide", "Expand the pill while playing", Kind::Toggle(true)),
         Field::new("tint", "Tint with the album art", Kind::Toggle(true)),
@@ -43,8 +42,6 @@ const NEXT: &str = r#"<path d="M4 3.75v8.5L10 8zM12 3.5v9" fill="currentColor"/>
 
 /// The pill widens while music plays, leaving room for this much of the title.
 const GLANCE_CHARS: usize = 24;
-/// The open panel is a little taller than usual: the cover and the controls need the room.
-const PANEL: f32 = 168.0;
 /// The cover's side in the tab, in px.
 const COVER: f32 = 84.0;
 /// The cover is kept at twice its drawn size, for sharp screens.

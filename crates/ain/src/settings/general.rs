@@ -127,10 +127,9 @@ impl General {
         let changed = cx.background_spawn(async move { settings::set_autostart(enabled) });
         cx.spawn(async move |general, cx| {
             if let Err(e) = changed.await {
-                eprintln!("ain: couldn't change Launch at login: {e}");
                 let _ = general.update(cx, |general, cx| {
                     general.autostart = before;
-                    super::note(cx, format!("Couldn't change Launch at login: {e}"));
+                    super::problem(cx, "Couldn't change Launch at login", e, "AUTOSTART");
                     cx.notify();
                 });
             }

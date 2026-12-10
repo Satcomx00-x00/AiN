@@ -59,11 +59,13 @@ pub struct Field {
     pub in_panel: bool,
     /// Only matters on the collapsed pill: Settings → Pill offers it while the widget is placed there.
     pub pill: bool,
+    /// Can't be left empty (a text, a secret): Settings says the widget needs setting up until it's filled in.
+    pub required: bool,
 }
 
 impl Field {
     pub const fn new(key: &'static str, label: &'static str, kind: Kind) -> Self {
-        Self { key, label, hint: "", kind, in_panel: false, pill: false }
+        Self { key, label, hint: "", kind, in_panel: false, pill: false, required: false }
     }
 
     pub const fn hint(mut self, hint: &'static str) -> Self {
@@ -78,6 +80,12 @@ impl Field {
 
     pub const fn pill(mut self) -> Self {
         self.pill = true;
+        self
+    }
+
+    #[allow(dead_code, reason = "no built-in widget has a required option yet; Settings already asks for one")]
+    pub const fn required(mut self) -> Self {
+        self.required = true;
         self
     }
 
@@ -103,6 +111,23 @@ impl Field {
             Kind::List { .. } => stored.filter(|stored| stored.is_array()).map_or_else(Vec::new, |stored| listed(Some(stored))).into(),
         }
     }
+}
+
+/// The labels of the required fields left empty: what a widget still needs before it can work.
+/// `stored` gives a field's saved value by its key; `saved` tells which secrets are in the
+/// credential store.
+pub fn unset<'a>(fields: &[Field], stored: impl Fn(&str) -> Option<&'a Value>, saved: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let empty = |field: &Field| match field.kind {
+        Kind::Secret { .. } => !saved(field.key),
+        Kind::Text { .. } => field.value(stored(field.key)).as_str().is_none_or(str::is_empty),
+        _ => false,
+    };
+    fields.iter().filter(|field| field.required && empty(field)).map(|field| field.label).collect()
+}
+
+/// What a "Needs setup" mark says when pointed at: which options are still to fill in.
+pub fn unset_hint(missing: &[&str]) -> String {
+    format!("Still to fill in: {}", missing.join(", "))
 }
 
 /// `texts` as a list keeps them: each trimmed, without the empty ones and those already there.
@@ -169,6 +194,22 @@ mod tests {
         assert_eq!(color.value(Some(&json!("#FFAA00"))), json!("#ffaa00"));
         assert_eq!(color.value(Some(&json!("orange"))), json!("#0a84ff"));
         assert_eq!(Field::new("key", "Key", Kind::Secret { placeholder: "" }).value(Some(&json!("leaked"))), json!(""));
+    }
+
+    #[test]
+    fn lists_the_required_fields_left_empty_secrets_by_whether_one_is_saved() {
+        let fields = [
+            Field::new("city", "City", Kind::Text { default: "", placeholder: "", multiline: false }).required(),
+            Field::new("token", "Token", Kind::Secret { placeholder: "" }).required(),
+            Field::new("note", "Note", Kind::Text { default: "", placeholder: "", multiline: false }),
+            Field::new("tint", "Tint", Kind::Color("#ff8800")),
+        ];
+        let (nothing, filled, blank) = (json!({}), json!({ "city": " Lyon " }), json!({ "city": "  " }));
+        assert_eq!(unset(&fields, |key| nothing.get(key), |_| false), ["City", "Token"]);
+        assert_eq!(unset(&fields, |key| filled.get(key), |key| key == "token"), [] as [&str; 0]);
+        assert_eq!(unset(&fields, |key| blank.get(key), |_| true), ["City"], "spaces alone fill nothing in");
+        assert_eq!(unset(&fields[2..], |key| nothing.get(key), |_| false), [] as [&str; 0], "nothing is required");
+        assert_eq!(unset_hint(&["City", "Token"]), "Still to fill in: City, Token");
     }
 
     #[test]

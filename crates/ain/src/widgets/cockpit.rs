@@ -43,7 +43,6 @@ const DICTATION_MODEL: Own = Own { label: "On this computer", detail: "Dictation
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(280.0),
     options: &[
         Field::new(
             "harness",
@@ -157,6 +156,9 @@ fn unanswered(heard: &str, phase: &Phase) -> String {
     format!("Heard “{heard}”: {why}")
 }
 
+/// The tallest the conversation gets in the tab, in px: past it, it scrolls.
+const LINES: f32 = 180.0;
+
 /// The line above the conversation.
 pub fn status_text(phase: &Phase, keys: Keys, voice: &Voice) -> String {
     match voice {
@@ -267,8 +269,8 @@ fn ask_card(ask: &Ask, now: u64, look: &Look) -> Div {
 }
 
 /// The conversation, its card and its status, drawn again from each view; `list` keeps the
-/// conversation's place.
-pub(crate) fn conversation(view: &View, now: u64, list: &ScrollHandle, look: &Look) -> Div {
+/// conversation's place. It is as tall as what was said, up to `tallest`; with none, it fills its room.
+pub(crate) fn conversation(view: &View, now: u64, list: &ScrollHandle, tallest: Option<f32>, look: &Look) -> Div {
     let status = div().flex_none().text_size(px(12.0)).line_height(px(16.5)).text_color(look.muted).child(SharedString::from(status_text(
         &view.phase,
         KEYS,
@@ -276,8 +278,10 @@ pub(crate) fn conversation(view: &View, now: u64, list: &ScrollHandle, look: &Lo
     )));
     let lines = div()
         .id("cockpit-lines")
-        .flex_1()
-        .min_h_0()
+        .map(|lines| match tallest {
+            Some(tallest) => lines.max_h(px(tallest)),
+            None => lines.flex_1().min_h_0(),
+        })
         .flex()
         .flex_col()
         .gap(px(6.0))
@@ -285,7 +289,8 @@ pub(crate) fn conversation(view: &View, now: u64, list: &ScrollHandle, look: &Lo
         .track_scroll(list)
         .children(view.entries.iter().map(|entry| entry_node(entry, look)));
     let card = if let Phase::Asking { ask } = &view.phase { Some(ask_card(ask, now, look)) } else { None };
-    div().flex_1().min_h_0().flex().flex_col().gap(px(8.0)).child(status).child(lines).children(card)
+    let all = div().flex().flex_col().gap(px(8.0)).child(status).child(lines).children(card);
+    if tallest.is_some() { all } else { all.flex_1().min_h_0() }
 }
 
 /// Takes `next` as the conversation to show; the list follows what is new down to its end.
@@ -352,7 +357,7 @@ impl Render for Cockpit {
                 .on_click(|_, _, cx| report("couldn't start afresh", cx.global::<Ain>().services.cockpit.reset()))
         });
         let head = div().flex().flex_none().items_center().gap(px(8.0)).child(speak).children(stop).children(fresh);
-        div().flex_1().min_h_0().flex().flex_col().gap(px(8.0)).child(head).child(conversation(&self.view, now_ms(), &self.list, &look))
+        div().flex().flex_col().gap(px(8.0)).child(head).child(conversation(&self.view, now_ms(), &self.list, Some(LINES), &look))
     }
 }
 
@@ -1026,7 +1031,7 @@ mod tests {
             META.commands.iter().map(|command| (command.id, command.shortcut, command.surface)).collect::<Vec<_>>(),
             [("ask", Some("Ctrl+Alt+KeyK"), Surface::Popup), ("talk", Some("Ctrl+Alt+KeyJ"), Surface::Action)]
         );
-        assert_eq!((META.glance, META.tab, META.panel_height), (true, true, Some(280.0)));
+        assert_eq!((META.glance, META.tab, META.panel_height), (true, true, None));
         let field = |key: &str| META.options.iter().find(|field| field.key == key).copied().unwrap();
         assert_eq!(keywords_shown(None), KEYWORDS);
         assert_eq!(keywords_shown(Some(&json!(["Archive ", ""]))), ["Archive"]);

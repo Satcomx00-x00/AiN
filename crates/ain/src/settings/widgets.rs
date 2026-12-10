@@ -3,6 +3,7 @@
 //! has one.
 
 use ain_core::secrets;
+use gpui_kit::Div;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
@@ -20,15 +21,15 @@ use serde_json::Value;
 
 use super::{
     HISTORY, Section,
-    controls::{Choice, Edit, Number, Picker, TextBox, badge, caption, card, color_field, group, note, page, row, tile, wide_row},
+    controls::{Choice, ColorPicker, Edit, Number, Picker, TextBox, badge, caption, card, group, note, page, row, tile, wide_row},
     pill::{side_of, zones_of},
+    setup,
     shortcuts::{Shortcuts, commands_of},
 };
 use crate::{
     app::{self, Ain},
     config,
     options::{Field, Kind, listed, number_problem, typed_list},
-    theme::typed_hex,
     ui,
     widget::{CATALOGUE, Meta},
 };
@@ -61,11 +62,15 @@ fn text_of(value: &Value) -> &str {
 /// Every widget, one per row: what it is and where it shows.
 pub struct List {
     _settings: Subscription,
+    _secrets: Subscription,
 }
 
 impl List {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { _settings: cx.observe_global::<Ain>(|_, cx| cx.notify()) }
+        Self {
+            _settings: cx.observe_global::<Ain>(|_, cx| cx.notify()),
+            _secrets: cx.observe_global::<setup::Secrets>(|_, cx| cx.notify()),
+        }
     }
 }
 
@@ -88,6 +93,7 @@ impl Render for List {
                 .on_click(move |_, _, cx| super::go(cx, &format!("widgets:{}", meta.id)))
                 .child(tile(meta.icon, cx))
                 .child(caption(meta.label, meta.description, cx))
+                .children(setup::badge(meta, cx))
                 .child(badge(if places.is_empty() { "Not placed".to_string() } else { places.join(" · ") }, cx))
                 .child(ui::icon(CHEVRON).text_color(muted))
         });
@@ -109,7 +115,7 @@ enum Control {
     Boxed(TextBox),
     Choice(Picker),
     Text(TextBox),
-    Color(TextBox),
+    Color(Entity<ColorPicker>),
     Folder(TextBox),
     /// Short texts, one per line.
     List(TextBox),
@@ -197,16 +203,9 @@ impl Options {
                     TextBox::line(text_of(&value), placeholder, false, window, cx, on_edit)
                 })
             }
-            Kind::Color(_) => {
-                Control::Color(TextBox::line(text_of(&value), "#rrggbb", false, window, cx, move |page, edit, text, window, cx| {
-                    match typed_hex(text) {
-                        Some(color) => set(cx, color.into()),
-                        // Left unreadable, the box shows the saved color again.
-                        None if edit == Edit::Done => page.sync(window, cx),
-                        None => {}
-                    }
-                }))
-            }
+            Kind::Color(fallback) => Control::Color(
+                cx.new(|cx| ColorPicker::new(text_of(&value), fallback, "Default", window, cx, move |color, cx| set(cx, color.into()))),
+            ),
             Kind::Folder { placeholder } => {
                 Control::Folder(TextBox::line(text_of(&value), placeholder, false, window, cx, move |_, edit, text, _, cx| {
                     if edit == Edit::Done {
@@ -244,7 +243,11 @@ impl Options {
                 Control::Slider(slider) => slider.sync(value.as_f64().unwrap_or_default() as f32, window, cx),
                 Control::Boxed(text) => text.sync(&shown_number(value.as_f64().unwrap_or_default()), window, cx),
                 Control::Choice(picker) => picker.sync(text_of(&value), window, cx),
-                Control::Text(text) | Control::Color(text) | Control::Folder(text) => text.sync(text_of(&value), window, cx),
+                Control::Color(picker) => {
+                    let fallback = if let Kind::Color(fallback) = field.kind { fallback } else { "" };
+                    picker.update(cx, |picker, cx| picker.sync(text_of(&value), fallback, window, cx));
+                }
+                Control::Text(text) | Control::Folder(text) => text.sync(text_of(&value), window, cx),
             }
         }
     }
@@ -263,10 +266,13 @@ impl Options {
         });
         cx.spawn(async move |options, cx| {
             // Unreadable, the store can't say a secret is missing: nothing is claimed either way.
-            let Ok(saved) = asked.await.map_err(|e| eprintln!("ain: couldn't read the credential store: {e}")) else { return };
+            let saved = match asked.await {
+                Ok(saved) => saved,
+                Err(e) => return cx.update(|cx| super::problem(cx, "Couldn't read the credential store", e, "SECRET_READ")),
+            };
             let _ = options.update(cx, |page, cx| {
                 for (key, saved) in keys.iter().zip(saved) {
-                    page.set_saved(key, saved);
+                    page.set_saved(key, saved, cx);
                 }
                 cx.notify();
             });
@@ -274,10 +280,12 @@ impl Options {
         .detach();
     }
 
-    fn set_saved(&mut self, key: &str, is_saved: bool) {
+    /// Takes what the credential store said of a secret; the widget's "Needs setup" marks follow.
+    fn set_saved(&mut self, key: &str, is_saved: bool, cx: &mut App) {
         for row in &mut self.rows {
             if let (true, Control::Secret { saved, .. }) = (row.field.key == key, &mut row.control) {
                 *saved = Some(is_saved);
+                setup::set_saved(cx, self.meta.id, row.field.key, is_saved);
             }
         }
     }
@@ -286,6 +294,7 @@ impl Options {
     fn save_secret(&mut self, key: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let (id, core) = (self.meta.id, cx.global::<Ain>().services.core.clone());
         let is_saved = !value.is_empty();
+        let label = self.rows.iter().find(|row| row.field.key == key).map_or(key, |row| row.field.label);
         let written = cx.background_spawn(async move { secrets::set(&core, id, key, &value) });
         for row in &self.rows {
             if let (true, Control::Secret { typed, .. }) = (row.field.key == key, &row.control) {
@@ -295,11 +304,14 @@ impl Options {
         cx.spawn(async move |page, cx| match written.await {
             Ok(()) => {
                 let _ = page.update(cx, |page, cx| {
-                    page.set_saved(key, is_saved);
+                    page.set_saved(key, is_saved, cx);
                     cx.notify();
                 });
             }
-            Err(e) => eprintln!("ain: couldn't save the secret: {e}"),
+            Err(e) => {
+                let what = if is_saved { format!("Couldn't save {label}") } else { format!("Couldn't remove {label}") };
+                cx.update(|cx| super::problem(cx, what, e, "SECRET_SAVE"));
+            }
         })
         .detach();
     }
@@ -359,16 +371,19 @@ impl Options {
                 }
             }
             Control::Choice(picker) => row_of(field, picker.render(200.0), cx),
-            Control::Text(text) => match field.kind {
-                Kind::Text { multiline: true, .. } => wide_row(field.label, field.hint, text.render_wide(), cx),
-                _ => row_of(field, text.render(240.0), cx),
-            },
-            Control::Color(text) => {
-                let fallback = if let Kind::Color(fallback) = field.kind { fallback } else { "" };
-                let color = text_of(&value).to_string();
-                let reset = move |_: &mut Window, cx: &mut App| app::save(cx, |settings| settings.set_option(id, key, fallback.into()));
-                row_of(field, color_field(key, text, &color, fallback, cx, reset), cx)
+            Control::Text(text) => {
+                // An emptied required field is saved empty, and says so: the widget needs it before it can work.
+                let flagged =
+                    |control: Div| control.when(field.required && text_of(&value).is_empty(), |control| control.child(required(danger)));
+                match field.kind {
+                    Kind::Text { multiline: true, .. } => {
+                        wide_row(field.label, field.hint, flagged(v_flex().gap_1().child(text.render_wide())), cx)
+                    }
+                    _ => row_of(field, flagged(v_flex().items_end().gap_1().child(text.render(240.0))), cx),
+                }
             }
+            Control::Color(picker) => wide_row(field.label, field.hint, picker.clone(), cx),
+
             Control::List(text) => wide_row(field.label, field.hint, text.render_wide(), cx),
             Control::Folder(text) => {
                 let choose = Button::new(SharedString::from(format!("choose-{key}")))
@@ -401,11 +416,17 @@ impl Options {
                 let control = v_flex()
                     .gap_1()
                     .child(h_flex().items_center().gap_2().child(typed.render_masked().flex_1()).child(save).children(remove))
-                    .when(!state.is_empty(), |control| control.child(note(state, cx)));
+                    .when(!state.is_empty(), |control| control.child(note(state, cx)))
+                    .when(field.required && *saved == Some(false), |control| control.child(required(danger)));
                 wide_row(field.label, field.hint, control, cx)
             }
         }
     }
+}
+
+/// What a required option says while it is left empty.
+fn required(danger: gpui_kit::Hsla) -> Div {
+    div().text_xs().text_color(danger).child("Required.")
 }
 
 /// An option's row: its label and hint, with its control.
@@ -467,11 +488,14 @@ pub struct Page {
     options: Entity<Options>,
     /// What the widget sets up itself (its engine, its models…), built once for the page.
     panel: Option<AnyView>,
+    _setup: [Subscription; 2],
 }
 
 impl Page {
     pub fn new(meta: &'static Meta, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            // Its "Needs setup" mark follows its options and its secrets.
+            _setup: [cx.observe_global::<Ain>(|_, cx| cx.notify()), cx.observe_global::<setup::Secrets>(|_, cx| cx.notify())],
             meta,
             shortcuts: (!commands_of(Some(meta.id)).is_empty()).then(|| cx.new(|cx| Shortcuts::of(meta.id, cx))),
             options: cx.new(|cx| Options::new(meta, false, window, cx)),
@@ -502,7 +526,13 @@ impl Render for Page {
         let head = h_flex().items_center().gap_3().child(tile(meta.icon, cx)).child(
             v_flex()
                 .gap_0p5()
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(meta.label))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(meta.label))
+                        .children(setup::badge(meta, cx)),
+                )
                 .child(div().text_sm().text_color(muted).child(meta.description)),
         );
         v_flex()

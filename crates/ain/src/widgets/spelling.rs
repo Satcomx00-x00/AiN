@@ -61,7 +61,6 @@ const OWN_ENGINE: Own = Own {
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(200.0),
     options: &[
         // Drawn by the settings panel, which knows the providers and the downloads.
         ENGINE,

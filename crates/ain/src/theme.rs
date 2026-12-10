@@ -107,6 +107,37 @@ pub fn typed_hex(typed: &str) -> Option<String> {
     }
 }
 
+/// Hue 0–360, saturation and value 0–1, as a color picker shows them.
+pub type Hsv = [f64; 3];
+
+/// A color ("#rrggbb") as a picker shows it; black for anything else.
+pub fn hex_to_hsv(hex: &str) -> Hsv {
+    let rgb = parse_hex(hex).unwrap_or(0);
+    let [r, g, b] = [16, 8, 0].map(|shift| f64::from((rgb >> shift) & 0xff) / 255.0);
+    let max = r.max(g).max(b);
+    let spread = max - r.min(g).min(b);
+    let sixth = if spread == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / spread) % 6.0
+    } else if max == g {
+        (b - r) / spread + 2.0
+    } else {
+        (r - g) / spread + 4.0
+    };
+    [(sixth * 60.0 + 360.0) % 360.0, if max == 0.0 { 0.0 } else { spread / max }, max]
+}
+
+/// What a picker shows, as the settings store it: "#rrggbb".
+pub fn hsv_to_hex([hue, saturation, value]: Hsv) -> String {
+    let channel = |n: f64| {
+        let k = (n + hue / 60.0) % 6.0;
+        let c = value - value * saturation * k.min(4.0 - k).clamp(0.0, 1.0);
+        (c * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    format!("#{:02x}{:02x}{:02x}", channel(5.0), channel(3.0), channel(1.0))
+}
+
 /// Whether dark text reads better than light text on this color (WCAG relative luminance).
 pub fn is_light(rgb: u32) -> bool {
     let channel = |shift: u32| {
@@ -161,6 +192,40 @@ pub fn palette(theme: &Theme, pill_color: &str, accent_color: &str) -> Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_color_survives_the_trip_through_the_picker() {
+        for color in ["#000000", "#ffffff", "#0a84ff", "#ff375f", "#7aa2f7", "#272822"] {
+            assert_eq!(hsv_to_hex(hex_to_hsv(color)), color);
+        }
+        for theme in THEMES {
+            for color in [theme.bg, theme.fg, theme.accent] {
+                assert_eq!(hsv_to_hex(hex_to_hsv(color)), color, "{}", theme.id);
+            }
+        }
+    }
+
+    #[test]
+    fn reads_hue_saturation_and_value() {
+        assert_eq!(hex_to_hsv("#ff0000"), [0.0, 1.0, 1.0]);
+        assert_eq!(hex_to_hsv("#00ff00"), [120.0, 1.0, 1.0]);
+        assert_eq!(hex_to_hsv("#0000ff"), [240.0, 1.0, 1.0]);
+        // A hue below red's wraps around rather than going negative.
+        assert_eq!(hex_to_hsv("#ff0080")[0].round(), 330.0);
+        // Grays have no hue, black no saturation either; so has what isn't a color.
+        assert_eq!(hex_to_hsv("#808080"), [0.0, 0.0, 128.0 / 255.0]);
+        assert_eq!(hex_to_hsv("#000000"), [0.0, 0.0, 0.0]);
+        assert_eq!(hex_to_hsv("orange"), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn writes_what_the_picker_shows_as_the_settings_store_it() {
+        assert_eq!(hsv_to_hex([0.0, 0.5, 0.75]), "#bf6060");
+        assert_eq!(hsv_to_hex([120.0, 1.0, 1.0]), "#00ff00");
+        assert_eq!(hsv_to_hex([359.0, 1.0, 1.0]), "#ff0004");
+        assert_eq!(hsv_to_hex([200.0, 0.0, 1.0]), "#ffffff");
+        assert_eq!(hsv_to_hex([200.0, 1.0, 0.0]), "#000000");
+    }
 
     #[test]
     fn every_theme_has_a_unique_id_and_real_colors() {

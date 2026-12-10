@@ -1,9 +1,11 @@
 //! Settings → Pill: a live preview of the pill to drag widgets onto, each side as an ordered list,
 //! the tabs, the widget list, and the selected widget's settings.
 
+use std::{cell::RefCell, rc::Rc};
+
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    AnyElement, App, AppContext, Bounds, Context, Div, DragMoveEvent, Entity, FontWeight, Global, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -175,6 +177,25 @@ pub fn dropped(layout: &config::Layout, meta: &Meta, from: Option<Zone>, to: Zon
     Some(placed(layout, meta.id, from, to, index))
 }
 
+/// A widget as a zone draws it: its id, and its box on the page (left, top, width, height).
+pub type Drawn = (&'static str, [f32; 4]);
+
+/// Where a drop at `at` lands among the `items` of a zone, in their order: before the first one
+/// whose middle the pointer hasn't passed, else after the last, else at the zone's start. A side's
+/// list runs `down` the page; the pill and the tabs run across, the tabs on several rows when they
+/// must. `dragged` itself is no neighbour to land beside.
+pub fn landing(items: &[Drawn], at: (f32, f32), down: bool, dragged: &str) -> Spot<'static> {
+    let (x, y) = at;
+    let others = || items.iter().filter(|(id, _)| *id != dragged);
+    let ahead = |[left, top, width, height]: [f32; 4]| {
+        if down { y < top + height / 2.0 } else { y < top || (y <= top + height && x < left + width / 2.0) }
+    };
+    match others().find(|(_, area)| ahead(*area)) {
+        Some(&(id, _)) => Spot::Before(id),
+        None => others().next_back().map_or(Spot::Start, |&(id, _)| Spot::After(id)),
+    }
+}
+
 /// The widgets of a zone the page draws, in order: those the app knows.
 pub fn listed(layout: &config::Layout, zone: Zone) -> Vec<&'static Meta> {
     zone.ids(layout).iter().filter_map(|id| widget::by_id(id)).collect()
@@ -244,17 +265,37 @@ impl Render for Ghost {
     }
 }
 
-/// Where a drop lands, as the page's elements know it.
+/// A place on the page that takes drops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target {
-    /// Before a widget of a zone.
-    Before(Zone, &'static str),
-    /// At the end of a zone's list.
-    End(Zone),
-    /// After the last widget an end of the preview pill shows.
+enum Area {
+    /// An end of the preview pill, among what it shows.
     Shown(Zone),
+    /// A zone's whole list: a side's card, the tabs.
+    List(Zone),
     /// The widget list: out of the zone it came from.
     Shelf,
+}
+
+impl Area {
+    fn zone(self) -> Option<Zone> {
+        match self {
+            Self::Shown(zone) | Self::List(zone) => Some(zone),
+            Self::Shelf => None,
+        }
+    }
+
+    /// Whether its widgets run down the page rather than across.
+    fn down(self) -> bool {
+        matches!(self, Self::List(Zone::Left | Zone::Right))
+    }
+}
+
+/// Where something was drawn: a place that takes drops, or one of its widgets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    area: Area,
+    widget: Option<&'static str>,
+    bounds: Bounds<Pixels>,
 }
 
 /// The widget whose settings show on the page, kept while the window is open.
@@ -267,6 +308,11 @@ pub struct Pill {
     width: Number,
     /// The selected widget and its options.
     inspected: Option<(&'static str, Entity<Options>)>,
+    /// Where the places that take drops, and their widgets, were last drawn.
+    seen: Rc<RefCell<Vec<Seen>>>,
+    /// The widget being dragged, and where it would land if dropped now.
+    lifted: Option<Dragged>,
+    over: Option<(Area, Spot<'static>)>,
     _settings: Subscription,
 }
 
@@ -281,6 +327,9 @@ impl Pill {
         let mut pill = Self {
             width: Number::in_range(WIDTH_RANGE, width, cx, |px, cx| app::save(cx, |s| s.general.pill_width = px)),
             inspected: None,
+            seen: Rc::default(),
+            lifted: None,
+            over: None,
             _settings: settings,
         };
         if let Some(id) = cx.default_global::<Selected>().0 {
@@ -303,28 +352,101 @@ impl Pill {
         cx.notify();
     }
 
-    fn drop(&mut self, dragged: Dragged, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(meta) = widget::by_id(dragged.id) else { return };
+    /// Keeps where `area`, or one of its widgets, is drawn: laid over it, it takes no room and no pointer.
+    fn mark(&self, area: Area, widget: Option<&'static str>) -> impl IntoElement + use<> {
+        let seen = self.seen.clone();
+        canvas(
+            move |bounds, _, _| {
+                let mut seen = seen.borrow_mut();
+                seen.retain(|other| (other.area, other.widget) != (area, widget));
+                seen.push(Seen { area, widget, bounds });
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// The widgets `area` draws, in order, each with its box on the page.
+    fn drawn(&self, area: Area, cx: &App) -> Vec<Drawn> {
         let settings = &cx.global::<Ain>().settings;
-        let layout = &settings.layout;
-        let last = |metas: Vec<&'static str>| metas.into_iter().rfind(|id| *id != meta.id);
-        let next = match target {
-            Target::Shelf => dragged.from.map(|from| removed(layout, meta.id, &[from])),
-            Target::Before(zone, before) => dropped(layout, meta, dragged.from, zone, Spot::Before(before)),
-            Target::End(zone) => {
-                let after = zone.ids(layout).iter().rfind(|id| *id != meta.id).cloned();
-                dropped(layout, meta, dragged.from, zone, after.as_deref().map_or(Spot::Start, Spot::After))
-            }
-            Target::Shown(zone) => {
-                let shown = previewed(settings, zone).into_iter().map(|(meta, _)| meta.id).collect();
-                dropped(layout, meta, dragged.from, zone, last(shown).map_or(Spot::Start, Spot::After))
-            }
+        let ids: Vec<&'static str> = match area {
+            Area::Shown(side) => previewed(settings, side).into_iter().map(|(meta, _)| meta.id).collect(),
+            Area::List(zone) => listed(&settings.layout, zone).into_iter().map(|meta| meta.id).collect(),
+            Area::Shelf => Vec::new(),
+        };
+        let seen = self.seen.borrow();
+        let at = |id: &'static str| seen.iter().find(|seen| seen.area == area && seen.widget == Some(id)).map(|seen| seen.bounds);
+        let sides = |b: Bounds<Pixels>| [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
+        ids.into_iter().filter_map(|id| Some((id, sides(at(id)?)))).collect()
+    }
+
+    /// Where the widget `dragged` would land with the pointer at `at`: the place under it that can
+    /// take the widget, and the spot there.
+    fn aim(&self, dragged: Dragged, at: Point<Pixels>, cx: &App) -> Option<(Area, Spot<'static>)> {
+        let meta = widget::by_id(dragged.id)?;
+        let area = self.seen.borrow().iter().find(|seen| seen.widget.is_none() && seen.bounds.contains(&at)).map(|seen| seen.area)?;
+        if !area.zone().is_none_or(|zone| zone.fits(meta)) {
+            return None;
+        }
+        Some((area, landing(&self.drawn(area, cx), (f32::from(at.x), f32::from(at.y)), area.down(), dragged.id)))
+    }
+
+    /// The pointer moved with a widget in hand: the caret goes where it would land.
+    fn drag_over(&mut self, event: &DragMoveEvent<Dragged>, _: &mut Window, cx: &mut Context<Self>) {
+        let dragged = *event.drag(cx);
+        let over = self.aim(dragged, event.event.position, cx);
+        if over != self.over || self.lifted != Some(dragged) {
+            (self.over, self.lifted) = (over, Some(dragged));
+            cx.notify();
+        }
+    }
+
+    fn drop(&mut self, dragged: Dragged, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        // Where the pointer is now, not where it last moved: a drop needs no move before it.
+        let spot = self.aim(dragged, window.mouse_position(), cx).filter(|(aimed, _)| *aimed == area).map(|(_, spot)| spot);
+        (self.over, self.lifted) = (None, None);
+        cx.notify();
+        let Some(meta) = widget::by_id(dragged.id) else { return };
+        let layout = &cx.global::<Ain>().settings.layout;
+        let next = match area.zone() {
+            None => dragged.from.map(|from| removed(layout, meta.id, &[from])),
+            Some(zone) => spot.and_then(|spot| dropped(layout, meta, dragged.from, zone, spot)),
         };
         let Some(next) = next else { return };
-        if target != Target::Shelf {
+        if area != Area::Shelf {
             self.select(meta.id, window, cx);
         }
         app::save(cx, |settings| settings.layout = next);
+    }
+
+    /// The mark of where a drop would land, when that is in `area` beside `widget`: laid over the
+    /// widget's edge, in the gap to its neighbour, so nothing moves under the pointer. For `None`,
+    /// the mark of a place that has no widget to land beside.
+    fn caret(&self, area: Area, widget: Option<&'static str>, cx: &App) -> Option<Div> {
+        let (_, spot) = self.over.filter(|(over, _)| *over == area)?;
+        let (down, caret) = (area.down(), div().rounded(px(2.0)).bg(cx.theme().primary));
+        // Across, it stands in the gap beside the widget; down a list, it lies on the line between two rows.
+        let beside = |caret: Div| {
+            if down { caret.absolute().left_3().right_3().h(px(3.0)) } else { caret.absolute().top_0p5().bottom_0p5().w(px(3.0)) }
+        };
+        match (spot, widget) {
+            (Spot::Start, None) => Some(if down { caret.flex_none().h(px(3.0)).mx_3() } else { caret.flex_none().w(px(3.0)).h(px(20.0)) }),
+            (Spot::Before(before), Some(widget)) if before == widget => {
+                Some(if down { beside(caret).top(px(-1.5)) } else { beside(caret).left(px(-3.5)) })
+            }
+            (Spot::After(after), Some(widget)) if after == widget => {
+                Some(if down { beside(caret).bottom(px(-1.5)) } else { beside(caret).right(px(-3.5)) })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `widget`, as `zone` draws it, is the one in hand.
+    fn is_lifted(&self, widget: &str, zone: Option<Zone>) -> bool {
+        self.lifted.is_some_and(|lifted| lifted.id == widget && lifted.from == zone)
     }
 
     /// Makes `element` something to drag: a press without moving selects it.
@@ -337,15 +459,12 @@ impl Pill {
     }
 
     /// Makes `element` a place to drop on, lit while something is dragged over it.
-    fn target<E: InteractiveElement + Styled>(&self, element: E, target: Target, cx: &mut Context<Self>) -> E {
-        let accent = cx.theme().primary;
+    fn target<E: InteractiveElement + Styled + ParentElement>(&self, element: E, area: Area, cx: &mut Context<Self>) -> E {
         let lit = cx.theme().primary.opacity(0.12);
-        let element = match target {
-            // Where it would land: before this one, on the edge its list runs from.
-            Target::Before(..) => element.drag_over::<Dragged>(move |style, _, _, _| style.border_color(accent)),
-            _ => element.drag_over::<Dragged>(move |style, _, _, _| style.bg(lit)),
-        };
-        element.on_drop(cx.listener(move |pill, dragged: &Dragged, window, cx| pill.drop(*dragged, target, window, cx)))
+        element
+            .child(self.mark(area, None))
+            .drag_over::<Dragged>(move |style, _, _, _| style.bg(lit))
+            .on_drop(cx.listener(move |pill, dragged: &Dragged, window, cx| pill.drop(*dragged, area, window, cx)))
     }
 
     /// A widget on the preview pill, drawn as the island draws it.
@@ -361,15 +480,16 @@ impl Pill {
             .px_1p5()
             .h(px(24.0))
             .rounded(px(7.0))
-            .border_l_2()
-            .border_color(gpui_kit::transparent_black())
+            .relative()
             .text_size(px(13.0 * look.text))
             .font_weight(FontWeight::SEMIBOLD)
             .when(selected, |chip| chip.bg(lit))
+            .when(self.is_lifted(meta.id, Some(side)), |chip| chip.opacity(0.3))
             .child(island::glance(Some(glance), &look))
+            .child(self.mark(Area::Shown(side), Some(meta.id)))
+            .children(self.caret(Area::Shown(side), Some(meta.id), cx))
             .tooltip(move |window, cx| Tooltip::new(meta.label).build(window, cx));
-        let chip = self.draggable(chip, meta, Some(side), cx);
-        self.target(chip, Target::Before(side, meta.id), cx).into_any_element()
+        self.draggable(chip, meta, Some(side), cx).into_any_element()
     }
 
     /// The preview: the pill at its width, with what each end shows now.
@@ -378,20 +498,23 @@ impl Pill {
         let look = ui::Look::of(cx);
         let (border, backdrop) = (cx.theme().border, cx.theme().secondary.opacity(0.5));
         let end = |pill: &Self, side: Zone, cx: &mut Context<Self>| {
-            let chips: Vec<AnyElement> =
-                previewed(&settings, side).into_iter().map(|(meta, said)| pill.chip(meta, &said, side, cx)).collect();
+            let area = Area::Shown(side);
+            let shown = previewed(&settings, side);
+            let chips: Vec<AnyElement> = shown.iter().map(|(meta, said)| pill.chip(meta, said, side, cx)).collect();
             let end = h_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .relative()
                 .items_center()
-                .gap_0p5()
+                .gap_1()
                 .px_1p5()
                 .overflow_hidden()
                 .when(side == Zone::Right, |end| end.justify_end())
-                .when(chips.is_empty(), |end| end.child(div().px_1().text_xs().text_color(look.muted).child(side.name())))
-                .children(chips);
-            pill.target(end, Target::Shown(side), cx)
+                .when(shown.is_empty(), |end| end.child(div().px_1().text_xs().text_color(look.muted).child(side.name())))
+                .children(chips)
+                .children(pill.caret(area, None, cx));
+            pill.target(end, area, cx)
         };
         let height = 34.0;
         let curve = height / 2.0 * settings.general.pill_curve as f32 / 100.0;
@@ -462,6 +585,8 @@ impl Pill {
         let theme = cx.theme();
         let (border, muted, foreground, lit) = (theme.border, theme.muted_foreground, theme.foreground, theme.secondary);
         let many = placed.len() > per_side;
+        let area = Area::List(side);
+        let empty = placed.is_empty();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (at, meta) in placed.into_iter().enumerate() {
             // Where the pill's share ends: the rest show only when one before them has nothing to show.
@@ -477,23 +602,25 @@ impl Pill {
                 .gap_2p5()
                 .px_3()
                 .py_1p5()
-                .border_t_2()
-                .border_color(gpui_kit::transparent_black())
+                .relative()
                 .when(self.selected() == Some(meta.id), |row| row.bg(lit))
                 .when(waiting, |row| row.opacity(0.6))
+                .when(self.is_lifted(meta.id, Some(side)), |row| row.opacity(0.3))
                 .child(ui::icon(GRIP).text_color(muted))
                 .child(div().w(px(14.0)).flex_none().text_xs().text_color(muted).child((at + 1).to_string()))
                 .child(ui::icon(meta.icon).text_color(foreground))
-                .child(div().flex_1().min_w_0().truncate().text_sm().child(meta.label));
-            let row = self.draggable(row, meta, Some(side), cx);
-            rows.push(self.target(row, Target::Before(side, meta.id), cx).into_any_element());
+                .child(div().flex_1().min_w_0().truncate().text_sm().child(meta.label))
+                .child(self.mark(area, Some(meta.id)))
+                .children(self.caret(area, Some(meta.id), cx));
+            rows.push(self.draggable(row, meta, Some(side), cx).into_any_element());
         }
-        let list = v_flex().min_h(px(44.0)).pb_2().when(rows.is_empty(), |list| list.child(Self::empty(cx))).children(rows);
+        rows.extend(self.caret(area, None, cx).map(IntoElement::into_any_element));
+        let list = v_flex().relative().min_h(px(44.0)).pt_0p5().pb_2().when(empty, |list| list.child(Self::empty(cx))).children(rows);
         card(cx)
             .flex_1()
             .min_w_0()
             .child(Self::head(format!("{} side", side.name()), hint, cx))
-            .child(self.target(list, Target::End(side), cx).border_t_1().border_color(border))
+            .child(self.target(list, area, cx).border_t_1().border_color(border))
     }
 
     /// The tabs of the open island, in order.
@@ -501,6 +628,8 @@ impl Pill {
         let placed = listed(&cx.global::<Ain>().settings.layout, Zone::Tabs);
         let theme = cx.theme();
         let (border, muted, lit, accent) = (theme.border, theme.muted_foreground, theme.secondary, theme.primary);
+        let area = Area::List(Zone::Tabs);
+        let empty = placed.is_empty();
         let mut tabs: Vec<AnyElement> = Vec::new();
         for (at, meta) in placed.into_iter().enumerate() {
             // Past the bar's limit, behind the island's More tab: marked where it starts, and dimmed.
@@ -511,26 +640,28 @@ impl Pill {
             let label = if spare { format!("{} (under More)", meta.label) } else { meta.label.to_string() };
             let tab = div()
                 .id(SharedString::from(format!("tab-{}", meta.id)))
-                .pl_1()
-                .border_l_2()
-                .border_color(gpui_kit::transparent_black())
+                .relative()
                 .when(spare, |tab| tab.opacity(0.55))
+                .when(self.is_lifted(meta.id, Some(Zone::Tabs)), |tab| tab.opacity(0.3))
                 .child(tile(meta.icon, cx).when(self.selected() == Some(meta.id), |tile| tile.bg(lit).border_1().border_color(accent)))
+                .child(self.mark(area, Some(meta.id)))
+                .children(self.caret(area, Some(meta.id), cx))
                 .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx));
-            let tab = self.draggable(tab, meta, Some(Zone::Tabs), cx);
-            tabs.push(self.target(tab, Target::Before(Zone::Tabs, meta.id), cx).into_any_element());
+            tabs.push(self.draggable(tab, meta, Some(Zone::Tabs), cx).into_any_element());
         }
+        tabs.extend(self.caret(area, None, cx).map(IntoElement::into_any_element));
         let hint = format!("When the island opens. The bar holds {MAX_TABS}; the rest go under ⋯ More.");
         let bar = h_flex()
+            .relative()
             .flex_wrap()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .min_h(px(52.0))
             .px_3()
             .py_2p5()
-            .when(tabs.is_empty(), |bar| bar.child(Self::empty(cx)))
+            .when(empty, |bar| bar.child(Self::empty(cx)))
             .children(tabs);
-        card(cx).child(Self::head("Tabs", hint, cx)).child(self.target(bar, Target::End(Zone::Tabs), cx).border_t_1().border_color(border))
+        card(cx).child(Self::head("Tabs", hint, cx)).child(self.target(bar, area, cx).border_t_1().border_color(border))
     }
 
     /// Every widget that can be placed: drag one from here, drop one here to take it away.
@@ -551,6 +682,7 @@ impl Pill {
                     .py_1p5()
                     .when(selected, |row| row.bg(lit))
                     .when(!selected, |row| row.hover(move |row| row.bg(hover)))
+                    .when(self.is_lifted(meta.id, None), |row| row.opacity(0.3))
                     .child(ui::icon(GRIP).text_color(muted))
                     .child(ui::icon(meta.icon).text_color(foreground))
                     .child(
@@ -575,8 +707,9 @@ impl Pill {
             .text_xs()
             .text_color(muted)
             .child("Drop here to remove");
-        let shelf = card(cx).flex_1().min_w_0().child(Self::head("Widgets", "", cx)).child(remove).child(v_flex().pb_2().children(rows));
-        self.target(shelf, Target::Shelf, cx)
+        let shelf =
+            card(cx).relative().flex_1().min_w_0().child(Self::head("Widgets", "", cx)).child(remove).child(v_flex().pb_2().children(rows));
+        self.target(shelf, Area::Shelf, cx)
     }
 
     /// The selected widget's settings: where it goes, how it looks there, and its options.
@@ -677,6 +810,11 @@ impl Pill {
 
 impl Render for Pill {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Dropped anywhere, or let go of: nothing is in hand any more.
+        if !cx.has_active_drag() {
+            (self.over, self.lifted) = (None, None);
+        }
+        self.seen.borrow_mut().clear();
         let settings = &cx.global::<Ain>().settings;
         let is_default = settings.layout == default_layout() && settings.pill == PillLook::default();
         let restore = Button::new("restore-layout").label("Restore default layout").small().disabled(is_default).on_click(|_, _, cx| {
@@ -686,6 +824,7 @@ impl Render for Pill {
             });
         });
         page("Pill", "Drag widgets into a side of the pill or the tabs, or select one to set it up.", cx)
+            .on_drag_move(cx.listener(Self::drag_over))
             .child(h_flex().justify_end().child(restore))
             .child(self.stage(cx))
             .child(
@@ -804,6 +943,70 @@ mod tests {
         // From one end to the other: it leaves the first.
         let across = drop("clock", Some(Zone::Left), Zone::Right, Spot::Before("media")).unwrap();
         assert_eq!((across.glance.left, across.glance.right), (vec![], ids(&["gone", "clock", "media", "stats"])));
+    }
+
+    #[test]
+    fn a_drop_lands_before_or_after_a_widget_by_the_middle_of_it() {
+        // Two chips on an end of the pill, side by side.
+        let pill: [Drawn; 2] = [("clock", [100.0, 10.0, 60.0, 24.0]), ("stats", [164.0, 10.0, 40.0, 24.0])];
+        let across = |x: f32, dragged: &str| landing(&pill, (x, 20.0), false, dragged);
+        assert_eq!(across(110.0, "timer"), Spot::Before("clock"));
+        assert_eq!(across(129.0, "timer"), Spot::Before("clock"));
+        assert_eq!(across(131.0, "timer"), Spot::Before("stats"));
+        assert_eq!(across(183.0, "timer"), Spot::Before("stats"));
+        assert_eq!(across(185.0, "timer"), Spot::After("stats"));
+        assert_eq!(across(20.0, "timer"), Spot::Before("clock"), "left of them all");
+        assert_eq!(across(900.0, "timer"), Spot::After("stats"), "in the end's empty room");
+        // The widget in hand is no neighbour of itself.
+        assert_eq!(across(110.0, "clock"), Spot::Before("stats"));
+        assert_eq!(across(900.0, "stats"), Spot::After("clock"));
+        assert_eq!(landing(&pill[..1], (110.0, 20.0), false, "clock"), Spot::Start);
+        assert_eq!(landing(&[], (110.0, 20.0), false, "timer"), Spot::Start, "an end that shows nothing");
+    }
+
+    #[test]
+    fn a_sides_list_runs_down_the_page_and_the_tabs_wrap_onto_rows() {
+        let list: [Drawn; 3] =
+            [("clock", [0.0, 100.0, 300.0, 30.0]), ("stats", [0.0, 130.0, 300.0, 30.0]), ("media", [0.0, 160.0, 300.0, 30.0])];
+        let down = |y: f32| landing(&list, (250.0, y), true, "timer");
+        assert_eq!(
+            [down(90.0), down(114.0), down(116.0), down(150.0), down(176.0)],
+            [Spot::Before("clock"), Spot::Before("clock"), Spot::Before("stats"), Spot::Before("media"), Spot::After("media")]
+        );
+        // Two rows of tabs: the pointer's row is the one that counts.
+        let tabs: [Drawn; 4] = [
+            ("a", [0.0, 0.0, 30.0, 30.0]),
+            ("b", [36.0, 0.0, 30.0, 30.0]),
+            ("c", [0.0, 36.0, 30.0, 30.0]),
+            ("d", [36.0, 36.0, 30.0, 30.0]),
+        ];
+        let across = |x: f32, y: f32| landing(&tabs, (x, y), false, "timer");
+        assert_eq!(across(40.0, 10.0), Spot::Before("b"));
+        assert_eq!(across(200.0, 10.0), Spot::Before("c"), "past the end of the first row");
+        assert_eq!(across(5.0, 50.0), Spot::Before("c"));
+        assert_eq!(across(60.0, 50.0), Spot::After("d"));
+        assert_eq!(across(5.0, 33.0), Spot::Before("c"), "between the rows");
+    }
+
+    #[test]
+    fn a_drop_into_a_list_lands_behind_what_it_draws_and_on_an_empty_end_at_its_start() {
+        // "gone" is an id the page doesn't draw: the last drawn widget is the neighbour.
+        let layout = config::Layout { glance: Glances { left: ids(&["clock", "gone"]), right: ids(&["gone"]) }, tabs: vec![] };
+        let list: [Drawn; 1] = [("clock", [0.0, 100.0, 300.0, 30.0])];
+        let spot = landing(&list, (10.0, 400.0), true, "stats");
+        assert_eq!(dropped(&layout, meta("stats"), None, Zone::Left, spot).unwrap().glance.left, ["clock", "stats", "gone"]);
+        let spot = landing(&[], (10.0, 10.0), false, "stats");
+        assert_eq!(dropped(&layout, meta("stats"), None, Zone::Right, spot).unwrap().glance.right, ["stats", "gone"]);
+    }
+
+    #[test]
+    fn only_a_sides_list_runs_down_and_the_widget_list_is_no_zone() {
+        assert!(Area::List(Zone::Left).down() && Area::List(Zone::Right).down());
+        assert!(!Area::List(Zone::Tabs).down() && !Area::Shown(Zone::Left).down() && !Area::Shelf.down());
+        assert_eq!(
+            [Area::Shown(Zone::Right).zone(), Area::List(Zone::Tabs).zone(), Area::Shelf.zone()],
+            [Some(Zone::Right), Some(Zone::Tabs), None]
+        );
     }
 
     #[test]

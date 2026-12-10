@@ -10,16 +10,18 @@ mod notifications;
 mod pill;
 mod providers;
 mod search;
+mod setup;
 mod shortcuts;
+mod toasts;
 mod widgets;
 
 use std::time::Duration;
 
 use ain_core::settings::{Navigate, valid_target};
 use gpui_kit::{
-    AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
-    Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    Animation, AnimationExt, AnyElement, AnyView, AnyWindowHandle, App, AppContext, Bounds, Context, Div, DragMoveEvent, Entity,
+    FocusHandle, Focusable, FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
     component::{
         ActiveTheme, Sizable, Theme, ThemeMode, h_flex,
         input::{Input, InputEvent, InputState},
@@ -32,9 +34,12 @@ use gpui_kit::{
     px, size,
 };
 
-use self::controls::Sought;
+use self::{
+    controls::Sought,
+    toasts::{Problem, Toasts},
+};
 use crate::{
-    app::Ain,
+    app::{Ain, SaveState, Saving},
     ui,
     widget::{self, CATALOGUE, Meta, follow},
 };
@@ -43,8 +48,12 @@ const TITLE: &str = "AiN settings";
 const SIZE: (f32, f32) = (820.0, 600.0);
 const MIN_SIZE: (f32, f32) = (640.0, 480.0);
 const NAV_WIDTH: f32 = 216.0;
-/// How long a note stays.
-const NOTE: Duration = Duration::from_secs(4);
+/// Up to this wide, the menu leaves the window to the page: a bar at the top opens it as a drawer.
+const NARROW: f32 = 760.0;
+/// The drawer's width, and the most of the window it takes.
+const DRAWER: f32 = 280.0;
+const DRAWER_SHARE: f32 = 0.86;
+const DRAWER_SLIDE: Duration = Duration::from_millis(220);
 /// How near the top or bottom of the page a drag scrolls it, and how fast at the very edge (px a move).
 const EDGE: f32 = 48.0;
 const SPEED: f32 = 14.0;
@@ -54,6 +63,7 @@ const SEEK_FRAMES: u8 = 6;
 const GRID: &str = r#"<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>"#;
 const SEARCH: &str = r#"<circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/>"#;
 const CHEVRON: &str = r#"<path d="M6.5 4 10.5 8l-4 4"/>"#;
+const MENU: &str = r#"<path d="M2.75 4.5h10.5M2.75 8h10.5M2.75 11.5h10.5"/>"#;
 /// The notification history's widget id: listed under Notifications in the menu.
 const HISTORY: &str = "notifications";
 
@@ -231,6 +241,27 @@ pub fn note(cx: &mut App, text: impl Into<SharedString>) {
     cx.defer(move |cx| _ = view.update(cx, |settings, cx| settings.say(text, cx)));
 }
 
+/// Says what went wrong in the open window, until it is closed there: `title` failed because of
+/// `error`, under `code` (e.g. "SETTINGS_SAVE"), which is what to quote when asking for help.
+/// Without the window, it only reaches the console.
+pub fn problem(cx: &mut App, title: impl Into<String>, error: impl std::fmt::Display, code: &'static str) {
+    let problem = Problem { title: title.into(), message: error.to_string(), code };
+    eprintln!("ain: [{code}] {}: {}", problem.title, problem.message);
+    let Some(Open::Shown { view, .. }) = cx.try_global::<Open>() else { return };
+    let view = view.clone();
+    cx.defer(move |cx| _ = view.update(cx, |settings, cx| settings.warn(problem, cx)));
+}
+
+/// Whether a window `width` px wide has the menu as a drawer.
+pub fn is_narrow(width: f32) -> bool {
+    width <= NARROW
+}
+
+/// How wide the drawer is in a window `width` px wide.
+pub fn drawer_width(width: f32) -> f32 {
+    DRAWER.min(width * DRAWER_SHARE)
+}
+
 /// How far to scroll with the pointer at `y`: toward the edge it's near, faster nearer it.
 pub fn edge_speed(y: f32, top: f32, bottom: f32) -> f32 {
     let into = if y < top + EDGE {
@@ -335,9 +366,10 @@ pub struct Settings {
     picked: usize,
     scroll: ScrollHandle,
     focus: FocusHandle,
-    /// A short note, and which one it is: a newer one isn't taken away by the older one's timer.
-    note: Option<SharedString>,
-    noted: usize,
+    /// Notes and problems, in the window's corner.
+    toasts: Toasts,
+    /// The menu's drawer is open (narrow windows only; wide, the menu is always there).
+    menu_open: bool,
     /// Frames left to find the row a search result led to.
     seeking: u8,
     _search: Subscription,
@@ -352,6 +384,10 @@ impl Settings {
         })
         .detach();
         follow(cx, |_, Navigate(target): Navigate, cx| go(cx, &target));
+        // The foot of the menu says whether the last change is saved; its items, which widgets need setting up.
+        cx.observe_global::<SaveState>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<setup::Secrets>(|_, cx| cx.notify()).detach();
+        setup::ask(cx);
         cx.set_global(Sought::default());
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let typed = cx.subscribe_in(&search, window, |settings, search, event: &InputEvent, window, cx| match event {
@@ -375,15 +411,16 @@ impl Settings {
             picked: 0,
             scroll: ScrollHandle::new(),
             focus,
-            note: None,
-            noted: 0,
+            toasts: Toasts::default(),
+            menu_open: false,
             seeking: 0,
             _search: typed,
         }
     }
 
-    /// Goes to `place`, leaving the search and whatever row it had lit.
+    /// Goes to `place`, leaving the search and whatever row it had lit. Picking a place closes the drawer.
     fn show(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_open = false;
         self.seek(None, window, cx);
         self.clear_search(window, cx);
         self.go_to(place, window, cx);
@@ -404,23 +441,6 @@ impl Settings {
             self.search.update(cx, |search, cx| search.set_value("", window, cx));
         }
         self.picked = 0;
-    }
-
-    fn say(&mut self, text: SharedString, cx: &mut Context<Self>) {
-        self.noted += 1;
-        self.note = Some(text);
-        cx.notify();
-        let noted = self.noted;
-        cx.spawn(async move |settings, cx| {
-            cx.background_executor().timer(NOTE).await;
-            _ = settings.update(cx, |settings, cx| {
-                if settings.noted == noted {
-                    settings.note = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     /// Lights the row called `field` on the page shown, and brings it into view once it is drawn.
@@ -481,6 +501,11 @@ impl Settings {
                 cx.notify();
                 cx.stop_propagation();
             }
+            "escape" if self.menu_open => {
+                self.menu_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            }
             "down" if searching => {
                 self.picked = (self.picked + 1).min(self.found().len().saturating_sub(1));
                 cx.notify();
@@ -510,6 +535,7 @@ impl Settings {
     fn item(&self, item: Item, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (foreground, muted, lit, hover) = (theme.foreground, theme.muted_foreground, theme.secondary, theme.secondary.opacity(0.5));
+        let mut dot = None;
         let (id, icon, label, indent): (SharedString, &'static str, &'static str, bool) = match item {
             Item::Group(title) => {
                 return div()
@@ -526,6 +552,7 @@ impl Settings {
             Item::AllWidgets => ("all-widgets".into(), GRID, "All widgets", false),
             Item::Widget { id, .. } => {
                 let Some(meta) = widget::by_id(id) else { return div().into_any_element() };
+                dot = setup::dot(meta, cx);
                 (format!("widget-{id}").into(), meta.icon, meta.label, true)
             }
         };
@@ -547,18 +574,16 @@ impl Settings {
             .when(!current, |item| item.hover(move |item| item.bg(hover)))
             .on_click(cx.listener(move |settings, _, window, cx| settings.show(place, window, cx)))
             .child(ui::icon(icon).size(px(16.0)).text_color(if current { foreground } else { muted }))
-            .child(div().min_w_0().truncate().child(label))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(dot)
             .into_any_element()
     }
 
-    fn menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border, sidebar) = (theme.muted_foreground, theme.border, theme.sidebar);
-        let brand = h_flex()
+    fn brand(cx: &App) -> Div {
+        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        h_flex()
             .items_center()
             .gap_2()
-            .px_2()
-            .pb_3()
             .child(
                 div()
                     .w(px(30.0))
@@ -569,15 +594,45 @@ impl Settings {
                     .border_color(border),
             )
             .child(div().font_weight(FontWeight::BOLD).child("AiN"))
-            .child(div().text_sm().text_color(muted).child("Settings"));
-        let search = Input::new(&self.search)
-            .small()
-            .cleanable(true)
-            .prefix(ui::icon(SEARCH).text_color(muted))
-            .suffix(h_flex().gap_0p5().child(Kbd::label("Ctrl")).child(Kbd::label("F")));
+            .child(div().text_sm().text_color(muted).child("Settings"))
+    }
+
+    /// The search box; `keys` shows its shortcut in it, where there is room.
+    fn search_box(&self, keys: bool, cx: &App) -> Input {
+        let search = Input::new(&self.search).small().cleanable(true).prefix(ui::icon(SEARCH).text_color(cx.theme().muted_foreground));
+        if keys { search.suffix(h_flex().gap_0p5().child(Kbd::label("Ctrl")).child(Kbd::label("F"))) } else { search }
+    }
+
+    /// Whether the last change is on disk, at the foot of the menu.
+    fn status(cx: &App) -> Div {
+        let state = cx.try_global::<SaveState>().map_or(Saving::Saved, |saving| saving.state);
+        let (muted, palette) = (cx.theme().muted_foreground, cx.global::<Ain>().palette);
+        let (dot, text) = match state {
+            Saving::Saved => (ui::color(palette.ok), muted),
+            Saving::Pending => (muted, muted),
+            Saving::Failed => (ui::color(palette.hot), ui::color(palette.hot)),
+        };
+        h_flex()
+            .items_center()
+            .gap(px(7.0))
+            .px_2p5()
+            .pt_1p5()
+            .pb_0p5()
+            .text_xs()
+            .text_color(text)
+            .child(div().size(px(6.0)).flex_none().rounded_full().bg(dot))
+            .child(state.label())
+    }
+
+    /// The menu: beside the page, or over it as a drawer `drawer` px wide, which leaves the search
+    /// box to the bar that opened it.
+    fn menu(&self, drawer: Option<f32>, cx: &mut Context<Self>) -> Div {
+        let (border, sidebar) = (cx.theme().border, cx.theme().sidebar);
         let items: Vec<AnyElement> = menu(CATALOGUE).into_iter().map(|item| self.item(item, cx)).collect();
+        let foot =
+            v_flex().pt_2().border_t_1().border_color(border).child(self.item(Item::Section(Section::About), cx)).child(Self::status(cx));
         v_flex()
-            .w(px(NAV_WIDTH))
+            .w(px(drawer.unwrap_or(NAV_WIDTH)))
             .flex_none()
             .h_full()
             .p_3()
@@ -585,10 +640,44 @@ impl Settings {
             .bg(sidebar)
             .border_r_1()
             .border_color(border)
-            .child(brand)
-            .child(search)
+            .child(Self::brand(cx).px_2().pb_3())
+            .children(drawer.is_none().then(|| self.search_box(true, cx)))
             .child(div().flex_1().min_h_0().child(v_flex().id("nav-list").size_full().gap_0p5().overflow_y_scrollbar().children(items)))
-            .child(div().pt_2().border_t_1().border_color(border).child(self.item(Item::Section(Section::About), cx)))
+            .child(foot)
+    }
+
+    /// The bar at the top of a narrow window: it opens the menu, and holds the search box, always in reach.
+    fn topbar(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let (foreground, border, sidebar, hover) = (theme.foreground, theme.border, theme.sidebar, theme.secondary);
+        let button = div()
+            .id("menu-button")
+            .size(px(34.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .hover(move |button| button.bg(hover))
+            .on_click(cx.listener(|settings, _, _, cx| {
+                settings.menu_open = !settings.menu_open;
+                cx.notify();
+            }))
+            .child(ui::icon(MENU).size(px(18.0)).text_color(foreground));
+        h_flex()
+            .flex_none()
+            .w_full()
+            .items_center()
+            .gap_2p5()
+            .px_3()
+            .py_2()
+            .bg(sidebar)
+            .border_b_1()
+            .border_color(border)
+            .child(button)
+            .child(Self::brand(cx).flex_none())
+            .child(div().flex_1().min_w_0().flex().justify_end().child(div().w_full().max_w(px(380.0)).child(self.search_box(false, cx))))
     }
 
     /// What the search found, each result leading to its setting.
@@ -640,43 +729,62 @@ fn page_of(place: Place, window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        let narrow = is_narrow(width);
+        // Wide again, the menu is beside the page: no drawer is left open behind it.
+        self.menu_open &= narrow;
         let searching = !self.query.trim().is_empty();
         let shown = if searching { self.results(cx) } else { self.page.clone().into_any_element() };
-        let theme = cx.theme();
-        let (background, foreground, border, popover) = (theme.background, theme.foreground, theme.border, theme.popover);
-        let note =
-            self.note.clone().map(|text| {
-                h_flex().absolute().bottom_4().left_0().right_0().justify_center().child(
-                    div().px_3().py_2().rounded(px(10.0)).border_1().border_color(border).bg(popover).text_sm().shadow_md().child(text),
-                )
-            });
-        h_flex()
+        let (background, foreground) = (cx.theme().background, cx.theme().foreground);
+        let page = div()
+            .flex_1()
+            .relative()
+            .on_drag_move(cx.listener(Self::drag_scroll))
+            .child(
+                div()
+                    .id("page")
+                    .size_full()
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .child(div().max_w(px(760.0)).mx_auto().px_6().py_6().child(shown)),
+            )
+            .vertical_scrollbar(&self.scroll);
+        let root = div()
             .size_full()
-            .items_start()
+            .relative()
+            .flex()
             .bg(background)
             .text_color(foreground)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            .child(self.menu(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .relative()
-                    .on_drag_move(cx.listener(Self::drag_scroll))
-                    .child(
-                        div()
-                            .id("page")
-                            .size_full()
-                            .track_scroll(&self.scroll)
-                            .overflow_y_scroll()
-                            .child(div().max_w(px(760.0)).mx_auto().px_6().py_6().child(shown)),
-                    )
-                    .vertical_scrollbar(&self.scroll)
-                    .children(note),
-            )
+            .on_key_down(cx.listener(Self::key_down));
+        let root = if narrow {
+            let drawer = self.menu_open.then(|| {
+                let wide = drawer_width(width);
+                let backdrop = div()
+                    .id("menu-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(gpui_kit::black().opacity(0.45))
+                    .occlude()
+                    .on_click(cx.listener(|settings, _, _, cx| {
+                        settings.menu_open = false;
+                        cx.notify();
+                    }));
+                let menu = self.menu(Some(wide), cx).absolute().top_0().left_0().shadow_lg().occlude().with_animation(
+                    "menu-drawer",
+                    Animation::new(DRAWER_SLIDE).with_easing(gpui_kit::ease_out_quint()),
+                    move |menu, shown| menu.left(px(-wide * (1.0 - shown))),
+                );
+                [backdrop.into_any_element(), menu.into_any_element()]
+            });
+            root.flex_col().child(self.topbar(cx)).child(page.min_h_0().w_full()).children(drawer.into_iter().flatten())
+        } else {
+            root.items_start().child(self.menu(None, cx)).child(page.min_w_0().h_full())
+        };
+        root.children(self.toasts(width, cx))
     }
 }
 
@@ -706,6 +814,13 @@ mod tests {
         let others: Vec<&str> = CATALOGUE.iter().map(|meta| meta.id).filter(|id| *id != HISTORY).collect();
         assert_eq!(listed, others);
         assert_eq!(items[items.len() - 2..], [Item::Group("Integrations"), Item::Section(Section::Providers)]);
+    }
+
+    #[test]
+    fn a_narrow_window_has_the_menu_as_a_drawer_that_leaves_some_of_the_page_in_sight() {
+        assert_eq!([is_narrow(640.0), is_narrow(760.0), is_narrow(761.0), is_narrow(SIZE.0)], [true, true, false, false]);
+        assert!(is_narrow(MIN_SIZE.0), "the narrowest window has the drawer");
+        assert_eq!([drawer_width(760.0), drawer_width(640.0), drawer_width(300.0).round()], [280.0, 280.0, 258.0]);
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub const META: Meta = Meta {
     })
 };
 
+/// The tallest the list gets in the tab, in px: past it, it scrolls.
+const LIST: f32 = 150.0;
 const CLOSE: &str = r#"<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>"#;
 
 pub struct History {
@@ -176,8 +178,7 @@ impl Render for History {
             // Rows reach a little past the heading on both sides, so their text lines up with it.
             div()
                 .id("notices")
-                .flex_1()
-                .min_h_0()
+                .max_h(px(LIST))
                 .mx(px(-6.0))
                 .pb(px(8.0))
                 .flex()
@@ -188,7 +189,9 @@ impl Render for History {
                 .into_any_element()
         };
 
-        div().flex_1().min_h_0().flex().flex_col().gap(px(4.0)).child(head).child(body)
+        // With something to list, the tab is as tall as its rows, so the panel holds a whole one, buttons included.
+        let tab = div().flex().flex_col().gap(px(4.0)).child(head).child(body);
+        if self.history.is_empty() { tab.flex_1().min_h_0() } else { tab }
     }
 }
 

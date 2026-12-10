@@ -59,7 +59,6 @@ const VOICES: &[(&str, &str)] = &[
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(200.0),
     options: &[
         // Drawn by the settings panel: this computer, or an AI provider whose server and token it uses.
         ENGINE,

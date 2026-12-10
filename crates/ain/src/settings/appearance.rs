@@ -2,8 +2,8 @@
 
 use ain_core::settings::play_greeting;
 use gpui_kit::{
-    App, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Window,
+    App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement,
+    Styled, Subscription, Window,
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -12,11 +12,11 @@ use gpui_kit::{
     div, px,
 };
 
-use super::controls::{Choice, Edit, Number, Picker, TextBox, color_field, group, page, row, segmented, wide_row};
+use super::controls::{Choice, ColorPicker, Number, Picker, group, page, row, segmented, wide_row};
 use crate::{
     app::{self, Ain},
     config::{CURVE_RANGE, General, HIDDEN_STYLE, PillSize, REVEAL_RANGE, WIDTH_RANGE},
-    theme::{THEMES, Theme, parse_hex, theme_by_id, typed_hex},
+    theme::{THEMES, Theme, parse_hex, theme_by_id},
     ui,
 };
 
@@ -87,8 +87,8 @@ pub struct Appearance {
     reveal: Number,
     width: Number,
     curve: Number,
-    pill_color: TextBox,
-    accent_color: TextBox,
+    pill_color: Entity<ColorPicker>,
+    accent_color: Entity<ColorPicker>,
     greeting: Picker,
     _settings: Subscription,
 }
@@ -107,20 +107,24 @@ impl Tint {
             Self::Accent => &mut general.accent_color,
         }
     }
+
+    /// What the theme gives it: where "Theme color" goes back to.
+    fn of_theme(self, theme: &Theme) -> &'static str {
+        match self {
+            Self::Pill => theme.bg,
+            Self::Accent => theme.accent,
+        }
+    }
 }
 
-/// A color's box: saves the color as it is typed, once it reads as one; left unreadable, the box
-/// shows the saved color again.
-fn color_box(tint: Tint, general: &General, window: &mut Window, cx: &mut Context<Appearance>) -> TextBox {
-    let value = tint.of(&mut general.clone()).clone();
-    TextBox::line(&value, "#rrggbb", false, window, cx, move |appearance, edit, text, window, cx| match typed_hex(text) {
-        Some(color) => app::save(cx, |s| *tint.of(&mut s.general) = color),
-        None if edit == Edit::Done => {
-            let saved = tint.of(&mut cx.global::<Ain>().settings.general.clone()).clone();
-            let field = if tint == Tint::Pill { &appearance.pill_color } else { &appearance.accent_color };
-            field.set(&saved, window, cx);
-        }
-        None => {}
+/// A color's picker: saves every color picked or typed.
+fn color_picker(tint: Tint, general: &General, window: &mut Window, cx: &mut App) -> Entity<ColorPicker> {
+    let (color, theme) = (tint.of(&mut general.clone()).clone(), tint.of_theme(theme_by_id(&general.theme)));
+    cx.new(|cx| {
+        ColorPicker::new(&color, theme, "Theme color", window, cx, move |color, cx| {
+            let color = color.to_string();
+            app::save(cx, |s| *tint.of(&mut s.general) = color);
+        })
     })
 }
 
@@ -141,8 +145,8 @@ impl Appearance {
             reveal: Number::in_range(REVEAL_RANGE, general.reveal_delay, cx, |ms, cx| app::save(cx, |s| s.general.reveal_delay = ms)),
             width: Number::in_range(WIDTH_RANGE, general.pill_width, cx, |px, cx| app::save(cx, |s| s.general.pill_width = px)),
             curve: Number::in_range(CURVE_RANGE, general.pill_curve, cx, |percent, cx| app::save(cx, |s| s.general.pill_curve = percent)),
-            pill_color: color_box(Tint::Pill, &general, window, cx),
-            accent_color: color_box(Tint::Accent, &general, window, cx),
+            pill_color: color_picker(Tint::Pill, &general, window, cx),
+            accent_color: color_picker(Tint::Accent, &general, window, cx),
             greeting: Picker::new(greetings, greeting_shown(&general.greeting), false, window, cx, |id, cx| {
                 let id = id.to_string();
                 app::save(cx, |s| s.general.greeting = id);
@@ -157,8 +161,9 @@ impl Appearance {
         self.reveal.sync(general.reveal_delay as f32, window, cx);
         self.width.sync(general.pill_width as f32, window, cx);
         self.curve.sync(general.pill_curve as f32, window, cx);
-        self.pill_color.sync(&general.pill_color, window, cx);
-        self.accent_color.sync(&general.accent_color, window, cx);
+        let theme = theme_by_id(&general.theme);
+        self.pill_color.update(cx, |picker, cx| picker.sync(&general.pill_color, theme.bg, window, cx));
+        self.accent_color.update(cx, |picker, cx| picker.sync(&general.accent_color, theme.accent, window, cx));
         self.greeting.sync(greeting_shown(&general.greeting), window, cx);
     }
 }
@@ -185,13 +190,6 @@ impl Render for Appearance {
         pill.push(row("Pill width", "At the Normal size.", self.width.render("px", cx), cx));
         pill.push(row("Corner curve", "From square corners to a full pill.", self.curve.render("%", cx), cx));
 
-        let pill_color = color_field("pill-color", &self.pill_color, &general.pill_color, theme.bg, cx, move |_, cx| {
-            app::save(cx, |s| s.general.pill_color = theme.bg.into());
-        });
-        let accent_color = color_field("accent-color", &self.accent_color, &general.accent_color, theme.accent, cx, move |_, cx| {
-            app::save(cx, |s| s.general.accent_color = theme.accent.into());
-        });
-
         let chosen = greeting_shown(&general.greeting);
         let foreground = cx.theme().foreground;
         let play = Button::new("play-greeting")
@@ -203,7 +201,7 @@ impl Render for Appearance {
             .on_click(move |_, _, cx| {
                 let core = cx.global::<Ain>().services.core.clone();
                 if let Err(e) = play_greeting(&core, chosen.to_string()) {
-                    eprintln!("ain: couldn't play the startup animation: {e}");
+                    super::problem(cx, "Couldn't play the startup animation", e, "GREETING_PLAY");
                 }
             });
 
@@ -213,8 +211,8 @@ impl Render for Appearance {
                 Some("Colors"),
                 vec![
                     wide_row("Theme", theme.name, theme_grid(theme.id, cx), cx),
-                    row("Pill color", "The island's background.", pill_color, cx),
-                    row("Accent color", "Buttons, progress and highlights, here too.", accent_color, cx),
+                    row("Pill color", "The island's background.", self.pill_color.clone(), cx),
+                    row("Accent color", "Buttons, progress and highlights, here too.", self.accent_color.clone(), cx),
                 ],
                 cx,
             ))

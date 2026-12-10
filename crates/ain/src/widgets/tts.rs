@@ -100,7 +100,6 @@ const SAMPLE: &str = "Hello! This is how I sound. Select any text and press the 
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    panel_height: Some(176.0),
     options: &[
         // These are drawn by the settings panel, which knows the providers, the downloads and each model's voices.
         ENGINE,
