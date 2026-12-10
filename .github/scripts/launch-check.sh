@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Starts the built app on a virtual X display and checks that it comes up for real:
 #   - the process starts and stays alive, and nothing panics;
-#   - the island's window is on screen at its size (840×404: room for the widest pill with the
-#     tallest panel), which proves the app reached the display and drew.
+#   - the island's window is on screen at its size (1404×404: room for the widest pill with
+#     bubbles beside it and the tallest panel), which proves the app reached the display and drew.
 # Leaves the app's output, the window tree and a screenshot in OUT, for the workflow to upload.
 #
 # Usage: launch-check.sh <app binary or AppImage> [OUT]
@@ -12,7 +12,7 @@ set -euo pipefail
 APP=$1
 OUT=${2:-launch-check}
 # The island's window: it keeps one size, whatever the pill does inside it.
-EXPECTED=${EXPECTED:-840x404}
+EXPECTED=${EXPECTED:-1404x404}
 # Seconds to wait for it, then to keep it running.
 WAIT=${WAIT:-60}
 STAY=${STAY:-10}
