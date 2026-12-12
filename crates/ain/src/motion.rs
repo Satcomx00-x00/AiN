@@ -1,7 +1,9 @@
 //! Easing and tweening: how the island moves from one size to another, and whether the system
 //! wants it to move at all.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
+
+use gpui_kit::{SpringConfig, SpringState};
 
 use crate::geometry::Size;
 
@@ -48,9 +50,7 @@ mod os {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bezier(pub f32, pub f32, pub f32, pub f32);
 
-/// Decelerates into place.
-pub const SETTLE: Bezier = Bezier(0.32, 0.72, 0.0, 1.0);
-/// Overshoots a little, then settles: opening, and live activities.
+/// Overshoots a little, then settles: a notification card arriving.
 pub const SPRING: Bezier = Bezier(0.34, 1.3, 0.64, 1.0);
 pub const EASE_OUT: Bezier = Bezier(0.22, 1.0, 0.36, 1.0);
 
@@ -79,71 +79,175 @@ impl Bezier {
     }
 }
 
-/// A size on its way to another.
-#[derive(Debug, Clone, Copy)]
-pub struct Tween {
-    from: Size,
-    to: Size,
-    started: Instant,
-    duration: Duration,
-    easing: Bezier,
+/// How a size moves: one spring for each side, so that the width and the height each have their
+/// own pace and their own bounce. ζ is the damping ratio: below 1 a spring overshoots and comes
+/// back, at 1 it just arrives.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Feel {
+    pub width: SpringConfig,
+    pub height: SpringConfig,
 }
 
-impl Tween {
+/// Opening: the width leads and the height follows a beat later, with a little bounce (ζ ≈ 0.8
+/// and ≈ 0.74), like a drop that spreads and then fills.
+pub const UNFOLD: Feel = Feel { width: SpringConfig::new(300.0, 27.7, 1.0), height: SpringConfig::new(220.0, 21.9, 1.0) };
+/// Folding back: no bounce (ζ = 1), and quicker than opening, as leaving should be.
+pub const FOLD: Feel = Feel { width: SpringConfig::new(380.0, 39.0, 1.0), height: SpringConfig::new(320.0, 35.8, 1.0) };
+/// A live activity widening the pill: a livelier width (ζ ≈ 0.7), the height as when folding.
+pub const WIDEN: Feel = Feel { width: SpringConfig::new(260.0, 22.6, 1.0), height: FOLD.height };
+
+/// How close to its target, in px, a side must be, and how slowly it must move, to be at rest: a
+/// quarter of a pixel is not seen, and stopping the frames there spares the redraws of the tail.
+const REST: f32 = 0.25;
+
+/// A size on its way to another. It moves as two springs, which carry their speed along when the
+/// target changes: the pointer leaving while the island is still opening turns it back without
+/// the jerk of a timed curve starting over from standstill.
+#[derive(Debug, Clone, Copy)]
+pub struct Glide {
+    /// Where each side (width, height) was, and how fast it moved, at `since`.
+    from: [SpringState; 2],
+    to: Size,
+    since: Instant,
+    feel: Feel,
+}
+
+impl Glide {
     /// Already there.
     pub fn at_rest(size: Size) -> Self {
-        Self { from: size, to: size, started: Instant::now(), duration: Duration::ZERO, easing: SETTLE }
+        let rest = |length: f32| SpringState { position: length, velocity: 0.0 };
+        Self { from: [rest(size.width), rest(size.height)], to: size, since: Instant::now(), feel: FOLD }
     }
 
     pub fn target(&self) -> Size {
         self.to
     }
 
-    /// Heads for `to` from wherever it is now.
-    pub fn go(&mut self, to: Size, duration: Duration, easing: Bezier, now: Instant) {
-        *self = Self { from: self.now(now), to, started: now, duration, easing };
+    /// Where each side is by `now`: the spring's analytic step, which doesn't depend on how often it is asked.
+    fn state(&self, now: Instant) -> [SpringState; 2] {
+        let elapsed = now.saturating_duration_since(self.since).as_secs_f32();
+        [self.feel.width.step(self.from[0], self.to.width, elapsed), self.feel.height.step(self.from[1], self.to.height, elapsed)]
+    }
+
+    /// Heads for `to` from wherever it is now, at the speed it has now.
+    pub fn go(&mut self, to: Size, feel: Feel, now: Instant) {
+        *self = Self { from: self.state(now), to, since: now, feel };
+    }
+
+    /// Is at `to`, with no speed: for when nothing should move.
+    pub fn jump(&mut self, to: Size, now: Instant) {
+        let rest = |length: f32| SpringState { position: length, velocity: 0.0 };
+        *self = Self { from: [rest(to.width), rest(to.height)], to, since: now, feel: self.feel };
     }
 
     pub fn moving(&self, now: Instant) -> bool {
-        now.duration_since(self.started) < self.duration
+        let [width, height] = self.state(now);
+        !self.feel.width.is_settled(width, self.to.width, REST) || !self.feel.height.is_settled(height, self.to.height, REST)
     }
 
+    /// The size by `now`. A spring that overshoots never goes below nothing; one that has settled is exactly its target.
     pub fn now(&self, now: Instant) -> Size {
         if !self.moving(now) {
             return self.to;
         }
-        let progress = self.easing.at(now.duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32());
-        let mix = |from: f32, to: f32| from + (to - from) * progress;
-        Size { width: mix(self.from.width, self.to.width), height: mix(self.from.height, self.to.height) }
+        let [width, height] = self.state(now);
+        Size { width: width.position.max(0.0), height: height.position.max(0.0) }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::geometry::size;
 
     #[test]
     fn curves_start_at_zero_and_end_at_one() {
-        for curve in [SETTLE, SPRING, EASE_OUT] {
+        for curve in [SPRING, EASE_OUT] {
             assert!(curve.at(0.0).abs() < 1e-3 && (curve.at(1.0) - 1.0).abs() < 1e-3, "{curve:?}");
         }
-        assert!(SETTLE.at(0.5) > 0.5, "decelerates");
-        assert!((0.0..=1.0).contains(&SETTLE.at(0.3)));
+        assert!(EASE_OUT.at(0.5) > 0.5, "decelerates");
+        assert!((0.0..=1.0).contains(&EASE_OUT.at(0.3)));
         assert!((0..=100).any(|i| SPRING.at(i as f32 / 100.0) > 1.0), "overshoots");
     }
 
+    const SMALL: Size = size(200.0, 32.0);
+    const OPEN: Size = size(420.0, 188.0);
+
+    /// Every 8 ms of `from..to` (ms after `start`), the size.
+    fn path(glide: &Glide, start: Instant, from: u64, to: u64) -> Vec<Size> {
+        (from..to).step_by(8).map(|ms| glide.now(start + Duration::from_millis(ms))).collect()
+    }
+
     #[test]
-    fn a_tween_moves_then_rests_on_its_target() {
+    fn a_glide_starts_at_rest_and_ends_exactly_on_its_target() {
         let start = Instant::now();
-        let mut tween = Tween::at_rest(size(200.0, 32.0));
-        assert!(!tween.moving(start));
-        tween.go(size(420.0, 188.0), Duration::from_millis(500), SETTLE, start);
-        let mid = tween.now(start + Duration::from_millis(250));
-        assert!(mid.width > 200.0 && mid.width < 420.0 && tween.moving(start + Duration::from_millis(250)));
-        assert_eq!(tween.now(start + Duration::from_millis(500)), size(420.0, 188.0));
-        // Redirected mid-way, it leaves from where it was.
-        tween.go(size(200.0, 32.0), Duration::from_millis(500), SETTLE, start + Duration::from_millis(250));
-        assert_eq!(tween.now(start + Duration::from_millis(250)), mid);
+        let mut glide = Glide::at_rest(SMALL);
+        assert!(!glide.moving(start));
+        glide.go(OPEN, UNFOLD, start);
+        assert!(glide.moving(start + Duration::from_millis(100)));
+        let mid = glide.now(start + Duration::from_millis(100));
+        assert!(mid.width > SMALL.width && mid.height > SMALL.height);
+        assert!(!glide.moving(start + Duration::from_millis(1500)));
+        assert_eq!(glide.now(start + Duration::from_millis(1500)), OPEN);
+    }
+
+    #[test]
+    fn opening_overshoots_a_little_and_folding_never_does() {
+        let start = Instant::now();
+        let mut glide = Glide::at_rest(SMALL);
+        glide.go(OPEN, UNFOLD, start);
+        let opening = path(&glide, start, 0, 1200);
+        let (widest, tallest) = (opening.iter().map(|s| s.width).fold(0.0, f32::max), opening.iter().map(|s| s.height).fold(0.0, f32::max));
+        assert!(widest > OPEN.width && widest < OPEN.width * 1.1, "{widest}");
+        assert!(tallest > OPEN.height && tallest < OPEN.height * 1.1, "{tallest}");
+        // The width arrives before the height.
+        let wide_at = |ms| glide.now(start + Duration::from_millis(ms)).width;
+        let tall_at = |ms| glide.now(start + Duration::from_millis(ms)).height;
+        assert!((wide_at(120) - SMALL.width) / (OPEN.width - SMALL.width) > (tall_at(120) - SMALL.height) / (OPEN.height - SMALL.height));
+        let mut folding = Glide::at_rest(OPEN);
+        folding.go(SMALL, FOLD, start);
+        let back = path(&folding, start, 0, 1200);
+        assert!(back.iter().all(|s| s.width >= SMALL.width - 0.1 && s.height >= SMALL.height - 0.1));
+        assert!(back.windows(2).all(|pair| pair[1].height <= pair[0].height + 0.01), "folds without coming back up");
+    }
+
+    #[test]
+    fn opening_and_folding_are_over_in_a_blink() {
+        let start = Instant::now();
+        let mut glide = Glide::at_rest(SMALL);
+        glide.go(OPEN, UNFOLD, start);
+        assert!(!glide.moving(start + Duration::from_millis(750)), "opening");
+        let mut folding = Glide::at_rest(OPEN);
+        folding.go(SMALL, FOLD, start);
+        assert!(!folding.moving(start + Duration::from_millis(550)), "folding");
+    }
+
+    #[test]
+    fn turning_back_midway_carries_the_speed_on() {
+        let start = Instant::now();
+        let mut glide = Glide::at_rest(SMALL);
+        glide.go(OPEN, UNFOLD, start);
+        let turn = start + Duration::from_millis(90);
+        let before = glide.now(turn);
+        glide.go(SMALL, FOLD, turn);
+        // The place is the same, and what follows continues the motion rather than starting from a stop:
+        // still heading up for a moment, in proportion to the speed it had.
+        assert_eq!(glide.now(turn), before);
+        let after = glide.now(turn + Duration::from_millis(16));
+        assert!(after.height > before.height, "{} then {}", before.height, after.height);
+        let (early, later) = (glide.now(turn + Duration::from_millis(250)), glide.now(turn + Duration::from_millis(1200)));
+        assert!(early.height < before.height && later == SMALL);
+    }
+
+    #[test]
+    fn jumping_is_there_at_once_with_no_speed() {
+        let start = Instant::now();
+        let mut glide = Glide::at_rest(SMALL);
+        glide.go(OPEN, UNFOLD, start);
+        glide.jump(SMALL, start + Duration::from_millis(50));
+        assert!(!glide.moving(start + Duration::from_millis(50)));
+        assert_eq!(glide.now(start + Duration::from_millis(60)), SMALL);
     }
 }
