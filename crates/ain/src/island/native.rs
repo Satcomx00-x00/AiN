@@ -92,6 +92,10 @@ pub fn options(cx: &App, canvas: Size) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(left, top), size(px(canvas.width), px(canvas.height))))),
         display_id: display.map(|display| display.id()),
         app_id: Some("dev.satcom.ain".into()),
+        // Never the one in focus, yet always the one moving: GPUI holds a window that isn't active to about
+        // 30 frames a second, which is what made these animations look choppy. The system's own low-power
+        // and thermal limits stay.
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }
