@@ -3,8 +3,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
@@ -30,9 +30,10 @@ pub const META: Meta = Meta {
         r#"<circle cx="8" cy="9" r="5.25"/><path d="M8 9V6.5M6.5 1.75h3M12.25 4.25l1-1"/>"#,
         |cx| {
             mount(cx, |cx| {
-                let minutes = cx.global::<Ain>().settings.number(META.id, "minutes", 5.0);
-                let minutes = if minutes.is_finite() { minutes.clamp(1.0, 180.0).round() as u64 } else { 5 };
-                Timer { state: State::Idle { duration: minutes * MIN } }
+                let clock = clock(cx);
+                // Whoever else drives the countdown (the overview) moves this tab too.
+                cx.observe(&clock, |_, _, cx| cx.notify()).detach();
+                Timer { clock }
             })
         },
     )
@@ -177,25 +178,70 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
-pub struct Timer {
+/// The countdown, as one thing the whole app shares: the timer's tab, its glance on the pill and
+/// the overview all show and drive this one.
+pub struct Clock {
     state: State,
+}
+
+impl Clock {
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Takes `next` as the state; whoever follows the clock hears of it only if it changed.
+    pub fn set(&mut self, next: State, cx: &mut Context<Self>) {
+        if self.state != next {
+            self.state = next;
+            cx.notify();
+        }
+    }
+
+    /// Settles a countdown that reached its end.
+    pub fn settle(&mut self, now: u64, cx: &mut Context<Self>) {
+        self.set(settle(self.state, now), cx);
+    }
+}
+
+struct Shared(Entity<Clock>);
+
+impl Global for Shared {}
+
+/// The app's countdown, made the first time it is asked for, ready to count the duration the
+/// widget's option gives.
+pub fn clock(cx: &mut App) -> Entity<Clock> {
+    if let Some(shared) = cx.try_global::<Shared>() {
+        return shared.0.clone();
+    }
+    let minutes = cx.global::<Ain>().settings.number(META.id, "minutes", 5.0);
+    let minutes = if minutes.is_finite() { minutes.clamp(1.0, 180.0).round() as u64 } else { 5 };
+    let clock = cx.new(|_| Clock { state: State::Idle { duration: minutes * MIN } });
+    cx.set_global(Shared(clock.clone()));
+    clock
+}
+
+pub struct Timer {
+    clock: Entity<Clock>,
 }
 
 impl Timer {
     fn set(&mut self, next: State, cx: &mut Context<Self>) {
-        self.state = next;
-        cx.notify();
+        self.clock.update(cx, |clock, cx| clock.set(next, cx));
+    }
+
+    fn state(&self, cx: &App) -> State {
+        self.clock.read(cx).state
     }
 }
 
 impl Widget for Timer {
-    fn glance(&self, now: u64, _: &App) -> Option<Glance> {
+    fn glance(&self, now: u64, cx: &App) -> Option<Glance> {
         // Settled here too: the pill may ask between two beats.
-        glance_of(settle(self.state, now), now)
+        glance_of(settle(self.state(cx), now), now)
     }
 
     fn tick(&mut self, tick: Tick, cx: &mut Context<Self>) {
-        self.state = settle(self.state, tick.now);
+        self.clock.update(cx, |clock, cx| clock.settle(tick.now, cx));
         if tick.visible {
             cx.notify();
         }
@@ -218,8 +264,7 @@ impl Render for Timer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = Look::of(cx);
         let now = now_ms();
-        self.state = settle(self.state, now);
-        let state = self.state;
+        let state = settle(self.state(cx), now);
         let idle = matches!(state, State::Idle { .. });
 
         let fill = match state {
@@ -262,14 +307,14 @@ impl Render for Timer {
                     .child(ui::icon(main_icon(state)).size(px(16.0)).text_color(look.on_accent))
             }
         }
-        .on_click(cx.listener(|timer, _, _, cx| timer.set(toggle(timer.state, now_ms()), cx)));
+        .on_click(cx.listener(|timer, _, _, cx| timer.set(toggle(settle(timer.state(cx), now_ms()), now_ms()), cx)));
 
         // Reset has nothing to do while the countdown is ready: it is dimmed and takes no click.
         let reset = ui::round_button("reset", 36.0, &look).child(ui::icon(RESET).size(px(16.0)).text_color(look.fg));
         let reset = if idle {
             reset.opacity(0.35).cursor_default().hover(|reset| reset)
         } else {
-            reset.on_click(cx.listener(|timer, _, _, cx| timer.set(State::Idle { duration: timer.state.duration() }, cx)))
+            reset.on_click(cx.listener(|timer, _, _, cx| timer.set(State::Idle { duration: timer.state(cx).duration() }, cx)))
         };
 
         let presets = PRESETS.into_iter().map(|minutes| {
@@ -277,7 +322,7 @@ impl Render for Timer {
                 .on_click(cx.listener(move |timer, _, _, cx| timer.set(State::Idle { duration: minutes * MIN }, cx)))
         });
         let plus = chip(("plus", 1), "+1m".into(), false, &look)
-            .on_click(cx.listener(|timer, _, _, cx| timer.set(add(timer.state, MIN, now_ms()), cx)));
+            .on_click(cx.listener(|timer, _, _, cx| timer.set(add(timer.state(cx), MIN, now_ms()), cx)));
 
         div().flex().items_center().gap(px(16.0)).child(ring).child(
             div()

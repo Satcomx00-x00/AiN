@@ -57,6 +57,8 @@ fn main() {
     application.run(move |cx| {
         // The component library the settings window is drawn with: before anything else.
         gpui_kit::init(cx);
+        // Animations that aren't needed to understand anything stay still when the system says so.
+        cx.set_reduce_motion(motion::prefers_reduced_motion());
         cx.set_global(app::Ain::new(services));
         screens::init(cx);
         island::Island::open(cx);

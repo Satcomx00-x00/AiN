@@ -2,7 +2,9 @@
 //! the pointer is on the desktop, hiding a window without closing it, and putting a window
 //! exactly where it belongs.
 
-use gpui_kit::{App, Bounds, Pixels, point, px, size};
+use std::rc::Rc;
+
+use gpui_kit::{App, Bounds, Pixels, PlatformDisplay, Window, point, px, size};
 
 /// The popup sits this far down its screen, like a launcher.
 const TOP: f32 = 0.22;
@@ -31,6 +33,32 @@ pub fn popup_bounds(cx: &App, width: f32, height: f32) -> Bounds<Pixels> {
     });
     let (left, top) = screen.map_or((0.0, 0.0), |screen| launcher_origin(screen, width));
     Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+}
+
+/// The screen under the pointer, where the system says which one that is; else the one the pill
+/// sits on, else the main one.
+pub fn display_under_pointer(cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
+    let near = |logical: f32, wanted: f32| (logical - wanted).abs() <= 1.0;
+    let under = os::screen_under_pointer().and_then(|(x, y, width, height)| {
+        cx.displays().into_iter().find(|display| {
+            let bounds = display.bounds();
+            near(f32::from(bounds.origin.x), x)
+                && near(f32::from(bounds.origin.y), y)
+                && near(f32::from(bounds.size.width), width)
+                && near(f32::from(bounds.size.height), height)
+        })
+    });
+    under.or_else(|| crate::screens::display(cx)).or_else(|| cx.primary_display())
+}
+
+/// Makes `window` cover exactly the screen it was opened on, whose area is `screen` as GPUI counts
+/// it: the system gives even an undecorated window a frame of its own, and puts it a little off.
+pub fn cover_screen(window: &mut Window, screen: Bounds<Pixels>) {
+    let scale = window.scale_factor();
+    let physical = |length: Pixels| (f32::from(length) * scale).round();
+    let origin = (physical(screen.origin.x) as i32, physical(screen.origin.y) as i32);
+    let size = (physical(screen.size.width) as u32, physical(screen.size.height) as u32);
+    os::cover(window, origin, size);
 }
 
 #[cfg(windows)]

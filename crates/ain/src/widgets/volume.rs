@@ -32,8 +32,8 @@ pub const META: Meta = Meta {
     )
 };
 
-const SPEAKER: &str = r#"<path d="M2.75 6v4h2.5l3.5 3V3l-3.5 3z" fill="currentColor"/><path d="M11 5.75a3.25 3.25 0 0 1 0 4.5M12.75 4a5.75 5.75 0 0 1 0 8"/>"#;
-const MUTED: &str = r#"<path d="M2.75 6v4h2.5l3.5 3V3l-3.5 3z" fill="currentColor"/><path d="M11 6l3.5 4M14.5 6L11 10"/>"#;
+pub(crate) const SPEAKER: &str = r#"<path d="M2.75 6v4h2.5l3.5 3V3l-3.5 3z" fill="currentColor"/><path d="M11 5.75a3.25 3.25 0 0 1 0 4.5M12.75 4a5.75 5.75 0 0 1 0 8"/>"#;
+pub(crate) const MUTED: &str = r#"<path d="M2.75 6v4h2.5l3.5 3V3l-3.5 3z" fill="currentColor"/><path d="M11 6l3.5 4M14.5 6L11 10"/>"#;
 const DEVICE: &str = r#"<rect x="3.5" y="2" width="9" height="12" rx="2"/><circle cx="8" cy="9.5" r="2.25"/><path d="M8 4.75v.01"/>"#;
 const APP: &str = r#"<rect x="2.5" y="2.5" width="11" height="11" rx="3"/><path d="M6.5 10.5V6l4-1v4.5"/><circle cx="5.5" cy="10.5" r="1"/><circle cx="9.5" cy="9.5" r="1"/>"#;
 const PIN: &str = r#"<path d="M6 2.5h4l-.5 4 2 2v1h-7v-1l2-2z"/><path d="M8 9.5v4"/>"#;
@@ -44,9 +44,9 @@ const OSD_MS: u64 = 1600;
 /// How often the live meter reads the output's loudness.
 const METER: Duration = Duration::from_millis(80);
 /// A slider's thumb, across.
-const THUMB: f32 = 16.0;
+pub(crate) const THUMB: f32 = 16.0;
 /// A slider's track, tall.
-const TRACK: f32 = 6.0;
+pub(crate) const TRACK: f32 = 6.0;
 /// The columns of a mixer row besides the slider: icon, name, value, mute; and the gap between them.
 const ICON: f32 = 16.0;
 const NAME: f32 = 120.0;
@@ -107,7 +107,7 @@ pub fn toggle_pin(pinned: &[String], name: &str) -> Vec<String> {
 }
 
 /// The pinned sources' short names, as saved.
-fn pinned(cx: &App) -> Vec<String> {
+pub(crate) fn pinned(cx: &App) -> Vec<String> {
     let saved = cx.global::<Ain>().settings.option(META.id, "pinned").and_then(Value::as_array);
     saved.map(|names| names.iter().filter_map(|name| name.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }

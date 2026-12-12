@@ -1,0 +1,977 @@
+//! The overview's bar, its two columns of panels and what each panel holds. Every panel is the
+//! same frame (an icon, a name, a state in words) around a body of a height known in advance,
+//! which is what lets a panel glide open and shut: its slot in the column follows a spring.
+
+use ain_core::features::media::Control;
+use gpui_kit::{
+    AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role,
+    SharedString, SpringAnimation, Stateful, StatefulInteractiveElement, Styled, Window, canvas, div, fill, img, point,
+    prelude::FluentBuilder, px, relative, size,
+};
+use jiff::Zoned;
+
+use super::{
+    Host, Then,
+    model::{self, Mood, Panel, Side},
+    motion::{self, Arrival},
+};
+use crate::{
+    app::Ain,
+    locale::{Locale, local},
+    shortcuts,
+    ui::{self, Look, color, faded},
+    widgets::{
+        clipboard::{ago, describe, mark},
+        media::{self, NEXT, NOTE, PAUSE, PLAY, PREVIOUS},
+        timer::{self, State as Countdown},
+        volume::{self, MUTED, SPEAKER, THUMB, TRACK},
+    },
+};
+
+const SEARCH: &str = r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>"#;
+const CLOSE: &str = r#"<path d="M4 4l8 8M12 4l-8 8"/>"#;
+const HISTORY: &str = r#"<path d="M3.25 8a4.75 4.75 0 1 0 1.4-3.36M3.25 2.75v2.5h2.5M8 5.5V8l1.75 1.25"/>"#;
+const QUIET: &str = r#"<circle cx="8" cy="8" r="5.5"/>"#;
+const WORKING: &str = r#"<path d="M13.5 8A5.5 5.5 0 1 1 8 2.5"/>"#;
+const ASKING: &str = r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 11.25v.01"/>"#;
+const WRONG: &str = r#"<circle cx="8" cy="8" r="5.5"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"/>"#;
+
+/// The bar's buttons and the panels' own, tall.
+const BUTTON: f32 = 32.0;
+/// A source of the volume panel: its name above its slider.
+const SOURCE: f32 = 40.0;
+const SOURCE_GAP: f32 = 8.0;
+/// The most sources the volume panel shows.
+const MOST_SOURCES: usize = 3;
+
+/// A text button of the panels: a rounded chip. `primary` fills it with the accent, the one thing
+/// the panel wants done. It is reached with the keyboard while the panels are live, and says so
+/// with a ring when it is.
+pub(super) fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    focus: Option<FocusHandle>,
+    look: &Look,
+) -> Stateful<Div> {
+    let label = label.into();
+    let (fill, hover) = if primary { (look.accent, look.accent.opacity(0.85)) } else { (look.track, look.hover) };
+    let ring = look.fg;
+    let button = div()
+        .id(id)
+        .h(px(BUTTON))
+        .px(px(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(gpui_kit::transparent_black())
+        .bg(fill)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if primary { look.on_accent } else { look.fg })
+        .hover(move |button| button.bg(hover))
+        .focus_visible(move |style| style.border_color(ring))
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .child(label);
+    reachable(button, focus)
+}
+
+/// A text button that can't be used for now: quiet, and the pointer says so. Whoever clicks it
+/// does nothing; the one who made it has to ignore the click too.
+pub(super) fn disabled_button(id: impl Into<ElementId>, label: impl Into<SharedString>, look: &Look) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .h(px(BUTTON))
+        .px(px(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(gpui_kit::transparent_black())
+        .bg(look.faint)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(look.muted)
+        .cursor_default()
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_description("Not available yet")
+        .child(label)
+}
+
+/// A round button with an icon alone, `side` across: its `label` is what a screen reader says
+/// and what shows when the pointer rests on it.
+pub(super) fn icon_button(
+    id: impl Into<ElementId>,
+    markup: &'static str,
+    label: impl Into<SharedString>,
+    side: f32,
+    quiet: bool,
+    focus: Option<FocusHandle>,
+    look: &Look,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let (hover, ring) = (look.hover, look.fg);
+    let tip = label.clone();
+    let button = div()
+        .id(id)
+        .size(px(side))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_2()
+        .border_color(gpui_kit::transparent_black())
+        .when(!quiet, |button| button.bg(look.track))
+        .hover(move |button| button.bg(hover))
+        .focus_visible(move |style| style.border_color(ring))
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(label)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .child(ui::icon(markup).size(px(16.0)).text_color(look.fg));
+    reachable(button, focus)
+}
+
+/// Makes a control reachable with the keyboard, when it has a handle to be reached by: Tab stops
+/// on it (the handle says so itself, as an explicit one does), and the ring of `focus_visible`
+/// shows on it (which only a control with a handle of its own can show). Without a handle, the
+/// panels are not live: nothing stops there.
+pub(super) fn reachable<E: StatefulInteractiveElement>(element: E, focus: Option<FocusHandle>) -> E {
+    match focus {
+        Some(handle) => element.track_focus(&handle),
+        None => element,
+    }
+}
+
+/// The focus handles of the controls of a window, each made the first time it is asked for and
+/// kept under the control's name, since a handle that is made again on every frame is never the one in focus.
+#[derive(Default)]
+pub struct Handles(std::collections::HashMap<String, FocusHandle>);
+
+impl Handles {
+    /// The handle for `key`, if the controls are live: with none, nothing can be tabbed to.
+    pub fn get(&mut self, key: &str, live: bool, cx: &mut App) -> Option<FocusHandle> {
+        live.then(|| self.0.entry(key.to_string()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone())
+    }
+}
+
+/// A slim bar filled to `part` (0–1); the fill glides to each new value.
+fn meter(id: impl Into<ElementId>, part: f32, fill_color: gpui_kit::Hsla, look: &Look) -> impl IntoElement {
+    let id = id.into();
+    div().h(px(4.0)).flex_1().rounded_full().bg(look.track).overflow_hidden().child(
+        div().h_full().rounded_full().bg(fill_color).with_spring(
+            id,
+            SpringAnimation::new(motion::GLIDE).to(part).from(part),
+            |fill, value| fill.w(relative(value.clamp(0.0, 1.0))),
+        ),
+    )
+}
+
+/// The panel's header: its icon, its name, and its state in words at the end.
+fn header(panel: Panel, state: Option<SharedString>, look: &Look) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(model::HEADER))
+        .text_color(look.muted)
+        .child(ui::icon(panel.icon()).size(px(16.0)).text_color(look.muted))
+        .child(div().flex_1().min_w_0().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(look.fg).child(panel.label()))
+        .children(state.map(|state| div().flex_none().text_size(px(12.0)).child(state)))
+}
+
+fn plain(text: impl Into<SharedString>, look: &Look) -> AnyElement {
+    div().h(px(model::EMPTY_BODY)).flex().items_center().text_size(px(12.0)).text_color(look.muted).child(text.into()).into_any_element()
+}
+
+/// What a panel's body comes to: how tall it is, what its header says at the end, and the body.
+struct Body {
+    height: f32,
+    state: Option<SharedString>,
+    content: AnyElement,
+}
+
+impl Host {
+    /// The bar: the time, a button for each panel to show or hide it, the search, and the way out.
+    pub(super) fn bar(&mut self, look: &Look, hidden: &[String], live: bool, arrival: Arrival, cx: &mut Context<Self>) -> Div {
+        let at = local(self.data.now);
+        let (locale, twelve) = (Locale::system(), cx.global::<Ain>().settings.text("clock", "format").unwrap_or("auto").to_string());
+        let toggles: Vec<_> = Panel::ALL
+            .into_iter()
+            .map(|panel| {
+                let shown = model::shown(hidden, panel);
+                let label = format!("{} {}", if shown { "Hide" } else { "Show" }, panel.label().to_lowercase());
+                let focus = self.handles.get(&format!("show:{}", panel.id()), live, cx);
+                icon_button(named("show", panel.id()), panel.icon(), label, BUTTON, true, focus, look)
+                    .when(shown, |button| button.bg(look.track))
+                    .aria_toggled(if shown { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+                    .on_click(cx.listener(move |host, _, _, cx| host.toggle_panel(panel, cx)))
+            })
+            .collect();
+        let search = div()
+            .id("search")
+            .w(px(220.0))
+            .h(px(BUTTON))
+            .px(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .bg(look.faint)
+            .hover({
+                let hover = look.track;
+                move |search| search.bg(hover)
+            })
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .cursor_pointer()
+            .text_color(look.muted)
+            .role(Role::Button)
+            .aria_label("Search")
+            .aria_keyshortcuts("/")
+            .child(ui::icon(SEARCH).size(px(15.0)).text_color(look.muted))
+            .child(div().flex_1().child("Search"))
+            .child(key("/", look))
+            .on_click(cx.listener(|host, _, window, cx| host.leave(Then::Palette, window, cx)));
+        let search = reachable(search, self.handles.get("search", live, cx));
+        let close = icon_button("close", CLOSE, "Close the overview", BUTTON, true, self.handles.get("close", live, cx), look)
+            .aria_keyshortcuts("Escape")
+            .on_click(cx.listener(|host, _, window, cx| host.leave(Then::Nothing, window, cx)));
+        let bar = div()
+            .id("bar")
+            .occlude()
+            .h(px(super::BAR_HEIGHT))
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.10))
+            .bg(color(look.palette.bg))
+            .role(Role::Toolbar)
+            .aria_label("Overview")
+            .child(clock(&at, locale, &twelve, look))
+            .child(divider(look))
+            .children(toggles)
+            .child(divider(look))
+            .child(search)
+            .child(close);
+        let bar = motion::present(bar, "bar", arrival.target, arrival.config, (0.0, -16.0));
+        div().absolute().top(px(super::BAR_TOP)).left_0().right_0().flex().justify_center().child(bar)
+    }
+
+    /// One column of panels, the shown ones and those still folding away.
+    #[allow(clippy::too_many_arguments, reason = "everything a column draws with comes from the one render")]
+    pub(super) fn column(
+        &mut self,
+        side: Side,
+        hidden: &[String],
+        look: &Look,
+        live: bool,
+        stage: usize,
+        closing: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mounted = self.mounted;
+        let panels: Vec<AnyElement> = model::column(side)
+            .enumerate()
+            .filter(|(_, panel)| mounted[index_of(*panel)])
+            .map(|(row, panel)| self.panel(panel, row, model::shown(hidden, panel), look, live, stage, closing, cx))
+            .collect();
+        let column = div()
+            .id(match side {
+                Side::Left => "left",
+                Side::Right => "right",
+            })
+            .absolute()
+            .top(px(super::COLUMNS_TOP))
+            .w(px(super::COLUMN))
+            .max_h(super::column_height(window))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .children(panels);
+        match side {
+            Side::Left => column.left(px(super::MARGIN)),
+            Side::Right => column.right(px(super::MARGIN)),
+        }
+    }
+
+    /// A panel in its slot of the column: the slot glides to the panel's height (or to nothing
+    /// when it is hidden) and the panel arrives in it, a row after the one above.
+    #[allow(clippy::too_many_arguments, reason = "everything a panel draws with comes from the one render")]
+    fn panel(
+        &mut self,
+        panel: Panel,
+        row: usize,
+        shown: bool,
+        look: &Look,
+        live: bool,
+        stage: usize,
+        closing: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Body { height, state, content } = match panel {
+            Panel::Music => self.music(live, look, cx),
+            Panel::Volume => self.volume(live, look, cx),
+            Panel::Clipboard => self.clipboard(live, look, cx),
+            Panel::Agent => self.agent(live, look, cx),
+            Panel::Timer => self.timer(live, look, cx),
+            Panel::Machine => self.machine(look),
+            Panel::Privacy => self.privacy(look),
+        };
+        let natural = model::framed(height);
+        let target = if shown && !closing { 1.0 } else { 0.0 };
+        let arrival = if closing { 0.0 } else { motion::arrived(stage, motion::turn_of_panel(row)) };
+        let card = div()
+            .id(named("card", panel.id()))
+            .occlude()
+            .w_full()
+            .h(px(natural))
+            .flex()
+            .flex_col()
+            .gap(px(model::INSET))
+            .pt(px(model::PAD_TOP))
+            .pb(px(model::PAD_BOTTOM))
+            .px(px(16.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.10))
+            .bg(color(look.palette.bg))
+            .role(Role::Group)
+            .aria_label(panel.label())
+            .child(header(panel, state, look))
+            .child(content);
+        let card = motion::present(
+            card,
+            ElementId::Name(format!("panel:{}", panel.id()).into()),
+            arrival * target,
+            if closing { motion::LEAVE } else { motion::ARRIVE },
+            (0.0, 14.0),
+        );
+        // A panel in the first moments is already as tall as it will be; one the user brings back later unfolds.
+        let first = if self.stage < motion::STAGES { natural + model::GAP } else { 0.0 };
+        let slot = if shown { natural + model::GAP } else { 0.0 };
+        div()
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .pb(px(model::GAP))
+            .child(card)
+            .with_spring(
+                ElementId::Name(format!("slot:{}", panel.id()).into()),
+                SpringAnimation::new(motion::GLIDE).to(slot).from(first),
+                |slot, height| slot.h(px(height.max(0.0))),
+            )
+            .into_any_element()
+    }
+
+    fn music(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let Some(track) = self.data.track.clone() else {
+            return Body { height: model::EMPTY_BODY, state: None, content: plain("Nothing is playing", look) };
+        };
+        let accent = self.data.cover.as_ref().and_then(|cover| cover.ambient).map_or(look.accent, color);
+        let at = media::position(&track, self.data.now);
+        let part = if track.duration_ms > 0 { at as f32 / track.duration_ms as f32 } else { 0.0 };
+        let total = if track.duration_ms > 0 { media::elapsed(track.duration_ms) } else { String::new() };
+        let by = [track.artist.as_str(), track.app.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        let cover = div().size(px(56.0)).flex_none().flex().items_center().justify_center().rounded(px(10.0)).bg(look.track);
+        let cover = match &mut self.data.cover {
+            Some(shown) => {
+                shown.drawn = true;
+                cover.child(img(shown.image.clone()).size(px(56.0)).rounded(px(10.0)))
+            }
+            None => cover.child(ui::icon(NOTE).size(px(22.0)).text_color(look.muted)),
+        };
+        let heading = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(div().truncate().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(track.title.clone())))
+            .child(div().truncate().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(by)));
+        let time = |text: String| div().w(px(36.0)).flex_none().text_size(px(11.0)).text_color(look.muted).child(SharedString::from(text));
+        let progress = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .h(px(14.0))
+            .child(time(media::elapsed(at)))
+            .child(meter("music-progress", part, accent, look))
+            .child(time(total).text_right());
+        let toggle = div()
+            .id("play")
+            .size(px(40.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .bg(look.fg)
+            .hover({
+                let fg = look.fg;
+                move |button| button.bg(fg.opacity(0.85))
+            })
+            .focus_visible({
+                let ring = accent;
+                move |style| style.border_color(ring)
+            })
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label(if track.playing { "Pause" } else { "Play" })
+            .aria_keyshortcuts("Space")
+            .child(ui::icon(if track.playing { PAUSE } else { PLAY }).size(px(18.0)).text_color(color(look.palette.bg)))
+            .on_click(cx.listener(|host, _, _, cx| host.act_media(Control::Toggle, cx)));
+        let toggle = reachable(toggle, self.handles.get("play", live, cx));
+        let controls = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(14.0))
+            .h(px(40.0))
+            .child(
+                icon_button("previous", PREVIOUS, "Previous track", BUTTON, true, self.handles.get("previous", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.act_media(Control::Previous, cx))),
+            )
+            .child(toggle)
+            .child(
+                icon_button("next", NEXT, "Next track", BUTTON, true, self.handles.get("next", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.act_media(Control::Next, cx))),
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(div().flex().items_center().gap(px(12.0)).child(cover).child(heading))
+            .child(progress)
+            .child(controls);
+        let state = if track.playing { "playing" } else { "paused" };
+        Body { height: 56.0 + 12.0 + 14.0 + 12.0 + 40.0, state: Some(state.into()), content: body.into_any_element() }
+    }
+
+    fn volume(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let pinned = volume::pinned(cx);
+        let shown: Vec<_> = volume::shown(&self.data.sources, &pinned).into_iter().take(MOST_SOURCES).cloned().collect();
+        // No source to list (no pinned ones, no default device found): the output alone, if there is one.
+        let rows: Vec<(Option<String>, String, f32, bool)> = if shown.is_empty() {
+            self.data.output.iter().map(|output| (None, output.device.clone(), output.level, output.muted)).collect()
+        } else {
+            shown
+                .iter()
+                .map(|source| (Some(source.id.clone()), volume::short_name(&source.name).to_string(), source.level, source.muted))
+                .collect()
+        };
+        if rows.is_empty() {
+            return Body { height: model::EMPTY_BODY, state: None, content: plain("No audio output found", look) };
+        }
+        let count = rows.len();
+        let held = self.data.held.clone();
+        let sources: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, (source, name, level, muted))| {
+                let level = held.as_ref().filter(|(held, _)| *held == source).map_or(level, |(_, level)| *level);
+                self.source(index, source, name, level, muted, live, look, cx)
+            })
+            .collect();
+        let body = div().flex().flex_col().gap(px(SOURCE_GAP)).children(sources);
+        Body { height: model::stacked(count, SOURCE, SOURCE_GAP), state: None, content: body.into_any_element() }
+    }
+
+    /// One source: its mute button, its name and level over its slider.
+    #[allow(clippy::too_many_arguments, reason = "a source is all of this, and nothing else shares it")]
+    fn source(
+        &mut self,
+        index: usize,
+        source: Option<String>,
+        name: String,
+        level: f32,
+        muted: bool,
+        live: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let toggle = source.clone();
+        let mute = icon_button(
+            ("mute", index),
+            if muted { MUTED } else { SPEAKER },
+            format!("{} {name}", if muted { "Unmute" } else { "Mute" }),
+            BUTTON,
+            true,
+            self.handles.get(&format!("mute:{index}"), live, cx),
+            look,
+        )
+        .on_click(cx.listener(move |host, _, _, cx| host.set_muted(toggle.clone(), !muted, cx)));
+        let value = if muted { "off".to_string() } else { format!("{}", model::percent(level)) };
+        let slider =
+            slider(("level", index), source, level, muted, name.clone(), self.handles.get(&format!("level:{index}"), live, cx), look, cx);
+        div()
+            .h(px(SOURCE))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(mute)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .child(div().flex_1().min_w_0().truncate().text_color(look.muted).child(SharedString::from(name)))
+                            .child(div().flex_none().child(SharedString::from(value))),
+                    )
+                    .child(slider),
+            )
+            .into_any_element()
+    }
+
+    fn clipboard(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        if self.data.clips.is_empty() {
+            return Body { height: model::EMPTY_BODY, state: None, content: plain("Nothing copied yet", look) };
+        }
+        let now = self.data.now;
+        let rows: Vec<AnyElement> = self
+            .data
+            .clips
+            .iter()
+            .take(model::MOST_ROWS)
+            .enumerate()
+            .map(|(index, clip)| {
+                let (id, text) = (clip.id, SharedString::from(describe(clip, 80)));
+                let row = div()
+                    .id(("clip", index))
+                    .h(px(model::ROW))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(9.0))
+                    .border_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .hover({
+                        let hover = look.track;
+                        move |row| row.bg(hover)
+                    })
+                    .focus_visible({
+                        let ring = look.fg;
+                        move |style| style.border_color(ring)
+                    })
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(format!("Paste: {text}"))
+                    .child(mark(clip, &self.thumbs, look))
+                    .child(div().flex_1().min_w_0().truncate().child(text))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .text_color(look.muted)
+                            .child(SharedString::from(ago(now.saturating_sub(clip.copied_at)))),
+                    )
+                    .on_click(cx.listener(move |host, _, window, cx| host.leave(Then::Paste(id), window, cx)));
+                reachable(row, self.handles.get(&format!("clip:{index}"), live, cx)).into_any_element()
+            })
+            .collect();
+        let more = div()
+            .id("history")
+            .h(px(model::ROW))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .text_color(look.muted)
+            .hover({
+                let (hover, fg) = (look.track, look.fg);
+                move |row| row.bg(hover).text_color(fg)
+            })
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label("Show the whole clipboard history")
+            .aria_keyshortcuts("H")
+            .child(ui::icon(HISTORY).size(px(16.0)).text_color(look.muted))
+            .child(div().flex_1().child("All the history"))
+            .child(key("H", look))
+            .on_click(cx.listener(|host, _, window, cx| host.open_history(window, cx)));
+        let more = reachable(more, self.handles.get("history", live, cx));
+        let count = rows.len();
+        let body = div().flex().flex_col().children(rows).child(more);
+        Body { height: (count + 1) as f32 * model::ROW, state: None, content: body.into_any_element() }
+    }
+
+    fn agent(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let (name, line, mood) = model::agent_line(&self.data.agent);
+        let (icon, tint) = match mood {
+            Mood::Quiet => (QUIET, look.muted),
+            Mood::Working => (WORKING, look.accent),
+            Mood::Asking => (ASKING, look.warn),
+            Mood::Wrong => (WRONG, look.hot),
+        };
+        let status = div()
+            .h(px(40.0))
+            .flex()
+            .items_start()
+            .gap(px(10.0))
+            .child(div().pt(px(2.0)).child(ui::icon(icon).size(px(18.0)).text_color(tint)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                    .child(div().line_clamp(1).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(line))),
+            );
+        let action = match &self.data.agent.phase {
+            ain_core::features::cockpit::Phase::Asking { .. } => {
+                button("agent-review", "Review the request", true, self.handles.get("agent-review", live, cx), look)
+                    .on_click(cx.listener(|host, _, window, cx| host.open_permission(window, cx)))
+            }
+            ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => {
+                button("agent-stop", "Stop", false, self.handles.get("agent-stop", live, cx), look).on_click(cx.listener(|_, _, _, cx| {
+                    let _ = cx.global::<Ain>().services.cockpit.cancel();
+                }))
+            }
+            _ => button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
+                .on_click(cx.listener(|host, _, window, cx| host.leave(Then::Ask, window, cx))),
+        };
+        let body = div().flex().flex_col().gap(px(12.0)).child(status).child(div().flex().child(action));
+        Body { height: 40.0 + 12.0 + BUTTON, state: None, content: body.into_any_element() }
+    }
+
+    fn timer(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let now = self.data.now;
+        let state = timer::settle(self.clock.read(cx).state(), now);
+        let (fill_color, main) = match state {
+            Countdown::Running { .. } => (look.accent, "Pause"),
+            Countdown::Paused { .. } => (look.muted, "Resume"),
+            Countdown::Done { .. } => (look.done, "Dismiss"),
+            Countdown::Idle { .. } => (look.accent, "Start"),
+        };
+        let text = timer::time_text(state, now);
+        let sub = timer::sub_text(state);
+        let big = div()
+            .h(px(40.0))
+            .flex()
+            .items_baseline()
+            .gap(px(8.0))
+            .child(div().text_size(px(32.0)).line_height(px(40.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(text)))
+            .child(div().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(sub)));
+        let clock = self.clock.clone();
+        let (for_main, for_add) = (clock.clone(), clock);
+        let buttons = div()
+            .flex()
+            .gap(px(8.0))
+            .child(
+                button("timer-main", main, !matches!(state, Countdown::Running { .. }), self.handles.get("timer-main", live, cx), look)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let now =
+                            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+                        for_main.update(cx, |clock, cx| clock.set(timer::toggle(timer::settle(clock.state(), now), now), cx));
+                    })),
+            )
+            .child(button("timer-add", "+1 min", false, self.handles.get("timer-add", live, cx), look).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    let now =
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+                    for_add.update(cx, |clock, cx| clock.set(timer::add(timer::settle(clock.state(), now), 60_000, now), cx));
+                },
+            )))
+            .child(
+                button("timer-new", "New…", false, self.handles.get("timer-new", live, cx), look)
+                    .aria_keyshortcuts("N")
+                    .on_click(cx.listener(|host, _, window, cx| host.open_timer(window, cx))),
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(big)
+            .child(div().flex().items_center().h(px(4.0)).child(meter("timer-progress", timer::progress(state, now), fill_color, look)))
+            .child(buttons);
+        Body { height: 40.0 + 10.0 + 4.0 + 10.0 + BUTTON, state: None, content: body.into_any_element() }
+    }
+
+    fn machine(&self, look: &Look) -> Body {
+        let Some(stats) = self.data.stats else {
+            return Body { height: model::EMPTY_BODY, state: None, content: plain("Reading the machine…", look) };
+        };
+        let line = |label: &'static str, part: f32, value: String, id: &'static str| {
+            let high = part > 0.85;
+            div()
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().w(px(32.0)).flex_none().text_size(px(12.0)).text_color(look.muted).child(label))
+                .child(meter(id, part, if high { look.warn } else { look.fg }, look))
+                .child(div().w(px(84.0)).flex_none().text_size(px(12.0)).text_right().child(SharedString::from(value)))
+        };
+        let network = div()
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().w(px(32.0)).flex_none().text_size(px(12.0)).text_color(look.muted).child("Net"))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(12.0))
+                    .child(SharedString::from(format!("↓ {}", model::rate(stats.rx_per_sec))))
+                    .child(SharedString::from(format!("↑ {}", model::rate(stats.tx_per_sec)))),
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(line("CPU", stats.cpu / 100.0, format!("{} %", model::percent(stats.cpu / 100.0)), "cpu"))
+            .child(line("RAM", model::memory_part(stats.mem_used, stats.mem_total), model::memory(stats.mem_used, stats.mem_total), "ram"))
+            .child(network);
+        Body { height: model::stacked(3, 22.0, 6.0), state: None, content: body.into_any_element() }
+    }
+
+    fn privacy(&self, look: &Look) -> Body {
+        let Some(usage) = &self.data.usage else {
+            return Body {
+                height: 34.0,
+                state: None,
+                content: div().text_color(look.muted).child("This system doesn't say who uses the microphone").into_any_element(),
+            };
+        };
+        let (line, active) = model::privacy_line(&usage.mic, &usage.camera);
+        let dot = div().mt(px(5.0)).size(px(8.0)).flex_none().rounded_full().bg(if active { look.warn } else { look.track });
+        let body = div().h(px(34.0)).flex().items_start().gap(px(10.0)).child(dot).child(
+            div().flex_1().min_w_0().line_clamp(2).text_color(if active { look.fg } else { look.muted }).child(SharedString::from(line)),
+        );
+        Body { height: 34.0, state: Some(if active { "in use".into() } else { "idle".into() }), content: body.into_any_element() }
+    }
+
+    /// The keys that work here, under the panels. The last says how to leave with the command's own shortcut.
+    pub(super) fn hint(&self, look: &Look, arrival: Arrival, cx: &App) -> Div {
+        let item = |keys: Vec<String>, what: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().flex().items_center().gap(px(3.0)).children(keys.into_iter().map(|name| key(name, look))))
+                .child(div().text_size(px(12.0)).text_color(look.muted).child(what))
+        };
+        let own = shortcuts::entries()
+            .into_iter()
+            .find(|entry| entry.id() == super::COMMAND)
+            .and_then(|entry| shortcuts::shortcut_of(&entry, &cx.global::<Ain>().settings.shortcuts))
+            .map(|shortcut| shortcuts::keycaps(&shortcut));
+        let keys = div()
+            .id("hint")
+            .flex()
+            .items_center()
+            .gap(px(18.0))
+            .px(px(16.0))
+            .h(px(34.0))
+            .rounded_full()
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.10))
+            .bg(color(look.palette.bg))
+            .child(item(vec!["Tab".into()], "next control"))
+            .child(item(vec!["/".into()], "search"))
+            .child(item(vec!["Esc".into()], "back"))
+            .children(own.map(|own| item(own, "close")));
+        let keys = motion::present(keys, "hint", arrival.target, arrival.config, (0.0, 10.0));
+        div().absolute().bottom(px(24.0)).left_0().right_0().flex().justify_center().child(keys)
+    }
+}
+
+/// An element id made of a kind of element and which one.
+fn named(kind: &'static str, which: &str) -> ElementId {
+    ElementId::Name(format!("{kind}:{which}").into())
+}
+
+fn index_of(panel: Panel) -> usize {
+    Panel::ALL.iter().position(|other| *other == panel).unwrap_or_default()
+}
+
+/// A key's name, as a small keycap.
+fn key(name: impl Into<SharedString>, look: &Look) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .min_w(px(18.0))
+        .h(px(18.0))
+        .px(px(5.0))
+        .rounded(px(5.0))
+        .text_size(px(11.0))
+        .text_color(look.muted)
+        .border_1()
+        .border_color(faded(look.palette.fg, 0.22))
+        .child(name.into())
+}
+
+fn divider(look: &Look) -> Div {
+    div().w(px(1.0)).h(px(20.0)).mx(px(8.0)).flex_none().bg(faded(look.palette.fg, 0.12))
+}
+
+/// The time and the date, as the system's clock says them.
+fn clock(at: &Zoned, locale: Locale, format: &str, look: &Look) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(8.0))
+        .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(locale.time(at, format))))
+        .child(div().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(locale.long_date(at))))
+}
+
+/// A slider: a track filled up to a thumb. Pressing it sets the level and dragging follows the
+/// pointer wherever it goes in the window; with the keyboard, the arrows move it by 5 and Home and
+/// End go to 0 and 100.
+#[allow(clippy::too_many_arguments, reason = "a slider is all of this, and nothing else shares it")]
+fn slider(
+    id: (&'static str, usize),
+    source: Option<String>,
+    level: f32,
+    muted: bool,
+    name: String,
+    focus: Option<FocusHandle>,
+    look: &Look,
+    cx: &mut Context<Host>,
+) -> impl IntoElement + use<> {
+    let host = cx.entity().downgrade();
+    let (fg, track, ring) = (if muted { look.muted } else { look.fg }, look.track, look.fg);
+    let keys_source = source.clone();
+    let surface = canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds: Bounds<Pixels>, hitbox, window, _| {
+            let width = f32::from(bounds.size.width);
+            let top = bounds.origin.y + (bounds.size.height - px(TRACK)) / 2.0;
+            let thumb = volume::thumb_at(level, width);
+            let bar = |length: f32| Bounds::new(point(bounds.origin.x, top), size(px(length), px(TRACK)));
+            window.paint_quad(fill(bar(width), track).corner_radii(px(TRACK / 2.0)));
+            window.paint_quad(fill(bar(thumb), fg).corner_radii(px(TRACK / 2.0)));
+            let knob = Bounds::new(
+                point(bounds.origin.x + px(thumb - THUMB / 2.0), bounds.origin.y + (bounds.size.height - px(THUMB)) / 2.0),
+                size(px(THUMB), px(THUMB)),
+            );
+            window.paint_quad(fill(knob, fg).corner_radii(px(THUMB / 2.0)));
+
+            let level_under = move |position: gpui_kit::Point<Pixels>| volume::level_at(f32::from(position.x - bounds.origin.x), width);
+            window.on_mouse_event({
+                let (host, source) = (host.clone(), source.clone());
+                move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                        let _ = host.update(cx, |host, cx| host.set_level(source.clone(), level_under(event.position), cx));
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let (host, source) = (host.clone(), source.clone());
+                move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let _ = host.update(cx, |host, cx| {
+                        let dragging = host.data.held.as_ref().is_some_and(|(held, _)| *held == source);
+                        if !dragging {
+                            return;
+                        }
+                        // The button may have been released outside the window, where no one said so.
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            host.set_level(source.clone(), level_under(event.position), cx);
+                        } else {
+                            host.release_level(cx);
+                        }
+                    });
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    let _ = host.update(cx, |host, cx| host.release_level(cx));
+                }
+            });
+        },
+    )
+    .size_full();
+
+    let step = move |host: &mut Host, source: &Option<String>, to: f32, cx: &mut Context<Host>| {
+        host.set_level(source.clone(), to.clamp(0.0, 1.0), cx);
+        host.release_level(cx);
+    };
+    let percent = model::percent(level);
+    let slider = div()
+        .id(id)
+        .h(px(20.0))
+        .w_full()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(move |style| style.border_color(ring))
+        .role(Role::Slider)
+        .aria_label(SharedString::from(format!("{name} volume")))
+        .aria_numeric_value(f64::from(percent))
+        .aria_min_numeric_value(0.0)
+        .aria_max_numeric_value(100.0)
+        .aria_numeric_value_step(5.0)
+        .on_key_down(cx.listener(move |host, event: &KeyDownEvent, _, cx| {
+            let by: f32 = match event.keystroke.key.as_str() {
+                "left" | "down" => -0.05,
+                "right" | "up" => 0.05,
+                "home" => -1.0,
+                "end" => 1.0,
+                _ => return,
+            };
+            cx.stop_propagation();
+            let now = host
+                .data
+                .sources
+                .iter()
+                .find(|held| Some(&held.id) == keys_source.as_ref())
+                .map(|held| held.level)
+                .or_else(|| keys_source.is_none().then(|| host.data.output.as_ref().map_or(level, |output| output.level)));
+            let base = now.unwrap_or(level);
+            step(
+                host,
+                &keys_source,
+                if by.abs() >= 1.0 { if by < 0.0 { 0.0 } else { 1.0 } } else { (base * 20.0 + by * 20.0).round() / 20.0 },
+                cx,
+            );
+        }))
+        .child(surface);
+    reachable(slider, focus)
+}

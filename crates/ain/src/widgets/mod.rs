@@ -6,6 +6,7 @@ pub mod cockpit;
 pub mod dictation;
 pub mod media;
 pub mod notifications;
+pub mod overview;
 pub mod palette;
 pub mod persona;
 pub mod privacy;

@@ -61,6 +61,7 @@ disappears is tested on every platform.
 | spelling's correction | types it over the selection | pastes it over the selection, as dictation does |
 | paste from the popup | `SendInput` | the same tools |
 | palette | the shell's Applications folder (Start menu apps), PowerShell, `shutdown.exe` and the power API | desktop entries, the first terminal found, logind and the session manager |
+| overview | nothing of its own: it reads the other widgets' services (media, volume, clipboard, stats, privacy, the cockpit) and the shared timer; the window is placed over its screen with `SetWindowPos` | the same, placed through the X server |
 | zones | the foreground window, its frame from the DWM, `SetWindowPos` | EWMH through the X server; on GNOME's Wayland, AiN's GNOME Shell extension over D-Bus |
 | clipboard, stats, capture | both platforms | |
 
@@ -149,6 +150,28 @@ says to show and for how long, in the format picked in Settings → Notification
 
 Bubbles and toasts share the card in `notices.rs`: the pill's colors and curve, a Close column a
 sixth of the card wide, actions beside it, and a timer that waits under the pointer.
+
+## The overview
+
+`surfaces/overview/` is a full-screen, see-through window on the screen under the pointer (made
+each time, closed rather than hidden). It holds no state of its own beyond what it shows: `Host`
+follows the same events the widgets follow (`TrackChanged`, `OutputChanged`, `UsageChanged`,
+`ViewChanged`…) and reads the services once a second for the rest. The countdown is the one
+exception, since two views must drive one timer: `widgets::timer::clock` is the shared
+`Entity<Clock>` both the timer's tab and the overview show.
+
+- `model.rs` holds what can be said without a window (which panels, on which side, how tall, how a
+  rate or a typed duration reads) and is where the tests are;
+- `motion.rs` holds the springs. Everything moves with GPUI's `with_spring`, which keeps a spring's
+  speed when its target changes, so a panel hidden while still arriving turns back without a jump.
+  The system's reduced-motion setting (`motion::prefers_reduced_motion`, applied at start) and the
+  widget's **Animate** option make GPUI draw every spring's end state instead;
+- `panels.rs` draws the bar and the columns. Each panel is one frame around a body whose height is
+  known in advance, which is what lets its slot in the column glide open and shut. Every control
+  has a `FocusHandle` of its own (`Handles`): only an explicit handle can be a tab stop and show
+  the `focus_visible` ring, and none is made while a dialog is up, so Tab stays in the dialog;
+- `dialogs.rs` holds the dialogs of the middle: the history and the new timer are views that say
+  how they ended (`Done`), the agent's request is drawn by `Host` from the cockpit's view.
 
 ## Adding a feature
 
