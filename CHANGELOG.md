@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.23.0](https://github.com/Satcomx00-x00/AiN/compare/v0.22.0..v0.23.0) - 2026-12-12
+
+### Features
+
+- **overview:** Every widget over the whole screen, on a shortcut ([#82](https://github.com/Satcomx00-x00/AiN/pull/82)) ([e463753](https://github.com/Satcomx00-x00/AiN/commit/e463753810040587400160ca3af74266c4c05b0f))
 ## [0.22.0](https://github.com/Satcomx00-x00/AiN/compare/v0.21.0..v0.22.0) - 2026-12-10
 
 ### Features
