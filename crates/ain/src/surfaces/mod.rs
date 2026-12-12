@@ -6,6 +6,7 @@ mod editor;
 mod ink;
 mod native;
 mod overlay;
+pub mod overview;
 pub mod palette;
 mod picker;
 mod popup;
@@ -17,6 +18,8 @@ use std::sync::Arc;
 use ain_core::popup::{Previous, Surface};
 use gpui_kit::{App, Global};
 
+use crate::app::Ain;
+
 /// What the app keeps about its command windows.
 #[derive(Default)]
 struct Surfaces {
@@ -24,6 +27,7 @@ struct Surfaces {
     previous: Arc<Previous>,
     popup: popup::State,
     overlay: overlay::State,
+    overview: overview::State,
     toasts: toasts::State,
 }
 
@@ -34,10 +38,30 @@ impl Global for Surfaces {}
 pub fn show(cx: &mut App, command: &str, surface: Surface) {
     match surface {
         Surface::Popup if command == cockpit::COMMAND => cockpit::show(cx),
+        Surface::Popup if command == overview::COMMAND => overview::toggle(cx),
         Surface::Popup => popup::show(cx, command),
         Surface::Screen => overlay::capture(cx, command),
         Surface::Action => {}
     }
+}
+
+/// Puts clip `id` of the clipboard history back on the clipboard and, when the clipboard widget is
+/// set to, pastes it into the app that had the focus before the window took it. Off the main
+/// thread: another app may be holding the clipboard, and pasting waits for the focus to settle.
+/// Call it once the window is out of the way.
+fn paste_clip(cx: &mut App, id: u32) {
+    let ain = cx.global::<Ain>();
+    let (clipboard, paste) = (Arc::clone(&ain.services.clipboard), ain.settings.flag("clipboard", "paste", true));
+    let previous = Arc::clone(&cx.default_global::<Surfaces>().previous);
+    cx.background_executor()
+        .spawn(async move {
+            match clipboard.restore(id) {
+                Ok(()) if paste => previous.paste(),
+                Ok(()) => {}
+                Err(e) => eprintln!("ain: couldn't copy the clip: {e}"),
+            }
+        })
+        .detach();
 }
 
 /// The digit (1–9) a key of the top row stands for: by what it types with or without Shift, so a

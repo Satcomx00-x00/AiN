@@ -223,6 +223,7 @@ pub const CATALOGUE: &[Meta] = &[
     widgets::persona::META,
     widgets::cockpit::META,
     widgets::palette::META,
+    widgets::overview::META,
     widgets::notifications::META,
 ];
 

@@ -33,12 +33,13 @@ pub const META: Meta = Meta {
     ..Meta::new("media", "Now playing", "What's playing, with controls.", NOTE, |cx| mount(cx, MediaView::new))
 };
 
-const NOTE: &str = r#"<path d="M6 12.25V3.5l7-1.5v8.75"/><circle cx="4.25" cy="12.25" r="1.75"/><circle cx="11.25" cy="10.75" r="1.75"/>"#;
-const PLAY: &str =
+pub(crate) const NOTE: &str =
+    r#"<path d="M6 12.25V3.5l7-1.5v8.75"/><circle cx="4.25" cy="12.25" r="1.75"/><circle cx="11.25" cy="10.75" r="1.75"/>"#;
+pub(crate) const PLAY: &str =
     r#"<path d="M5.25 3.4v9.2a.6.6 0 0 0 .9.5l7.3-4.6a.6.6 0 0 0 0-1L6.15 2.9a.6.6 0 0 0-.9.5z" fill="currentColor" stroke="none"/>"#;
-const PAUSE: &str = r#"<path d="M5.5 3.5v9M10.5 3.5v9" stroke-width="2.25"/>"#;
-const PREVIOUS: &str = r#"<path d="M12 3.75v8.5L6 8zM4 3.5v9" fill="currentColor"/>"#;
-const NEXT: &str = r#"<path d="M4 3.75v8.5L10 8zM12 3.5v9" fill="currentColor"/>"#;
+pub(crate) const PAUSE: &str = r#"<path d="M5.5 3.5v9M10.5 3.5v9" stroke-width="2.25"/>"#;
+pub(crate) const PREVIOUS: &str = r#"<path d="M12 3.75v8.5L6 8zM4 3.5v9" fill="currentColor"/>"#;
+pub(crate) const NEXT: &str = r#"<path d="M4 3.75v8.5L10 8zM12 3.5v9" fill="currentColor"/>"#;
 
 /// The pill widens while music plays, leaving room for this much of the title.
 const GLANCE_CHARS: usize = 24;
@@ -153,15 +154,15 @@ pub fn pick_color(rgba: &[u8]) -> Option<u32> {
 }
 
 /// A track's cover, ready to draw, with the color it gives the island.
-struct Cover {
-    image: Arc<RenderImage>,
-    ambient: Option<u32>,
+pub struct Cover {
+    pub image: Arc<RenderImage>,
+    pub ambient: Option<u32>,
     /// Whether it was ever drawn: only then does the window hold a copy to free.
-    drawn: bool,
+    pub drawn: bool,
 }
 
 /// The cover inside a `data:` URL, cropped to a square; `None` when it can't be read.
-fn decode(url: &str) -> Option<Cover> {
+pub fn decode(url: &str) -> Option<Cover> {
     let (_, payload) = url.split_once(";base64,")?;
     let bytes = STANDARD.decode(payload.trim()).ok()?;
     let picture = image::load_from_memory(&bytes).ok()?.into_rgba8();

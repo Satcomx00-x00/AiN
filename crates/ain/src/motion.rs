@@ -1,8 +1,48 @@
-//! Easing and tweening: how the island moves from one size to another.
+//! Easing and tweening: how the island moves from one size to another, and whether the system
+//! wants it to move at all.
 
 use std::time::{Duration, Instant};
 
 use crate::geometry::Size;
+
+/// Whether the user asked the system for less motion (Windows' "Animation effects", GNOME's
+/// "Animations"). Where the system doesn't say, or can't be asked, motion is fine.
+pub fn prefers_reduced_motion() -> bool {
+    os::reduced()
+}
+
+#[cfg(windows)]
+mod os {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW},
+        core::BOOL,
+    };
+
+    pub fn reduced() -> bool {
+        let mut animated = BOOL(1);
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL, to the local it is given.
+        let asked = unsafe {
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut animated).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0))
+        };
+        asked.is_ok() && !animated.as_bool()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    pub fn reduced() -> bool {
+        // GNOME's switch, which the other desktops that follow its settings read too.
+        let said = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).output();
+        said.is_ok_and(|said| said.status.success() && String::from_utf8_lossy(&said.stdout).trim() == "false")
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+mod os {
+    pub fn reduced() -> bool {
+        false
+    }
+}
 
 /// A CSS-style `cubic-bezier(x1, y1, x2, y2)` timing function.
 #[derive(Debug, Clone, Copy, PartialEq)]

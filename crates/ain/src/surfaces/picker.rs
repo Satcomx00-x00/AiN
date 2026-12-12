@@ -1,9 +1,6 @@
 //! The clipboard history in the popup: search, arrows, Enter or Alt+number to paste, Esc to close.
 
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ain_core::features::clipboard::Clip;
 use gpui_kit::{
@@ -15,7 +12,7 @@ use gpui_kit::{
     px,
 };
 
-use super::{Surfaces, digit, popup};
+use super::{digit, popup};
 use crate::{
     app::Ain,
     ui::{self, Look, faded},
@@ -112,20 +109,8 @@ impl Picker {
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(clip) = self.shown.get(index) else { return };
         let id = clip.id;
-        let ain = cx.global::<Ain>();
-        let (clipboard, paste) = (Arc::clone(&ain.services.clipboard), ain.settings.flag("clipboard", "paste", true));
-        let previous = Arc::clone(&cx.default_global::<Surfaces>().previous);
         popup::hide(window, cx);
-        // Off the main thread: another app may be holding the clipboard, and pasting waits for
-        // the focus to settle.
-        cx.background_spawn(async move {
-            match clipboard.restore(id) {
-                Ok(()) if paste => previous.paste(),
-                Ok(()) => {}
-                Err(e) => eprintln!("ain: couldn't copy the clip: {e}"),
-            }
-        })
-        .detach();
+        super::paste_clip(cx, id);
     }
 
     /// Alt+1…9 picks a row directly; the other keys are the search field's.

@@ -151,6 +151,7 @@ Global shortcuts open these even while the island is folded. You can rebind them
 | **Spelling** | Corrects the selected text | ✅ | ✅ |
 | **Conversation** | Starts or ends a conversation with PersonaPlex | ✅ | ✅ |
 | **Command palette** | One search for your apps, files, the app's own commands and system actions (lock, sleep, sign out, restart, shut down, empty the trash), with a calculator; `>` runs a command line in a terminal, `?` searches the web, a typed path browses its folder. What you pick often comes first | ✅ apps from the Start menu (desktop and Store) | ✅ apps from desktop entries (Flatpak and Snap too) |
+| **Overview** | Every widget over the whole screen at once, on the screen under the pointer, like a game bar: music and volume, the clipboard, the agent (and its requests for a yes), the timer, the machine's load, who uses the microphone. Panels run down the two sides and the middle stays free for dialogs (the whole clipboard history, a new timer, the agent's request). Hide the panels you don't want from the bar; <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd> walk the controls, <kbd>/</kbd> opens the palette, <kbd>Esc</kbd> or the shortcut again takes it away. Panels glide in and out, unless the system or **Settings → Overview** asks for less motion | ✅ | ✅ |
 | **Zones** | Snap windows into a layout of zones (priority grid, columns, rows, grid, focus) on every screen: drag a window with <kbd>Shift</kbd> held (<kbd>Ctrl</kbd> too to span zones), pick a zone by its number, or send a window to the next or previous zone, on to the next screen | ✅ | ✅ X11<br>⚠️ GNOME on Wayland: with AiN's GNOME Shell helper, installed from **Settings → Zones**, running after you log in again<br>⚠️ other Wayland desktops (KDE, Sway…): not yet, they let no app move another's windows |
 
 On Wayland, the shortcuts go through the desktop's shortcuts portal (GNOME 48+, so Fedora 42+; KDE Plasma; Hyprland): the
@@ -170,6 +171,7 @@ Third-party plugins and the plugin store are suspended for now: the native app s
 | Start or stop dictation | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> |
 | Start or stop transcribing the computer's sound | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>H</kbd> |
 | Command palette | <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> |
+| Overview | <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>O</kbd> |
 | Snap to a zone | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Win</kbd>+<kbd>Z</kbd> |
 | Move to the next or previous zone | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Win</kbd>+<kbd>→</kbd> / <kbd>←</kbd> |
 | Read the selected text aloud, or stop | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>R</kbd> |
