@@ -3,6 +3,16 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.25.0](https://github.com/Satcomx00-x00/AiN/compare/v0.24.0..v0.25.0) - 2026-12-13
+
+### Features
+
+- **island:** A calendar and the latest notifications beside the open island ([#85](https://github.com/Satcomx00-x00/AiN/pull/85)) ([c0d1cbc](https://github.com/Satcomx00-x00/AiN/commit/c0d1cbc977f4a7fd5cdbf9436111632b62c5618c))
+## [0.24.0](https://github.com/Satcomx00-x00/AiN/compare/v0.23.0..v0.24.0) - 2026-12-13
+
+### Features
+
+- **island:** Smoother hover motion, at the screen's frame rate ([#84](https://github.com/Satcomx00-x00/AiN/pull/84)) ([895a5af](https://github.com/Satcomx00-x00/AiN/commit/895a5af464e35f37e2443d9c17de8b2cbb71019b))
 ## [0.23.0](https://github.com/Satcomx00-x00/AiN/compare/v0.22.0..v0.23.0) - 2026-12-12
 
 ### Features

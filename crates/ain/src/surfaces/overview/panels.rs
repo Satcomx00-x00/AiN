@@ -138,7 +138,8 @@ pub(super) fn icon_button(
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(label)
-        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .tooltip_show_delay(ui::TIP_DELAY)
+        .tooltip(ui::Tip::new(tip).build())
         .child(ui::icon(markup).size(px(16.0)).text_color(look.fg));
     reachable(button, focus)
 }

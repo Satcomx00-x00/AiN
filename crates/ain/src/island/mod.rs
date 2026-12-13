@@ -5,9 +5,11 @@ mod bubbles;
 mod native;
 pub mod pill;
 mod reveal;
+mod wings;
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +18,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 
-use ain_core::settings::PlayGreeting;
+use ain_core::{
+    notifications::{HistoryChanged, Notification},
+    settings::PlayGreeting,
+};
 
 use self::{
     native::{Native, Pointer},
@@ -28,10 +33,12 @@ use crate::{
     config::{HIDDEN_STYLE, Settings},
     geometry::{self, DEFAULT_HARDWARE, Hardware, Pill, Size, frame, panel_height, pill_of, size, size_for},
     greeting::{self, Extra},
-    motion::{SETTLE, SPRING, Tween},
+    locale::{Locale, local},
+    motion::{FOLD, Glide, UNFOLD, WIDEN},
     notices::Stage,
     screens::{self, Place, Screens},
     ui::{self, color, faded},
+    wallpaper,
     widget::{self, Meta, Mounted, Tick, Tone},
 };
 
@@ -49,8 +56,10 @@ pub const MAX_TABS: usize = 10;
 
 /// The window: big enough for the widest pill with the tallest panel, so it never resizes.
 const CANVAS: Size = size(840.0, 404.0);
-const FOLD: Duration = Duration::from_millis(500);
-const UNFOLD: Duration = Duration::from_millis(560);
+/// How long after the island starts to open its wings come out.
+const WINGS_AFTER: Duration = Duration::from_millis(140);
+/// How long a fold takes to be over: the Hidden style tucks the pill away after it.
+const FOLDED_AFTER: Duration = Duration::from_millis(500);
 /// Padding around the open panel, and the gap between its rows.
 const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
@@ -118,7 +127,7 @@ pub struct Island {
     hidden: bool,
     /// The tint of whatever is in focus.
     ambient: Option<u32>,
-    shape: Tween,
+    shape: Glide,
     /// The startup animation playing, and since when: it has the pill until it is over.
     greeting: Option<(&'static str, Instant)>,
     /// The animation the settings last chose: picking another one plays it, as a preview.
@@ -133,6 +142,15 @@ pub struct Island {
     bubbles: Vec<String>,
     /// The bubble under the pointer, where the window watches the pointer itself.
     held: Option<String>,
+    /// The notifications the right wing lists, newest first.
+    history: Vec<Notification>,
+    /// The wings are out: a moment after the island opened, until it folds.
+    wings_out: bool,
+    /// The pointer is on the pill, and on a wing: the island stays open while it is on either.
+    on_pill: bool,
+    on_wing: bool,
+    /// How the calendar was moved by hand; it starts over each time the island closes.
+    browsing: wings::Browsing,
     /// The screen the window is on, and whether it still has to move there.
     place: Option<Place>,
     moving: bool,
@@ -201,7 +219,7 @@ impl Island {
             tasks.push(cx.spawn(async move |this, cx| {
                 while let Ok(event) = pointer.recv().await {
                     let heard = this.update(cx, |island, cx| match event {
-                        Pointer::Over(over) => island.hover(over, cx),
+                        Pointer::Over(over) => island.over_pill(over, cx),
                         Pointer::Shown(shown) => island.reveal(shown, cx),
                         Pointer::Card(at) => island.over_bubble(at, cx),
                     });
@@ -226,7 +244,7 @@ impl Island {
             wide: false,
             hidden: false,
             ambient: None,
-            shape: Tween::at_rest(size(0.0, 0.0)),
+            shape: Glide::at_rest(size(0.0, 0.0)),
             greeting: None,
             chosen_greeting: cx.global::<Ain>().settings.general.greeting.clone(),
             intent: None,
@@ -235,6 +253,11 @@ impl Island {
             notices,
             bubbles: Vec::new(),
             held: None,
+            history: cx.global::<Ain>().services.notifications.list(),
+            wings_out: false,
+            on_pill: false,
+            on_wing: false,
+            browsing: wings::Browsing::default(),
             place,
             // GPUI opens an X11 window asked for at the screen's very corner two pixels to its
             // right (its fix for a GNOME bug): as wide as its screen, the island would be off
@@ -245,7 +268,7 @@ impl Island {
             _settings: cx.observe_global::<Ain>(|island, cx| island.configure(cx)),
         };
         island.configure(cx);
-        island.shape = Tween::at_rest(island.target(cx));
+        island.shape = Glide::at_rest(island.target(cx));
         // The startup animation plays first; opening waits for it.
         let chosen = island.chosen_greeting.clone();
         island.play(&chosen);
@@ -255,6 +278,11 @@ impl Island {
                 island.play(&id);
                 cx.notify();
             }
+        });
+        // The right wing lists what the notification center keeps.
+        widget::follow::<HistoryChanged, _>(cx, |island, HistoryChanged(history), cx| {
+            island.history = history;
+            cx.notify();
         });
         island.try_at_start(cx);
         island
@@ -310,7 +338,8 @@ impl Island {
         let general = &cx.global::<Ain>().settings.general;
         let ms = |ms: u32| Duration::from_millis(u64::from(ms));
         self.native.set_auto_hide(
-            (general.style == HIDDEN_STYLE).then(|| AutoHide { dwell: ms(general.reveal_delay), grace: ms(general.close_delay) + FOLD }),
+            (general.style == HIDDEN_STYLE)
+                .then(|| AutoHide { dwell: ms(general.reveal_delay), grace: ms(general.close_delay) + FOLDED_AFTER }),
         );
         let placed = cx.global::<Ain>().settings.layout.placed();
         self.mounted.retain(|slot| placed.iter().any(|id| id == slot.meta.id));
@@ -424,15 +453,21 @@ impl Island {
         if target == self.shape.target() {
             return;
         }
-        // Opening and live activities land with a little bounce; folding back just settles.
-        let (duration, easing) = if self.open {
-            (UNFOLD, SPRING)
+        let now = Instant::now();
+        // Nothing moves when the system asks for less motion.
+        if cx.reduce_motion() {
+            return self.shape.jump(target, now);
+        }
+        // Opening and live activities land with a little bounce; folding back just settles. Whatever
+        // it was doing, it carries its speed into the new motion.
+        let feel = if self.open {
+            UNFOLD
         } else if self.wide {
-            (FOLD, SPRING)
+            WIDEN
         } else {
-            (FOLD, SETTLE)
+            FOLD
         };
-        self.shape.go(target, duration, easing, Instant::now());
+        self.shape.go(target, feel, now);
     }
 
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -443,6 +478,21 @@ impl Island {
         }
         self.open = open;
         self.notices.update(cx, |stage, cx| stage.set_open(open, cx));
+        // The wings come out once the island has begun to open, and go in with it.
+        self.wings_out = false;
+        if !open {
+            self.browsing = wings::Browsing::default();
+        }
+        if open {
+            cx.spawn(async move |island, cx| {
+                cx.background_executor().timer(WINGS_AFTER).await;
+                let _ = island.update(cx, |island, cx| {
+                    island.wings_out = island.open;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if open {
             // Opening on an alerting tab: the island opens to that tab's panel.
             let now = now_ms();
@@ -476,9 +526,26 @@ impl Island {
         cx.notify();
     }
 
+    /// The pointer came over the pill or left it. The island stays open while it is on a wing too:
+    /// the two are told apart, and in either order, since the pointer crosses from one to the other.
+    fn over_pill(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.on_pill = over;
+        self.hover(self.on_pill || self.on_wing, cx);
+    }
+
+    /// The pointer came over a wing or left it.
+    fn over_wing(&mut self, over: bool, cx: &mut Context<Self>) {
+        if over != self.on_wing {
+            self.on_wing = over;
+            self.hover(self.on_pill || self.on_wing, cx);
+        }
+    }
+
     /// The pointer came over a bubble (by its place among the window's parts) or left them: a
     /// bubble's time waits while the pointer is on it.
     fn over_bubble(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+        // A part past the bubbles is a wing.
+        self.over_wing(at.is_some_and(|at| at >= self.bubbles.len()) && self.open, cx);
         let now = at.and_then(|at| self.bubbles.get(at).cloned());
         if now == self.held {
             return;
@@ -489,6 +556,24 @@ impl Island {
                 stage.hold(id, held, cx);
             }
         });
+    }
+
+    /// The calendar moves by `months`.
+    fn wing_browse(&mut self, months: i32, cx: &mut Context<Self>) {
+        self.browsing.months += months;
+        cx.notify();
+    }
+
+    /// The calendar goes back to this month.
+    fn wing_home(&mut self, cx: &mut Context<Self>) {
+        self.browsing.months = 0;
+        cx.notify();
+    }
+
+    /// A day of the calendar was pressed: picked, or let go when it was the one picked.
+    fn wing_pick(&mut self, day: jiff::civil::Date, cx: &mut Context<Self>) {
+        self.browsing.picked = if self.browsing.picked == Some(day) { None } else { Some(day) };
+        cx.notify();
     }
 
     /// Whether the island is on its way back to the pill.
@@ -668,7 +753,12 @@ impl Render for Island {
         let ear_width = geometry::ear_for(pill.scale);
         let around = bubbles::bubbles(&self.notices, self.native.canvas(), shape, ear_width, self.native.watches_hover, window, cx);
         self.bubbles = around.ids;
-        self.native.set_extra(window, around.areas);
+        // What the wings are drawn from, read now; they are drawn last.
+        let wing_options = |key: &str| settings.flag(crate::widgets::wings::META.id, key, true);
+        let (wing_calendar, wing_feed) = (wing_options("calendar"), wing_options("feed"));
+        let ink = wings::ink(settings.text(crate::widgets::wings::META.id, "text").unwrap_or("auto"), wallpaper::brightness(cx));
+        let wings_up = if self.open && self.wings_out && self.greeting.is_none() && !self.hidden { 1.0 } else { 0.0 };
+        let center = Arc::clone(&cx.global::<Ain>().services.notifications);
 
         let tabs = self.tabs(settings);
         let (in_bar, behind) = split(&tabs);
@@ -792,6 +882,29 @@ impl Render for Island {
         // The ears grow with the pill size, but never past a thin style's height; a startup
         // animation's drop has none, nor has a pill the Hidden style tucked away.
         let ears = if pose.is_some() || self.hidden { 0.0 } else { (10.0 * pill.scale).min(shape.height) };
+        // The wings, beside the open island, where its window has room for them.
+        let now_local = local(now_ms());
+        let out = wings::wings(
+            self.native.canvas(),
+            panel_width,
+            wings_up,
+            !self.native.watches_hover,
+            &wings::Content {
+                now: &now_local,
+                locale: Locale::system(),
+                history: &self.history,
+                center,
+                calendar: wing_calendar,
+                feed: wing_feed,
+                ink,
+                browsing: self.browsing,
+            },
+            cx,
+        );
+        let mut areas = around.areas;
+        areas.extend(out.areas);
+        self.native.set_extra(window, areas);
+
         let extra = pose.as_ref().map(|pose| greeting_extra(&pose.extra, shape, &look));
         div()
             .size_full()
@@ -821,7 +934,7 @@ impl Render for Island {
                     // Where the cursor itself is watched, what that says is final.
                     .when(!self.native.watches_hover, |island| {
                         island
-                            .on_hover(cx.listener(|island, over: &bool, _, cx| island.hover(*over, cx)))
+                            .on_hover(cx.listener(|island, over: &bool, _, cx| island.over_pill(*over, cx)))
                             .on_mouse_move(cx.listener(|island, _, _, cx| island.stirred(cx)))
                     })
                     .on_click(cx.listener(|island, _, _, cx| island.set_open(true, cx)))
@@ -830,6 +943,7 @@ impl Render for Island {
             )
             .child(ear(ears, false, color(palette.bg)))
             .child(around.layer)
+            .child(out.layer)
     }
 }
 

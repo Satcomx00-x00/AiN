@@ -92,6 +92,10 @@ pub fn options(cx: &App, canvas: Size) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(left, top), size(px(canvas.width), px(canvas.height))))),
         display_id: display.map(|display| display.id()),
         app_id: Some("dev.satcom.ain".into()),
+        // Never the one in focus, yet always the one moving: GPUI holds a window that isn't active to about
+        // 30 frames a second, which is what made these animations look choppy. The system's own low-power
+        // and thermal limits stay.
+        inactive_frame_interval: None,
         ..Default::default()
     }
 }
@@ -496,7 +500,10 @@ mod os {
 
 #[cfg(target_os = "linux")]
 mod os {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::{
+        cell::RefCell,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     use gpui_kit::{
         Bounds, Pixels, Window, WindowKind,
@@ -552,6 +559,29 @@ mod os {
         }
     }
 
+    thread_local! {
+        /// The connection the input shape is set through: it is set again at every frame the island
+        /// moves, and opening a connection to the X server each time is most of what a frame costs.
+        static SHAPING: RefCell<Option<RustConnection>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `ask` on the shaping connection, made the first time and again after one that failed.
+    fn shaping<T>(ask: impl FnOnce(&RustConnection) -> Result<T, String>) -> Result<T, String> {
+        SHAPING.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let connection = match slot.take() {
+                Some(connection) => connection,
+                None => RustConnection::connect(None).map_err(|e| e.to_string())?.0,
+            };
+            let answer = ask(&connection);
+            // A connection that failed is not kept.
+            if answer.is_ok() {
+                *slot = Some(connection);
+            }
+            answer
+        })
+    }
+
     /// Makes `regions` the only parts of an X11 window that take the pointer (its input shape).
     /// A Wayland surface's input region was already set through GPUI. `false` when the X server
     /// refused (it says why once): the window then takes the pointer everywhere, as before.
@@ -569,7 +599,7 @@ mod os {
             })
             .collect();
         // Checked, which waits for the server's answer: a request it refuses would otherwise fail unseen.
-        let shaped = RustConnection::connect(None).map_err(|e| e.to_string()).and_then(|(connection, _)| {
+        let shaped = shaping(|connection| {
             let asked = connection.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &rectangles);
             asked.map_err(|e| e.to_string())?.check().map_err(|e| e.to_string())
         });
