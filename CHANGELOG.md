@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.25.1](https://github.com/Satcomx00-x00/AiN/compare/v0.25.0..v0.25.1) - 2026-12-13
+
+### Performance
+
+- **island:** Redraw the collapsed pill only when it would look different ([#87](https://github.com/Satcomx00-x00/AiN/pull/87)) ([6e79bd9](https://github.com/Satcomx00-x00/AiN/commit/6e79bd9041eea34b958dde1156f029a120a40740))
 ## [0.25.0](https://github.com/Satcomx00-x00/AiN/compare/v0.24.0..v0.25.0) - 2026-12-13
 
 ### Features
