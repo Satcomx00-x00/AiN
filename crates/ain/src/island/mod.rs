@@ -5,9 +5,11 @@ mod bubbles;
 mod native;
 pub mod pill;
 mod reveal;
+mod wings;
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +18,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window, canvas, div, point, prelude::FluentBuilder, px,
 };
 
-use ain_core::settings::PlayGreeting;
+use ain_core::{
+    notifications::{HistoryChanged, Notification},
+    settings::PlayGreeting,
+};
 
 use self::{
     native::{Native, Pointer},
@@ -28,10 +33,12 @@ use crate::{
     config::{HIDDEN_STYLE, Settings},
     geometry::{self, DEFAULT_HARDWARE, Hardware, Pill, Size, frame, panel_height, pill_of, size, size_for},
     greeting::{self, Extra},
+    locale::{Locale, local},
     motion::{SETTLE, SPRING, Tween},
     notices::Stage,
     screens::{self, Place, Screens},
     ui::{self, color, faded},
+    wallpaper,
     widget::{self, Meta, Mounted, Tick, Tone},
 };
 
@@ -49,6 +56,8 @@ pub const MAX_TABS: usize = 10;
 
 /// The window: big enough for the widest pill with the tallest panel, so it never resizes.
 const CANVAS: Size = size(840.0, 404.0);
+/// How long after the island starts to open its wings come out.
+const WINGS_AFTER: Duration = Duration::from_millis(140);
 const FOLD: Duration = Duration::from_millis(500);
 const UNFOLD: Duration = Duration::from_millis(560);
 /// Padding around the open panel, and the gap between its rows.
@@ -133,6 +142,12 @@ pub struct Island {
     bubbles: Vec<String>,
     /// The bubble under the pointer, where the window watches the pointer itself.
     held: Option<String>,
+    /// The notifications the right wing lists, newest first.
+    history: Vec<Notification>,
+    /// The wings are out: a moment after the island opened, until it folds.
+    wings_out: bool,
+    /// The pointer is on a wing: the island stays open meanwhile.
+    on_wing: bool,
     /// The screen the window is on, and whether it still has to move there.
     place: Option<Place>,
     moving: bool,
@@ -235,6 +250,9 @@ impl Island {
             notices,
             bubbles: Vec::new(),
             held: None,
+            history: cx.global::<Ain>().services.notifications.list(),
+            wings_out: false,
+            on_wing: false,
             place,
             // GPUI opens an X11 window asked for at the screen's very corner two pixels to its
             // right (its fix for a GNOME bug): as wide as its screen, the island would be off
@@ -255,6 +273,11 @@ impl Island {
                 island.play(&id);
                 cx.notify();
             }
+        });
+        // The right wing lists what the notification center keeps.
+        widget::follow::<HistoryChanged, _>(cx, |island, HistoryChanged(history), cx| {
+            island.history = history;
+            cx.notify();
         });
         island.try_at_start(cx);
         island
@@ -443,6 +466,18 @@ impl Island {
         }
         self.open = open;
         self.notices.update(cx, |stage, cx| stage.set_open(open, cx));
+        // The wings come out once the island has begun to open, and go in with it.
+        self.wings_out = false;
+        if open {
+            cx.spawn(async move |island, cx| {
+                cx.background_executor().timer(WINGS_AFTER).await;
+                let _ = island.update(cx, |island, cx| {
+                    island.wings_out = island.open;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if open {
             // Opening on an alerting tab: the island opens to that tab's panel.
             let now = now_ms();
@@ -479,6 +514,12 @@ impl Island {
     /// The pointer came over a bubble (by its place among the window's parts) or left them: a
     /// bubble's time waits while the pointer is on it.
     fn over_bubble(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
+        // A part past the bubbles is a wing: the island stays open while the pointer is on it.
+        let on_wing = at.is_some_and(|at| at >= self.bubbles.len()) && self.open;
+        if on_wing != self.on_wing {
+            self.on_wing = on_wing;
+            self.hover(on_wing, cx);
+        }
         let now = at.and_then(|at| self.bubbles.get(at).cloned());
         if now == self.held {
             return;
@@ -668,7 +709,30 @@ impl Render for Island {
         let ear_width = geometry::ear_for(pill.scale);
         let around = bubbles::bubbles(&self.notices, self.native.canvas(), shape, ear_width, self.native.watches_hover, window, cx);
         self.bubbles = around.ids;
-        self.native.set_extra(window, around.areas);
+        // The wings, beside the open island, where its window has room for them.
+        let clock = Locale::system();
+        let now_local = local(now_ms());
+        let wing_options = |key: &str| settings.flag(crate::widgets::wings::META.id, key, true);
+        let ink = wings::ink(settings.text(crate::widgets::wings::META.id, "text").unwrap_or("auto"), wallpaper::brightness(cx));
+        let panel_width = self.target(cx).width.max(geometry::EXPANDED.width);
+        let wings_up = if self.open && self.wings_out && self.greeting.is_none() && !self.hidden { 1.0 } else { 0.0 };
+        let out = wings::wings(
+            self.native.canvas(),
+            panel_width,
+            wings_up,
+            &wings::Content {
+                now: &now_local,
+                locale: clock,
+                history: &self.history,
+                center: Arc::clone(&cx.global::<Ain>().services.notifications),
+                calendar: wing_options("calendar"),
+                feed: wing_options("feed"),
+                ink,
+            },
+        );
+        let mut areas = around.areas;
+        areas.extend(out.areas);
+        self.native.set_extra(window, areas);
 
         let tabs = self.tabs(settings);
         let (in_bar, behind) = split(&tabs);
@@ -830,6 +894,7 @@ impl Render for Island {
             )
             .child(ear(ears, false, color(palette.bg)))
             .child(around.layer)
+            .child(out.layer)
     }
 }
 

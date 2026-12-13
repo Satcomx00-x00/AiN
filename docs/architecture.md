@@ -148,6 +148,13 @@ says to show and for how long, in the format picked in Settings → Notification
   GNOME's top bar; a layer on Wayland desktops that have layer-shell, placed through XWayland on
   GNOME), and only its cards take the pointer.
 
+While the island is open, its window's free sides hold the wings (`island/wings.rs`): the month's
+calendar and the latest notifications, drawn with no card. They come out 140 ms after it starts to
+open, as springs (`motion::present`), and take the pointer only where they hold a button. Their
+text color follows the wallpaper: `wallpaper.rs` reads the picture's file off the main thread
+(Windows' `SPI_GETDESKWALLPAPER`, GNOME's `picture-uri`) and measures the two bands the wings sit
+over; white text, dark text, or white over a soft glow where that isn't known or is in between.
+
 Bubbles and toasts share the card in `notices.rs`: the pill's colors and curve, a Close column a
 sixth of the card wide, actions beside it, and a timer that waits under the pointer.
 

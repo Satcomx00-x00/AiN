@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::{AnimationExt, ElementId, IntoElement, SpringAnimation, SpringAnimationElement, SpringConfig, Styled, px};
+
 use crate::geometry::Size;
 
 /// Whether the user asked the system for less motion (Windows' "Animation effects", GNOME's
@@ -42,6 +44,34 @@ mod os {
     pub fn reduced() -> bool {
         false
     }
+}
+
+/// Things arriving: a little under critical damping (ζ ≈ 0.87), so they settle with a hint of life.
+pub const ARRIVE: SpringConfig = SpringConfig::new(240.0, 27.0, 1.0);
+/// Things going: stiff and critically damped, so they are quick and don't bounce on the way out.
+pub const LEAVE: SpringConfig = SpringConfig::new(1400.0, 75.0, 1.0);
+/// A panel changing height, the screen dimming for a dialog: critically damped, never overshooting.
+pub const GLIDE: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
+
+/// A spring's value is 0–1 once settled but may leave that range on the way (it overshoots).
+/// Opacity never does: only the movement overshoots.
+pub fn clamped(value: f32) -> f32 {
+    value.clamp(0.0, 1.0)
+}
+
+/// Fades `element` in with a spring toward `target` (0 or 1), after having it come from `from`
+/// px to the side and below its place. The element's `id` is where the spring's state is kept.
+/// The element ends up positioned relative to its place: give it a parent that is positioned.
+pub fn present<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    target: f32,
+    config: SpringConfig,
+    from: (f32, f32),
+) -> SpringAnimationElement<E> {
+    element.with_spring(id, SpringAnimation::new(config).to(target).from(0.0), move |element, value| {
+        element.opacity(clamped(value)).relative().left(px((1.0 - value) * from.0)).top(px((1.0 - value) * from.1))
+    })
 }
 
 /// A CSS-style `cubic-bezier(x1, y1, x2, y2)` timing function.

@@ -224,6 +224,7 @@ pub const CATALOGUE: &[Meta] = &[
     widgets::cockpit::META,
     widgets::palette::META,
     widgets::overview::META,
+    widgets::wings::META,
     widgets::notifications::META,
 ];
 
@@ -241,7 +242,11 @@ mod tests {
         for (i, meta) in CATALOGUE.iter().enumerate() {
             assert!(is_id(meta.id), "{}", meta.id);
             assert!(CATALOGUE[..i].iter().all(|other| other.id != meta.id), "{} twice", meta.id);
-            assert!(meta.glance || meta.tab || !meta.commands.is_empty(), "{} shows nowhere and does nothing", meta.id);
+            assert!(
+                meta.glance || meta.tab || !meta.commands.is_empty() || !meta.options.is_empty(),
+                "{} shows nowhere and does nothing",
+                meta.id
+            );
         }
     }
 }
