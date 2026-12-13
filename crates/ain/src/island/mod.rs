@@ -34,7 +34,7 @@ use crate::{
     geometry::{self, DEFAULT_HARDWARE, Hardware, Pill, Size, frame, panel_height, pill_of, size, size_for},
     greeting::{self, Extra},
     locale::{Locale, local},
-    motion::{SETTLE, SPRING, Tween},
+    motion::{FOLD, Glide, UNFOLD, WIDEN},
     notices::Stage,
     screens::{self, Place, Screens},
     ui::{self, color, faded},
@@ -58,8 +58,8 @@ pub const MAX_TABS: usize = 10;
 const CANVAS: Size = size(840.0, 404.0);
 /// How long after the island starts to open its wings come out.
 const WINGS_AFTER: Duration = Duration::from_millis(140);
-const FOLD: Duration = Duration::from_millis(500);
-const UNFOLD: Duration = Duration::from_millis(560);
+/// How long a fold takes to be over: the Hidden style tucks the pill away after it.
+const FOLDED_AFTER: Duration = Duration::from_millis(500);
 /// Padding around the open panel, and the gap between its rows.
 const PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
@@ -127,7 +127,7 @@ pub struct Island {
     hidden: bool,
     /// The tint of whatever is in focus.
     ambient: Option<u32>,
-    shape: Tween,
+    shape: Glide,
     /// The startup animation playing, and since when: it has the pill until it is over.
     greeting: Option<(&'static str, Instant)>,
     /// The animation the settings last chose: picking another one plays it, as a preview.
@@ -244,7 +244,7 @@ impl Island {
             wide: false,
             hidden: false,
             ambient: None,
-            shape: Tween::at_rest(size(0.0, 0.0)),
+            shape: Glide::at_rest(size(0.0, 0.0)),
             greeting: None,
             chosen_greeting: cx.global::<Ain>().settings.general.greeting.clone(),
             intent: None,
@@ -268,7 +268,7 @@ impl Island {
             _settings: cx.observe_global::<Ain>(|island, cx| island.configure(cx)),
         };
         island.configure(cx);
-        island.shape = Tween::at_rest(island.target(cx));
+        island.shape = Glide::at_rest(island.target(cx));
         // The startup animation plays first; opening waits for it.
         let chosen = island.chosen_greeting.clone();
         island.play(&chosen);
@@ -338,7 +338,8 @@ impl Island {
         let general = &cx.global::<Ain>().settings.general;
         let ms = |ms: u32| Duration::from_millis(u64::from(ms));
         self.native.set_auto_hide(
-            (general.style == HIDDEN_STYLE).then(|| AutoHide { dwell: ms(general.reveal_delay), grace: ms(general.close_delay) + FOLD }),
+            (general.style == HIDDEN_STYLE)
+                .then(|| AutoHide { dwell: ms(general.reveal_delay), grace: ms(general.close_delay) + FOLDED_AFTER }),
         );
         let placed = cx.global::<Ain>().settings.layout.placed();
         self.mounted.retain(|slot| placed.iter().any(|id| id == slot.meta.id));
@@ -452,15 +453,21 @@ impl Island {
         if target == self.shape.target() {
             return;
         }
-        // Opening and live activities land with a little bounce; folding back just settles.
-        let (duration, easing) = if self.open {
-            (UNFOLD, SPRING)
+        let now = Instant::now();
+        // Nothing moves when the system asks for less motion.
+        if cx.reduce_motion() {
+            return self.shape.jump(target, now);
+        }
+        // Opening and live activities land with a little bounce; folding back just settles. Whatever
+        // it was doing, it carries its speed into the new motion.
+        let feel = if self.open {
+            UNFOLD
         } else if self.wide {
-            (FOLD, SPRING)
+            WIDEN
         } else {
-            (FOLD, SETTLE)
+            FOLD
         };
-        self.shape.go(target, duration, easing, Instant::now());
+        self.shape.go(target, feel, now);
     }
 
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {

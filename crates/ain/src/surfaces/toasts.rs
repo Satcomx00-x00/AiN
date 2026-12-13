@@ -232,6 +232,8 @@ fn open(cx: &mut App, stage: Entity<Stage>, corner: Corner, height: f32) {
         window_background: WindowBackgroundAppearance::Transparent,
         window_bounds: Some(WindowBounds::Windowed(bounds(cx, corner, height))),
         app_id: Some("dev.satcom.ain".into()),
+        // Its cards slide while the window never has the focus: see the island's own options.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let shown = stage.clone();
