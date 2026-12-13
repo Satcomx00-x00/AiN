@@ -278,7 +278,8 @@ cargo packager --release                            # installers, from crates/ai
 
 `make` wraps these (`make run`, `make release`, `make test`, `make check`): see the [`Makefile`](Makefile).
 
-To try a build beside an installed AiN without touching its settings:
+To try a build beside an installed AiN without touching its settings, run `make try` (it sets the
+first two variables below; any other can be added to the command, e.g. `make try AIN_TRY_TAB=clock`):
 
 | Variable | What it does |
 | --- | --- |
