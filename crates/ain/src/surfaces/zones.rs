@@ -151,6 +151,8 @@ fn open(cx: &mut App, picking: bool, area: Rect, unit: f64) {
         display_id,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         app_id: Some("dev.satcom.ain".into()),
+        // The zones light up under the pointer while another window has the focus: see the island's options.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {

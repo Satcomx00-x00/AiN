@@ -169,6 +169,30 @@ impl Locale {
         }
     }
 
+    /// The month and the year over a calendar: "December 2026", "décembre 2026".
+    pub fn month_year(&self, time: &Zoned) -> String {
+        let month = self.names().months[usize::from(time.month().unsigned_abs()).saturating_sub(1) % 12];
+        let year = time.year();
+        match self.language {
+            Language::German => format!("{month} {year}"),
+            Language::Spanish | Language::Portuguese => format!("{month} de {year}"),
+            _ => format!("{month} {year}"),
+        }
+    }
+
+    /// Whether a week starts on Monday here: everywhere but where English writes the month first
+    /// (the United States), which starts it on Sunday.
+    pub fn weeks_start_on_monday(&self) -> bool {
+        !(self.language == Language::English && self.month_first)
+    }
+
+    /// The first letter of each day over a calendar, from the day a week starts on: "L M M J V S D".
+    pub fn day_initials(&self) -> [String; 7] {
+        let names = self.names();
+        let initial = |at: usize| names.days[at].chars().next().map(|first| first.to_uppercase().collect()).unwrap_or_default();
+        if self.weeks_start_on_monday() { std::array::from_fn(initial) } else { std::array::from_fn(|at| initial((at + 6) % 7)) }
+    }
+
     /// The day in short, for the pill: "Thu 10", "jeu. 10".
     pub fn short_date(&self, time: &Zoned) -> String {
         let weekday = self.names().short_days[usize::from(time.weekday().to_monday_zero_offset().unsigned_abs())];
@@ -263,6 +287,18 @@ mod tests {
         for tag in ["", "C", "POSIX", "ja-JP", "zh-Hans-CN"] {
             assert_eq!(Locale::of(tag), Locale { language: Language::English, month_first: true, twelve: false }, "{tag}");
         }
+    }
+
+    #[test]
+    fn writes_the_month_and_starts_the_week_where_the_locale_does() {
+        let december = at("2026-12-13T12:00:00[UTC]");
+        assert_eq!(Locale::of("fr-FR").month_year(&december), "décembre 2026");
+        assert_eq!(Locale::of("en-US").month_year(&december), "December 2026");
+        assert_eq!(Locale::of("es-ES").month_year(&december), "diciembre de 2026");
+        assert_eq!(Locale::of("fr-FR").day_initials(), ["L", "M", "M", "J", "V", "S", "D"]);
+        assert_eq!(Locale::of("en-US").day_initials(), ["S", "M", "T", "W", "T", "F", "S"]);
+        assert!(Locale::of("fr-FR").weeks_start_on_monday() && Locale::of("en-GB").weeks_start_on_monday());
+        assert!(!Locale::of("en-US").weeks_start_on_monday());
     }
 
     #[test]
