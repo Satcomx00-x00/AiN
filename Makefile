@@ -1,4 +1,5 @@
 # Build and launch AiN. `make` (or `make run`) builds the app and starts it (a debug build);
+# `make try` does the same beside an installed AiN, without touching its settings;
 # `make release` builds an optimised binary and launches it.
 #
 # Needs GNU make and cargo on PATH; bun too on Windows (it fetches sherpa-onnx's archive) and for
@@ -13,11 +14,19 @@ ifeq ($(OS),Windows_NT)
 endif
 APP := target/release/ain$(EXE)
 
-.PHONY: run release package deps test check clean
+.PHONY: run try release package deps test check clean
 .DEFAULT_GOAL := run
 
 ## run: build and launch the app (debug build)
 run: deps
+	cargo run -p ain
+
+## try: launch a debug build beside an installed AiN: its own settings folder (target/try) and its
+## island lower on the screen. Any AIN_* variable given on the command line reaches it, e.g.
+## `make try AIN_TRY_TAB=clock` or `make try AIN_TRY_COMMAND=overview.show` (see the README)
+try: export AIN_HOME := $(CURDIR)/target/try
+try: export AIN_ISLAND_TOP ?= 300
+try: deps
 	cargo run -p ain
 
 ## release: build an optimised binary (no installer) and launch it
