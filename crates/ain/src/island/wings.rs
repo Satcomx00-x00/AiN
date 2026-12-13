@@ -10,8 +10,7 @@ use std::sync::Arc;
 use ain_core::notifications::{Notification, Notifications};
 use gpui_kit::{
     AnyElement, AnyView, App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, component::tooltip::Tooltip, div, hsla, point,
-    prelude::FluentBuilder, px, size as extent,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, hsla, point, prelude::FluentBuilder, px, size as extent,
 };
 use jiff::{Span, Zoned, civil::Date};
 
@@ -21,6 +20,7 @@ use crate::{
     locale::Locale,
     motion::{self, ARRIVE, LEAVE},
     notices,
+    ui::{TIP_DELAY, Tip},
     widgets::clipboard::ago,
 };
 
@@ -211,9 +211,8 @@ fn wing(content: Div, ink: Ink) -> Div {
 }
 
 /// A hint that shows when the pointer rests on an element.
-fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
-    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+fn hint(tip: Tip) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    tip.build()
 }
 
 /// A small round button with a glyph, for the month's arrows.
@@ -232,7 +231,8 @@ fn arrow(id: &'static str, glyph: &'static str, label: &'static str, ink: Ink) -
             let (fg, hover) = (ink.fg, Hsla { a: 0.16, ..ink.fg });
             move |button| button.text_color(fg).bg(hover)
         })
-        .tooltip(hint(label))
+        .tooltip_show_delay(TIP_DELAY)
+        .tooltip(hint(Tip::new(label)))
         .child(glyph)
 }
 
@@ -259,7 +259,9 @@ fn calendar(content: &Content, cx: &mut Context<Island>) -> Div {
             let number = SharedString::from(day.number.to_string());
             let zoned = day.date.to_zoned(zone.clone()).unwrap_or_else(|_| content.now.clone());
             let apart = today.until(day.date).map_or(0, |span| span.get_days());
-            let tip = format!("{} · week {}\n{}", locale.long_date(&zoned), day.date.iso_week_date().week(), away(apart));
+            let tip = Tip::new(locale.long_date(&zoned))
+                .detail(format!("Week {} · {}", day.date.iso_week_date().week(), away(apart)))
+                .action(if picked { "Click to let go" } else { "Click to pick" });
             let date = day.date;
             let mark = div()
                 .size(px(CELL - 2.0))
@@ -283,6 +285,7 @@ fn calendar(content: &Content, cx: &mut Context<Island>) -> Div {
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .hover(move |cell| cell.bg(hover))
+                .tooltip_show_delay(TIP_DELAY)
                 .tooltip(hint(tip))
                 .on_click(cx.listener(move |island, _, _, cx| island.wing_pick(date, cx)))
                 .child(mark)
@@ -294,7 +297,10 @@ fn calendar(content: &Content, cx: &mut Context<Island>) -> Div {
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
         .when(content.browsing.months != 0, |name| {
-            name.cursor_pointer().tooltip(hint("Back to this month")).on_click(cx.listener(|island, _, _, cx| island.wing_home(cx)))
+            name.cursor_pointer()
+                .tooltip_show_delay(TIP_DELAY)
+                .tooltip(hint(Tip::new("Back to this month").detail("Leaves the month you moved to.")))
+                .on_click(cx.listener(|island, _, _, cx| island.wing_home(cx)))
         })
         .child(SharedString::from(locale.month_year(&shown.to_zoned(zone.clone()).unwrap_or_else(|_| content.now.clone()))));
     let note = content.browsing.picked.map(|picked| today.until(picked).map_or(0, |span| span.get_days())).map(away);
@@ -318,6 +324,14 @@ fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>, ink: I
         .h(px(22.0))
         .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
         .child(div().text_size(px(12.0)).text_color(ink.muted).child(note.into()))
+}
+
+/// How long ago, for a hint: "now", "5m ago".
+fn since(ms: u64) -> String {
+    match ago(ms).as_str() {
+        "now" => "now".into(),
+        short => format!("{short} ago"),
+    }
 }
 
 /// What pressing a notification does, in words: its first button, or taking it away.
@@ -352,7 +366,8 @@ fn feed(content: &Content) -> Div {
                 let fg = ink.fg;
                 move |button| button.text_color(fg).border_color(fg)
             })
-            .tooltip(hint("Remove every notification from the history"))
+            .tooltip_show_delay(TIP_DELAY)
+            .tooltip(hint(Tip::new("Clear all").detail("Removes every notification from the history.")))
             .child("Clear all")
             .on_click(move |_, _, _| center.clear())
     });
@@ -368,8 +383,10 @@ fn feed(content: &Content) -> Div {
             let text = if n.body.is_empty() { n.source.label.clone() } else { n.body.clone() };
             let (id, first) = (n.id.clone(), n.actions.first().map(|action| action.id.clone()));
             let (for_row, for_cross) = (Arc::clone(&content.center), Arc::clone(&content.center));
-            let tip =
-                format!("{}\n{}\n{} · {} ago\nClick: {}", n.title, n.body, n.source.label, ago(now.saturating_sub(n.at)), press_of(n));
+            let tip = Tip::new(n.title.clone())
+                .detail(n.body.clone())
+                .footer(format!("{} · {}", n.source.label, since(now.saturating_sub(n.at))))
+                .action(format!("Click: {}", press_of(n)));
             let group = SharedString::from(format!("note-{at}"));
             let cross_id = id.clone();
             div()
@@ -385,6 +402,7 @@ fn feed(content: &Content) -> Div {
                 .opacity(faded)
                 .cursor_pointer()
                 .hover(move |row| row.bg(hover))
+                .tooltip_show_delay(TIP_DELAY)
                 .tooltip(hint(tip))
                 .on_click(move |_, _, _| match &first {
                     Some(action) => for_row.act(&id, action),
@@ -441,7 +459,8 @@ fn feed(content: &Content) -> Div {
                                 .invisible()
                                 .group_hover(group, |cross| cross.visible())
                                 .hover(move |cross| cross.bg(Hsla { a: 0.22, ..ink.fg }))
-                                .tooltip(hint("Dismiss"))
+                                .tooltip_show_delay(TIP_DELAY)
+                                .tooltip(hint(Tip::new("Dismiss")))
                                 .on_click(move |_, _, _| for_cross.remove(&cross_id))
                                 .child("✕"),
                         ),

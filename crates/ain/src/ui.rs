@@ -1,8 +1,10 @@
 //! What the island's views are drawn with: its colors, and the few elements every widget shares.
 
+use std::time::Duration;
+
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString, Stateful, Styled, Svg, div,
-    px, relative, rgb, svg,
+    AnyView, App, AppContext, BoxShadow, Context, Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    Rgba, SharedString, Stateful, Styled, Svg, Window, div, hsla, point, prelude::FluentBuilder, px, relative, rgb, svg,
 };
 
 use crate::{app::Ain, theme::Palette};
@@ -133,9 +135,130 @@ pub fn bar(part: f32, height: f32, fill: Hsla, look: &Look) -> impl IntoElement 
         .child(div().h_full().w(relative(part.clamp(0.0, 1.0))).rounded(px(height / 2.0)).bg(fill))
 }
 
+/// How long the pointer rests on something before its hint shows: a little under GPUI's half second.
+pub const TIP_DELAY: Duration = Duration::from_millis(350);
+
+/// What the pointer finds when it rests on something: what it is, what more there is to know, and
+/// what pressing it does. Drawn like the island, not like the system's tooltip: its colors and its
+/// corners, a bold line over lighter ones, the keys as keycaps.
+#[derive(Debug, Clone, Default)]
+pub struct Tip {
+    title: SharedString,
+    detail: Option<SharedString>,
+    footer: Option<SharedString>,
+    action: Option<SharedString>,
+    keys: Vec<SharedString>,
+}
+
+impl Tip {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self { title: title.into(), ..Self::default() }
+    }
+
+    /// More about it, under the title, in a lighter color and wrapped.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into()).filter(|detail: &SharedString| !detail.is_empty());
+        self
+    }
+
+    /// Where it comes from or when, in small type at the foot.
+    pub fn footer(mut self, footer: impl Into<SharedString>) -> Self {
+        self.footer = Some(footer.into());
+        self
+    }
+
+    /// What pressing it does, in the accent color.
+    pub fn action(mut self, action: impl Into<SharedString>) -> Self {
+        self.action = Some(action.into());
+        self
+    }
+
+    /// A key that does the same, shown at the end of the title.
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.keys.push(key.into());
+        self
+    }
+
+    /// What `.tooltip(..)` takes. Use it with `.tooltip_show_delay(TIP_DELAY)`.
+    pub fn build(self) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        move |_, cx| cx.new(|_| self.clone()).into()
+    }
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::of(cx);
+        let keycaps = self.keys.iter().map(|key| {
+            div()
+                .flex_none()
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px(px(5.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(faded(look.palette.fg, 0.24))
+                .text_size(px(10.5))
+                .text_color(look.muted)
+                .child(key.clone())
+        });
+        // A long detail wraps at a fixed width: left to the widest it may be, the text is measured
+        // before it wraps and its last line is drawn over what follows.
+        let wide = self.detail.as_ref().is_some_and(|detail| detail.chars().count() > 34);
+        div()
+            .when(wide, |tip| tip.w(px(272.0)))
+            .max_w(px(280.0))
+            .px(px(11.0))
+            .py(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.16))
+            .bg(color(look.palette.bg))
+            .shadow(vec![BoxShadow {
+                color: hsla(0.0, 0.0, 0.0, 0.5),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(18.0),
+                spread_radius: px(-4.0),
+                inset: false,
+            }])
+            .font_family(".SystemUIFont")
+            .text_size(px(12.5))
+            .line_height(px(17.0))
+            .text_color(look.fg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+                    .children(keycaps),
+            )
+            .children(self.detail.clone().map(|detail| div().text_size(px(12.0)).text_color(look.muted).child(detail)))
+            .children(self.footer.clone().map(|footer| div().text_size(px(11.0)).text_color(look.muted.opacity(0.8)).child(footer)))
+            .children(
+                self.action.clone().map(|action| {
+                    div().mt(px(2.0)).text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(look.accent).child(action)
+                }),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tip_says_only_what_it_was_given() {
+        let tip = Tip::new("Dismiss").detail("").footer("Discord · 2m ago").key("Del");
+        assert_eq!(tip.title.as_ref(), "Dismiss");
+        assert!(tip.detail.is_none(), "an empty detail is no detail");
+        assert_eq!((tip.footer.as_deref(), tip.keys.len(), tip.action.is_none()), (Some("Discord · 2m ago"), 1, true));
+    }
 
     #[test]
     fn mixes_two_colors_channel_by_channel() {

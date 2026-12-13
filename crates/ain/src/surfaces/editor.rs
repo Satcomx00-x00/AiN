@@ -8,8 +8,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Bounds, BoxShadow, Context, CursorStyle, Div, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, KeyDownEvent, LineCap, LineJoin, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder,
     PathStyle, Pixels, Point, Render, RenderImage, SharedString, Stateful, StatefulInteractiveElement, StrokeOptions, Styled, Window,
-    black, canvas, component::tooltip::Tooltip, div, fill, hsla, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
-    px, rgb, size, white,
+    black, canvas, div, fill, hsla, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, rgb, size, white,
 };
 
 use super::{
@@ -412,7 +411,8 @@ impl Editor {
                 .border_1()
                 .border_color(hsla(0.0, 0.0, 1.0, 0.25))
                 .when(chosen, |swatch| swatch.shadow(vec![ring(4.0, rgb(crayon).into()), ring(2.0, rgb(PANEL).into())]))
-                .tooltip(move |window, cx| Tooltip::new(format!("{name} ({})", index + 1)).build(window, cx))
+                .tooltip_show_delay(crate::ui::TIP_DELAY)
+                .tooltip(crate::ui::Tip::new(name).key((index + 1).to_string()).build())
                 .on_click(cx.listener(move |editor, _, window, cx| editor.act(Ask::Color(crayon), window, cx)))
         });
         let sizes = SIZES.into_iter().enumerate().map(|(index, (name, width))| {
@@ -428,7 +428,8 @@ impl Editor {
                 .rounded(px(10.0))
                 .cursor_pointer()
                 .hover(|size| size.bg(hsla(0.0, 0.0, 1.0, 0.08)))
-                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                .tooltip_show_delay(crate::ui::TIP_DELAY)
+                .tooltip(crate::ui::Tip::new(name).build())
                 .on_click(cx.listener(move |editor, _, _, cx| {
                     editor.size = width;
                     cx.notify();
@@ -456,7 +457,8 @@ impl Editor {
             .text_color(look.on_accent)
             .font_weight(FontWeight::SEMIBOLD)
             .hover(move |copy| copy.bg(lighter))
-            .tooltip(move |window, cx| Tooltip::new(format!("Copy ({command}+C)")).build(window, cx))
+            .tooltip_show_delay(crate::ui::TIP_DELAY)
+            .tooltip(crate::ui::Tip::new("Copy").key(format!("{command}+C")).build())
             .on_click(ask(Ask::Copy))
             .child(ui::icon(COPY).size(px(16.0)).text_color(look.on_accent))
             .child("Copy");
@@ -532,7 +534,8 @@ fn bar_button(id: &'static str, markup: &'static str, label: impl Into<SharedStr
                 if pressed { button.bg(hsla(0.0, 0.0, 1.0, 0.14)) } else { button.hover(|button| button.bg(hsla(0.0, 0.0, 1.0, 0.08))) }
             },
         )
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .tooltip_show_delay(crate::ui::TIP_DELAY)
+        .tooltip(crate::ui::Tip::new(label.clone()).build())
         // An icon takes no color from the button around it: it is given its own, and lights
         // up with the button.
         .child(
