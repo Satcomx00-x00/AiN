@@ -407,21 +407,28 @@ impl Island {
         self.refresh(cx);
     }
 
-    /// Reads what the widgets say now, and redraws.
+    /// Reads what the widgets say now, and redraws when the pill would look different: a collapsed
+    /// island whose glances are the same as a second ago has nothing new to draw, and drawing it
+    /// anyway wakes the GPU every second for the same picture. Open, the panels read the widgets
+    /// themselves, so every beat redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let now = now_ms();
         let layout = cx.global::<Ain>().settings.layout.clone();
-        self.left = self.pick(&layout.glance.left, now, cx);
-        self.right = self.pick(&layout.glance.right, now, cx);
-        self.alert = self.mounted.iter().any(|slot| slot.widget.glance(now, cx).is_some_and(|glance| glance.tone == Some(Tone::Alert)));
-        self.wide = self.left.iter().chain(&self.right).any(|(_, glance)| glance.wide);
-        // A notification in the pill widens it too.
-        self.wide |= self.notices.read(cx).display().wide();
+        let left = self.pick(&layout.glance.left, now, cx);
+        let right = self.pick(&layout.glance.right, now, cx);
+        let alert = self.mounted.iter().any(|slot| slot.widget.glance(now, cx).is_some_and(|glance| glance.tone == Some(Tone::Alert)));
+        let wide = left.iter().chain(&right).any(|(_, glance)| glance.wide)
+            // A notification in the pill widens it too.
+            || self.notices.read(cx).display().wide();
         // Tint follows what's in focus: the open tab, or whoever speaks on the collapsed pill.
-        let focus = if self.open { self.tab } else { self.right.first().or(self.left.first()).map(|(id, _)| *id) };
-        self.ambient = focus.and_then(|id| self.slot(id)).and_then(|slot| slot.widget.ambient(cx));
+        let focus = if self.open { self.tab } else { right.first().or(left.first()).map(|(id, _)| *id) };
+        let ambient = focus.and_then(|id| self.slot(id)).and_then(|slot| slot.widget.ambient(cx));
+        let same = (&left, &right, alert, wide, ambient) == (&self.left, &self.right, self.alert, self.wide, self.ambient);
+        (self.left, self.right, self.alert, self.wide, self.ambient) = (left, right, alert, wide, ambient);
         self.reshape(cx);
-        cx.notify();
+        if !same || self.open {
+            cx.notify();
+        }
     }
 
     /// The pill at the chosen size, and the size its style folds to.
