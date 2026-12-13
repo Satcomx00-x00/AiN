@@ -18,4 +18,5 @@ pub mod timer;
 pub mod transcript;
 pub mod tts;
 pub mod volume;
+pub mod wings;
 pub mod zones;

@@ -20,6 +20,7 @@ mod surfaces;
 mod theme;
 mod tray;
 mod ui;
+mod wallpaper;
 mod widget;
 mod widgets;
 
@@ -61,6 +62,7 @@ fn main() {
         cx.set_reduce_motion(motion::prefers_reduced_motion());
         cx.set_global(app::Ain::new(services));
         screens::init(cx);
+        wallpaper::init(cx);
         island::Island::open(cx);
         surfaces::toasts::init(cx);
         tray::init(cx);

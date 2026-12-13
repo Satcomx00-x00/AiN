@@ -6,14 +6,9 @@
 
 use std::time::Duration;
 
-use gpui_kit::{AnimationExt, ElementId, IntoElement, SpringAnimation, SpringAnimationElement, SpringConfig, Styled, px};
+use gpui_kit::SpringConfig;
 
-/// Things arriving: a little under critical damping (ζ ≈ 0.87), so they settle with a hint of life.
-pub const ARRIVE: SpringConfig = SpringConfig::new(240.0, 27.0, 1.0);
-/// Things going: stiff and critically damped, so they are quick and don't bounce on the way out.
-pub const LEAVE: SpringConfig = SpringConfig::new(1400.0, 75.0, 1.0);
-/// A panel changing height, the screen dimming for a dialog: critically damped, never overshooting.
-pub const GLIDE: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
+pub use crate::motion::{ARRIVE, GLIDE, LEAVE, clamped, present};
 
 /// How long the window stays after it was asked to leave: its springs have settled by then.
 pub const LEAVE_FOR: Duration = Duration::from_millis(180);
@@ -21,26 +16,6 @@ pub const LEAVE_FOR: Duration = Duration::from_millis(180);
 pub const STAGGER: Duration = Duration::from_millis(38);
 /// The most steps a staggered arrival takes: the veil, the bar, then a row of panels at a time.
 pub const STAGES: usize = 6;
-
-/// A spring's value is 0–1 once settled but may leave that range on the way (it overshoots).
-/// Opacity never does: only the movement overshoots.
-pub fn clamped(value: f32) -> f32 {
-    value.clamp(0.0, 1.0)
-}
-
-/// Fades `element` in with a spring toward `target` (0 or 1), after having it come from `from`
-/// px to the side and below its place. The element's `id` is where the spring's state is kept.
-pub fn present<E: Styled + IntoElement + 'static>(
-    element: E,
-    id: impl Into<ElementId>,
-    target: f32,
-    config: SpringConfig,
-    from: (f32, f32),
-) -> SpringAnimationElement<E> {
-    element.with_spring(id, SpringAnimation::new(config).to(target).from(0.0), move |element, value| {
-        element.opacity(clamped(value)).relative().left(px((1.0 - value) * from.0)).top(px((1.0 - value) * from.1))
-    })
-}
 
 /// Where an element's arrival stands: the spring's target, and the spring.
 #[derive(Clone, Copy)]
