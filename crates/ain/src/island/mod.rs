@@ -148,6 +148,8 @@ pub struct Island {
     wings_out: bool,
     /// The pointer is on a wing: the island stays open meanwhile.
     on_wing: bool,
+    /// How the calendar was moved by hand; it starts over each time the island closes.
+    browsing: wings::Browsing,
     /// The screen the window is on, and whether it still has to move there.
     place: Option<Place>,
     moving: bool,
@@ -253,6 +255,7 @@ impl Island {
             history: cx.global::<Ain>().services.notifications.list(),
             wings_out: false,
             on_wing: false,
+            browsing: wings::Browsing::default(),
             place,
             // GPUI opens an X11 window asked for at the screen's very corner two pixels to its
             // right (its fix for a GNOME bug): as wide as its screen, the island would be off
@@ -468,6 +471,9 @@ impl Island {
         self.notices.update(cx, |stage, cx| stage.set_open(open, cx));
         // The wings come out once the island has begun to open, and go in with it.
         self.wings_out = false;
+        if !open {
+            self.browsing = wings::Browsing::default();
+        }
         if open {
             cx.spawn(async move |island, cx| {
                 cx.background_executor().timer(WINGS_AFTER).await;
@@ -530,6 +536,24 @@ impl Island {
                 stage.hold(id, held, cx);
             }
         });
+    }
+
+    /// The calendar moves by `months`.
+    fn wing_browse(&mut self, months: i32, cx: &mut Context<Self>) {
+        self.browsing.months += months;
+        cx.notify();
+    }
+
+    /// The calendar goes back to this month.
+    fn wing_home(&mut self, cx: &mut Context<Self>) {
+        self.browsing.months = 0;
+        cx.notify();
+    }
+
+    /// A day of the calendar was pressed: picked, or let go when it was the one picked.
+    fn wing_pick(&mut self, day: jiff::civil::Date, cx: &mut Context<Self>) {
+        self.browsing.picked = if self.browsing.picked == Some(day) { None } else { Some(day) };
+        cx.notify();
     }
 
     /// Whether the island is on its way back to the pill.
@@ -709,30 +733,12 @@ impl Render for Island {
         let ear_width = geometry::ear_for(pill.scale);
         let around = bubbles::bubbles(&self.notices, self.native.canvas(), shape, ear_width, self.native.watches_hover, window, cx);
         self.bubbles = around.ids;
-        // The wings, beside the open island, where its window has room for them.
-        let clock = Locale::system();
-        let now_local = local(now_ms());
+        // What the wings are drawn from, read now; they are drawn last.
         let wing_options = |key: &str| settings.flag(crate::widgets::wings::META.id, key, true);
+        let (wing_calendar, wing_feed) = (wing_options("calendar"), wing_options("feed"));
         let ink = wings::ink(settings.text(crate::widgets::wings::META.id, "text").unwrap_or("auto"), wallpaper::brightness(cx));
-        let panel_width = self.target(cx).width.max(geometry::EXPANDED.width);
         let wings_up = if self.open && self.wings_out && self.greeting.is_none() && !self.hidden { 1.0 } else { 0.0 };
-        let out = wings::wings(
-            self.native.canvas(),
-            panel_width,
-            wings_up,
-            &wings::Content {
-                now: &now_local,
-                locale: clock,
-                history: &self.history,
-                center: Arc::clone(&cx.global::<Ain>().services.notifications),
-                calendar: wing_options("calendar"),
-                feed: wing_options("feed"),
-                ink,
-            },
-        );
-        let mut areas = around.areas;
-        areas.extend(out.areas);
-        self.native.set_extra(window, areas);
+        let center = Arc::clone(&cx.global::<Ain>().services.notifications);
 
         let tabs = self.tabs(settings);
         let (in_bar, behind) = split(&tabs);
@@ -856,6 +862,28 @@ impl Render for Island {
         // The ears grow with the pill size, but never past a thin style's height; a startup
         // animation's drop has none, nor has a pill the Hidden style tucked away.
         let ears = if pose.is_some() || self.hidden { 0.0 } else { (10.0 * pill.scale).min(shape.height) };
+        // The wings, beside the open island, where its window has room for them.
+        let now_local = local(now_ms());
+        let out = wings::wings(
+            self.native.canvas(),
+            panel_width,
+            wings_up,
+            &wings::Content {
+                now: &now_local,
+                locale: Locale::system(),
+                history: &self.history,
+                center,
+                calendar: wing_calendar,
+                feed: wing_feed,
+                ink,
+                browsing: self.browsing,
+            },
+            cx,
+        );
+        let mut areas = around.areas;
+        areas.extend(out.areas);
+        self.native.set_extra(window, areas);
+
         let extra = pose.as_ref().map(|pose| greeting_extra(&pose.extra, shape, &look));
         div()
             .size_full()
