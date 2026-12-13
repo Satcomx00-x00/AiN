@@ -156,7 +156,7 @@ pub struct Wings {
 /// (`up` is 1 or 0). Nothing where there is no room, or nothing to put. Each takes the pointer
 /// over its whole area, and the gap between it and the island, so that moving from one to the
 /// other never leaves the island's own ground.
-pub fn wings(canvas: Size, panel: f32, up: f32, content: &Content, cx: &mut Context<Island>) -> Wings {
+pub fn wings(canvas: Size, panel: f32, up: f32, follows_pointer: bool, content: &Content, cx: &mut Context<Island>) -> Wings {
     let mut layer = div().absolute().top(px(0.0)).left(px(0.0)).w(px(canvas.width)).h(px(canvas.height));
     let mut areas = Vec::new();
     let Some((left, right)) = places(canvas.width, panel) else {
@@ -165,19 +165,33 @@ pub fn wings(canvas: Size, panel: f32, up: f32, content: &Content, cx: &mut Cont
     let config = if up > 0.0 { ARRIVE } else { LEAVE };
     if content.calendar {
         let wing = motion::present(wing(calendar(content, cx), content.ink), "wing:calendar", up, config, (TRAVEL, 0.0));
-        layer = layer.child(div().absolute().left(px(left)).top(px(0.0)).w(px(WING)).h(px(HEIGHT)).child(wing));
+        layer = layer.child(boxed("wing-calendar", left, wing, follows_pointer, cx));
         if up > 0.0 {
             areas.push(Bounds::new(point(px(left), px(0.0)), extent(px(WING + GAP), px(HEIGHT))));
         }
     }
     if content.feed {
         let wing = motion::present(wing(feed(content), content.ink), "wing:feed", up, config, (-TRAVEL, 0.0));
-        layer = layer.child(div().absolute().left(px(right)).top(px(0.0)).w(px(WING)).h(px(HEIGHT)).child(wing));
+        layer = layer.child(boxed("wing-feed", right, wing, follows_pointer, cx));
         if up > 0.0 {
             areas.push(Bounds::new(point(px(right - GAP), px(0.0)), extent(px(WING + GAP), px(HEIGHT))));
         }
     }
     Wings { layer: layer.into_any_element(), areas }
+}
+
+/// A wing's place in the window. Where the window hears the pointer itself (`follows_pointer`), it
+/// says when the pointer is on the wing; elsewhere the platform's own watcher does.
+fn boxed(id: &'static str, left: f32, wing: impl IntoElement, follows_pointer: bool, cx: &mut Context<Island>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .left(px(left))
+        .top(px(0.0))
+        .w(px(WING))
+        .h(px(HEIGHT))
+        .when(follows_pointer, |wing| wing.on_hover(cx.listener(|island, over: &bool, _, cx| island.over_wing(*over, cx))))
+        .child(wing)
 }
 
 /// A wing's frame: no card, only a soft glow behind the text where it is wanted.

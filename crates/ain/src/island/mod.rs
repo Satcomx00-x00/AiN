@@ -146,7 +146,8 @@ pub struct Island {
     history: Vec<Notification>,
     /// The wings are out: a moment after the island opened, until it folds.
     wings_out: bool,
-    /// The pointer is on a wing: the island stays open meanwhile.
+    /// The pointer is on the pill, and on a wing: the island stays open while it is on either.
+    on_pill: bool,
     on_wing: bool,
     /// How the calendar was moved by hand; it starts over each time the island closes.
     browsing: wings::Browsing,
@@ -218,7 +219,7 @@ impl Island {
             tasks.push(cx.spawn(async move |this, cx| {
                 while let Ok(event) = pointer.recv().await {
                     let heard = this.update(cx, |island, cx| match event {
-                        Pointer::Over(over) => island.hover(over, cx),
+                        Pointer::Over(over) => island.over_pill(over, cx),
                         Pointer::Shown(shown) => island.reveal(shown, cx),
                         Pointer::Card(at) => island.over_bubble(at, cx),
                     });
@@ -254,6 +255,7 @@ impl Island {
             held: None,
             history: cx.global::<Ain>().services.notifications.list(),
             wings_out: false,
+            on_pill: false,
             on_wing: false,
             browsing: wings::Browsing::default(),
             place,
@@ -517,15 +519,26 @@ impl Island {
         cx.notify();
     }
 
+    /// The pointer came over the pill or left it. The island stays open while it is on a wing too:
+    /// the two are told apart, and in either order, since the pointer crosses from one to the other.
+    fn over_pill(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.on_pill = over;
+        self.hover(self.on_pill || self.on_wing, cx);
+    }
+
+    /// The pointer came over a wing or left it.
+    fn over_wing(&mut self, over: bool, cx: &mut Context<Self>) {
+        if over != self.on_wing {
+            self.on_wing = over;
+            self.hover(self.on_pill || self.on_wing, cx);
+        }
+    }
+
     /// The pointer came over a bubble (by its place among the window's parts) or left them: a
     /// bubble's time waits while the pointer is on it.
     fn over_bubble(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
-        // A part past the bubbles is a wing: the island stays open while the pointer is on it.
-        let on_wing = at.is_some_and(|at| at >= self.bubbles.len()) && self.open;
-        if on_wing != self.on_wing {
-            self.on_wing = on_wing;
-            self.hover(on_wing, cx);
-        }
+        // A part past the bubbles is a wing.
+        self.over_wing(at.is_some_and(|at| at >= self.bubbles.len()) && self.open, cx);
         let now = at.and_then(|at| self.bubbles.get(at).cloned());
         if now == self.held {
             return;
@@ -868,6 +881,7 @@ impl Render for Island {
             self.native.canvas(),
             panel_width,
             wings_up,
+            !self.native.watches_hover,
             &wings::Content {
                 now: &now_local,
                 locale: Locale::system(),
@@ -913,7 +927,7 @@ impl Render for Island {
                     // Where the cursor itself is watched, what that says is final.
                     .when(!self.native.watches_hover, |island| {
                         island
-                            .on_hover(cx.listener(|island, over: &bool, _, cx| island.hover(*over, cx)))
+                            .on_hover(cx.listener(|island, over: &bool, _, cx| island.over_pill(*over, cx)))
                             .on_mouse_move(cx.listener(|island, _, _, cx| island.stirred(cx)))
                     })
                     .on_click(cx.listener(|island, _, _, cx| island.set_open(true, cx)))
