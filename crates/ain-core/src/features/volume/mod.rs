@@ -9,7 +9,13 @@ mod mixer;
 #[cfg(windows)]
 mod windows;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,8 +28,14 @@ const POLL: Duration = Duration::from_millis(100);
 const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 /// Polls between checks for a new default output device (~2 s).
 const DEVICE_CHECK_EVERY: u32 = 20;
-/// Polls between mixer refreshes (~1 s); enumerating every session is heavier than one volume read.
+/// Polls between mixer refreshes (~1 s) while someone looks at the mixer; enumerating every session
+/// is far heavier than one volume read.
 const SOURCES_EVERY: u32 = 10;
+/// Polls between mixer refreshes (~10 s) while nobody does: the list is only read when it is shown.
+const SOURCES_IDLE_EVERY: u32 = 100;
+/// Polls a call to `Volume::watch` keeps the mixer fresh for (~3 s): whoever shows it calls again
+/// each second, and nobody has to say when they stop.
+const WATCH_FOR: u32 = 30;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Output {
@@ -108,6 +120,10 @@ struct Shared {
     output: Live<Option<Output>>,
     peak: Live<f32>,
     sources: Live<Vec<Source>>,
+    /// Polls left of being watched; zero when nobody shows the mixer.
+    lease: AtomicU32,
+    /// The mixer is out of date: it was not watched, and now is.
+    stale: AtomicBool,
 }
 
 /// What changed in one poll, to announce.
@@ -118,6 +134,24 @@ struct Changes {
 }
 
 impl Shared {
+    /// Someone shows the mixer: it is read every second for the next few, and now if it was not.
+    fn watch(&self) {
+        if self.lease.swap(WATCH_FOR, Ordering::Relaxed) == 0 {
+            self.stale.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the mixer is due: every `SOURCES_EVERY` polls while watched, every
+    /// `SOURCES_IDLE_EVERY` otherwise, and at once when the watching starts. Ages the lease.
+    fn sources_due(&self, polls: u32) -> bool {
+        let left = self.lease.load(Ordering::Relaxed);
+        // Losing the race to a `watch` leaves the lease full, which is what that call wanted.
+        let _ = self.lease.compare_exchange(left, left.saturating_sub(1), Ordering::Relaxed, Ordering::Relaxed);
+        let watched = left > 0;
+        let started = self.stale.swap(false, Ordering::Relaxed);
+        started || polls.is_multiple_of(if watched { SOURCES_EVERY } else { SOURCES_IDLE_EVERY })
+    }
+
     /// One worker tick (`polls` counts them): follows a new default device, reopening the backend
     /// when it's gone; applies `command`; re-reads the output, and the sources after a command or
     /// every `SOURCES_EVERY` polls. With no backend, there is no output and nothing to mix.
@@ -136,7 +170,7 @@ impl Shared {
         let (output, peak) = b.read().map_or((None, 0.0), |(o, p)| (Some(o), p));
         self.peak.set(peak);
         let output = self.output.set(output.clone()).then_some(output);
-        let sources = (commanded || polls.is_multiple_of(SOURCES_EVERY)).then(|| b.sources()).filter(|s| self.sources.set(s.clone()));
+        let sources = (self.sources_due(polls) || commanded).then(|| b.sources()).filter(|s| self.sources.set(s.clone()));
         Changes { output, sources }
     }
 }
@@ -156,6 +190,11 @@ impl Volume {
     /// Current loudness of the default output, 0–1 (always 0 where the OS has no cheap meter).
     pub fn peak(&self) -> f32 {
         self.shared.peak.get()
+    }
+
+    /// Says the mixer is on screen. It is read often only while this is called, about once a second.
+    pub fn watch(&self) {
+        self.shared.watch();
     }
 
     /// Every source that can be mixed.
@@ -196,6 +235,8 @@ fn spawn(app: Core, shared: Arc<Shared>) -> std::io::Result<Worker<Command>> {
 
 pub fn init(core: &Core) -> std::io::Result<Volume> {
     let shared = Arc::new(Shared::default());
+    // The first few seconds are watched, so the list is there when the mixer is first shown.
+    shared.watch();
     let worker = spawn(core.clone(), Arc::clone(&shared))?;
     Ok(Volume { shared, worker })
 }
@@ -263,13 +304,43 @@ mod tests {
     #[test]
     fn announces_only_what_changed_and_lists_sources_only_now_and_then() {
         let shared = Shared::default();
+        shared.watch();
+        shared.stale.store(false, Ordering::Relaxed);
         let (mut backend, log) = fake(0.5, true);
         assert!(shared.poll(&mut backend, NEVER, 1, None).output.is_some(), "the first reading is news");
         assert_eq!(shared.poll(&mut backend, NEVER, 2, None), Changes::default());
         assert!(!log.lock().unwrap().contains(&"sources".to_string()));
         let changes = shared.poll(&mut backend, NEVER, SOURCES_EVERY, None);
-        assert!(changes.sources.is_some(), "the mixer is re-read every SOURCES_EVERY polls");
+        assert!(changes.sources.is_some(), "watched, the mixer is re-read every SOURCES_EVERY polls");
         assert_eq!(shared.poll(&mut backend, NEVER, SOURCES_EVERY * 2, None), Changes::default(), "same sources: nothing to say");
+    }
+
+    #[test]
+    fn leaves_the_mixer_be_while_nobody_shows_it_and_reads_it_at_once_when_shown() {
+        let shared = Shared::default();
+        let (mut backend, log) = fake(0.5, true);
+        let sources_read = || log.lock().unwrap().iter().filter(|call| *call == "sources").count();
+        shared.poll(&mut backend, NEVER, 1, None);
+        for polls in 2..SOURCES_IDLE_EVERY {
+            shared.poll(&mut backend, NEVER, polls, None);
+        }
+        assert_eq!(sources_read(), 0, "unwatched, not even every SOURCES_EVERY polls");
+        shared.poll(&mut backend, NEVER, SOURCES_IDLE_EVERY, None);
+        assert_eq!(sources_read(), 1, "but now and then");
+        shared.watch();
+        assert!(shared.poll(&mut backend, NEVER, SOURCES_IDLE_EVERY + 1, None).sources.is_none(), "the same list is not news");
+        assert_eq!(sources_read(), 2, "the first poll after the mixer is shown reads it");
+    }
+
+    #[test]
+    fn the_watch_runs_out_when_nobody_calls_it_again() {
+        let shared = Shared::default();
+        shared.watch();
+        shared.stale.store(false, Ordering::Relaxed);
+        for polls in 1..=WATCH_FOR {
+            assert!(shared.sources_due(polls) == polls.is_multiple_of(SOURCES_EVERY), "watched at poll {polls}");
+        }
+        assert!(!shared.sources_due(WATCH_FOR + SOURCES_EVERY - WATCH_FOR % SOURCES_EVERY), "then back to the slow pace");
     }
 
     #[test]
@@ -288,6 +359,7 @@ mod tests {
     fn with_no_backend_left_the_output_goes_away_instead_of_going_stale() {
         let shared = Shared::default();
         let (mut backend, _) = fake(0.5, false);
+        shared.watch();
         shared.poll(&mut backend, NEVER, SOURCES_EVERY, None);
         assert!(shared.output.get().is_some() && !shared.sources.get().is_empty());
         let changes = shared.poll(&mut backend, || None, DEVICE_CHECK_EVERY, None);
