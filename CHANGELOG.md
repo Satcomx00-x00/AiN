@@ -3,6 +3,15 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.25.2](https://github.com/Satcomx00-x00/AiN/compare/v0.25.1..v0.25.2) - 2026-12-14
+
+### Miscellaneous
+
+- **make:** `make try` launches a debug build beside an installed AiN ([#86](https://github.com/Satcomx00-x00/AiN/pull/86)) ([78fce92](https://github.com/Satcomx00-x00/AiN/commit/78fce9286f6edd527a8734c396f26f61acb19c08))
+
+### Performance
+
+- **volume:** Read the mixer every second only while it is shown ([#89](https://github.com/Satcomx00-x00/AiN/pull/89)) ([1234cc0](https://github.com/Satcomx00-x00/AiN/commit/1234cc08a656db07c9f042e1d47077b8d0286edd))
 ## [0.25.1](https://github.com/Satcomx00-x00/AiN/compare/v0.25.0..v0.25.1) - 2026-12-13
 
 ### Performance
