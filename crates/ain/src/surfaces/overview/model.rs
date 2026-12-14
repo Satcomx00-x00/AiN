@@ -251,6 +251,19 @@ pub fn chat_width(viewport: f32, column: f32, margin: f32) -> Option<f32> {
     (room >= CHAT_LEAST).then_some(room.min(CHAT_MOST))
 }
 
+/// The widest a rail beside the chat gets, the narrowest that is still worth showing, and the room
+/// kept between it and the chat.
+const RAIL_MOST: f32 = 300.0;
+const RAIL_LEAST: f32 = 200.0;
+const RAIL_GAP: f32 = 16.0;
+
+/// How wide each rail is on either side of a chat `chat` wide, in a window `viewport` wide whose
+/// columns are `column` wide at `margin` from its edges; `None` where there is no room for them.
+pub fn rail_width(viewport: f32, column: f32, margin: f32, chat: f32) -> Option<f32> {
+    let side = (viewport - 2.0 * (margin + column + CHAT_GAP) - chat) / 2.0 - RAIL_GAP;
+    (side >= RAIL_LEAST).then_some(side.min(RAIL_MOST))
+}
+
 /// Whether the agent is at work: nothing new is asked meanwhile.
 pub fn busy(view: &View) -> bool {
     matches!(view.phase, Phase::Starting | Phase::Thinking | Phase::Asking { .. })
@@ -475,6 +488,16 @@ mod tests {
         assert_eq!(chat_width(1440.0, 312.0, 24.0), Some(720.0));
         assert_eq!(chat_width(1099.0, 312.0, 24.0), None);
         assert_eq!(chat_width(1100.0, 312.0, 24.0), Some(380.0));
+    }
+
+    #[test]
+    fn gives_the_rails_what_is_left_beside_the_chat_when_it_is_enough() {
+        // 1920 px: the chat takes 760 of the 1200 the columns leave, and 204 is left on each side.
+        assert_eq!(rail_width(1920.0, 312.0, 24.0, 760.0), Some(204.0));
+        assert_eq!(rail_width(2576.0, 312.0, 24.0, 760.0), Some(300.0), "never wider than a rail needs");
+        assert_eq!(rail_width(1700.0, 312.0, 24.0, 760.0), None, "under 200 px, there is none");
+        // The chat itself needs less room than the chat with its rails.
+        assert!(chat_width(1700.0, 312.0, 24.0).is_some());
     }
 
     #[test]

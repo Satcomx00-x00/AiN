@@ -63,6 +63,18 @@ impl Default for Sessions {
     }
 }
 
+impl Sessions {
+    /// The conversations kept, the latest first, as last read.
+    pub(super) fn list(&self) -> &[Summary] {
+        &self.list
+    }
+
+    /// The harnesses, as last read.
+    pub(super) fn harnesses(&self) -> &[Harness] {
+        &self.harnesses
+    }
+}
+
 impl Host {
     /// Reads the conversations kept and the harnesses installed again, off the main thread, unless
     /// they were read a moment ago; says so only when something changed.
@@ -113,7 +125,7 @@ impl Host {
 
     /// The harness the next prompt is asked of: the one running or holding the conversation, else
     /// the one chosen, else the first installed.
-    fn current_harness(&self, cx: &App) -> String {
+    pub(super) fn current_harness(&self, cx: &App) -> String {
         let view = &self.data.agent;
         view.harness
             .clone()
@@ -125,7 +137,7 @@ impl Host {
 
     /// Chooses another harness: a new chat with it. The conversation that was open is kept in the
     /// list. One that isn't installed says how to install it instead.
-    fn switch_harness(&mut self, harness: &Harness, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_harness(&mut self, harness: &Harness, window: &mut Window, cx: &mut Context<Self>) {
         if !harness.installed {
             self.chat.sessions.install = Some(harness.id.clone());
             self.chat.sessions.copied = false;
@@ -139,7 +151,7 @@ impl Host {
     }
 
     /// Starts afresh, in the harness in use.
-    fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = cx.global::<Ain>().services.cockpit.reset() {
             eprintln!("ain: overview: couldn't start a new chat: {e}");
         }
@@ -147,7 +159,7 @@ impl Host {
     }
 
     /// Takes a kept conversation up again, in its own harness.
-    fn open_conversation(&mut self, summary: &Summary, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_conversation(&mut self, summary: &Summary, window: &mut Window, cx: &mut Context<Self>) {
         let cockpit = cx.global::<Ain>().services.cockpit.clone();
         if let Err(e) = cockpit.open(&summary.harness, &summary.id) {
             eprintln!("ain: overview: couldn't open the conversation: {e}");

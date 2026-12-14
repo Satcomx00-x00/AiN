@@ -52,6 +52,8 @@ const WARNING: &str = r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 1
 const COPIED_FOR: u64 = 1_500;
 /// The space under the chat for the hint bar, and the tallest it gets.
 const FOOT: f32 = 72.0;
+/// The room between a rail and the chat.
+const RAIL_GAP: f32 = 16.0;
 const TALLEST: f32 = 840.0;
 
 /// What a button copied.
@@ -293,12 +295,88 @@ impl Host {
         let target = if self.chat_shown(cx) { arrival.target } else { 0.0 };
         let card = motion::present(card, "chat", target, arrival.config, (0.0, 14.0));
         let left = ((f32::from(viewport.width) - width) / 2.0).max(0.0);
-        Some(div().absolute().top(px(super::COLUMNS_TOP)).left(px(left)).w(px(width)).h(px(height)).child(card).into_any_element())
+        // Beside it, where there is room: the conversations to move between, and the agent. In this
+        // order Tab goes through the first, then the chat, then the second.
+        let rails = model::rail_width(f32::from(viewport.width), super::COLUMN, super::MARGIN, width).map(|rail| {
+            let (one, two) = (self.rail_conversations(look, live, cx), self.rail_agent(look, live, cx));
+            let at = |x: f32| div().absolute().top(px(super::COLUMNS_TOP)).left(px(x)).w(px(rail)).h(px(height));
+            let one = motion::present(one, "rail-left", target, arrival.config, (-14.0, 14.0));
+            let two = motion::present(two, "rail-right", target, arrival.config, (14.0, 14.0));
+            (at(left - RAIL_GAP - rail).child(one).into_any_element(), at(left + width + RAIL_GAP).child(two).into_any_element())
+        });
+        let card = div().absolute().top(px(super::COLUMNS_TOP)).left(px(left)).w(px(width)).h(px(height)).child(card).into_any_element();
+        let (before, after) = rails.unzip();
+        Some(div().absolute().inset_0().children(before).child(card).children(after).into_any_element())
+    }
+
+    /// Which harness is in use, as a badge in the header: its name, whether it is installed, and a
+    /// click to choose another.
+    fn harness_badge(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.current_harness(cx);
+        let installed = self.chat.sessions.harnesses().iter().find(|harness| harness.id == current).is_none_or(|harness| harness.installed);
+        let running = self.data.agent.harness.is_some();
+        let label = model::harness_name(&current);
+        let badge = div()
+            .id("chat-harness")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(7.0))
+            .h(px(30.0))
+            .px(px(11.0))
+            .rounded_full()
+            .border_2()
+            .border_color(if running { look.accent.opacity(0.55) } else { faded(look.palette.fg, 0.16) })
+            .bg(look.faint)
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover({
+                let hover = look.track;
+                move |badge| badge.bg(hover)
+            })
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!(
+                "Agent in use: {label}{}. Choose another",
+                if running {
+                    ", running"
+                } else if installed {
+                    ""
+                } else {
+                    ", not installed"
+                }
+            )))
+            .tooltip_show_delay(ui::TIP_DELAY)
+            .tooltip(
+                ui::Tip::new(label.clone())
+                    .detail(if installed {
+                        "Choose another agent, or another conversation"
+                    } else {
+                        "Not installed: choose another, or install it"
+                    })
+                    .build(),
+            )
+            .on_click(cx.listener(|host, _, _, cx| host.toggle_sessions(cx)))
+            .child(div().size(px(8.0)).flex_none().rounded_full().bg(if !installed {
+                look.warn
+            } else if running {
+                look.ok
+            } else {
+                look.muted.opacity(0.7)
+            }))
+            .child(SharedString::from(label));
+        reachable(badge, self.handles.get("chat-harness", live, cx)).into_any_element()
     }
 
     /// Who it is, what it is doing, and the way to start over.
     fn chat_header(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Div {
-        let (name, line, mood) = model::agent_line(&self.data.agent);
+        let (_, line, mood) = model::agent_line(&self.data.agent);
+        // The conversation's own name; which agent it is with is the badge's to say.
+        let name = ain_core::features::cockpit::conversations::title_of(&self.data.agent.entries);
         let tint = match mood {
             Mood::Quiet => look.muted,
             Mood::Working => look.accent,
@@ -317,6 +395,7 @@ impl Host {
         )
         .aria_toggled(if sheet { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
         .on_click(cx.listener(|host, _, _, cx| host.toggle_extensions(cx)));
+        let badge = self.harness_badge(look, live, cx);
         let started = !self.data.agent.entries.is_empty() || self.data.agent.harness.is_some() || self.data.agent.held.is_some();
         let new = icon_button("chat-new", NEW, "New chat", 32.0, true, self.handles.get("chat-new", live, cx), look)
             .when(!started, |button| button.opacity(0.4))
@@ -407,6 +486,7 @@ impl Host {
                     self.handles.get("chat-agent", live, cx),
                 ),
             )
+            .child(badge)
             .child(extensions)
             .child(new)
     }

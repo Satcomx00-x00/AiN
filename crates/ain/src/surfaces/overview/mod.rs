@@ -10,6 +10,7 @@ mod dialogs;
 mod model;
 mod motion;
 mod panels;
+mod rails;
 mod sessions;
 mod slash;
 
@@ -322,6 +323,7 @@ impl Host {
         .detach();
         window.focus(&host.focus, cx);
         host.rescan(true, cx);
+        host.reload_sessions(true, cx);
         host
     }
 
@@ -342,9 +344,8 @@ impl Host {
         // The harness's files again: a skill installed meanwhile shows with nothing restarted.
         if self.chat_shown(cx) {
             self.rescan(false, cx);
-            if self.chat.sessions.sheet {
-                self.reload_sessions(false, cx);
-            }
+            // The rail beside the chat lists them, and the sheet too.
+            self.reload_sessions(false, cx);
         }
         cx.notify();
     }
@@ -649,6 +650,19 @@ impl Host {
                 // These two have their own field to leave from, which hears Esc itself.
                 Some(Dialog::History(_) | Dialog::Timer(_)) => {}
             }
+            return;
+        }
+        // Alt and the up and down arrows go from one conversation to the next, wherever the keyboard is.
+        if keystroke.modifiers.alt
+            && !keystroke.modifiers.control
+            && matches!(keystroke.key.as_str(), "up" | "down")
+            && self.dialog.is_none()
+            && !self.closing
+            && self.chat_shown(cx)
+            && self.chat_fits(window)
+        {
+            cx.stop_propagation();
+            self.step_conversation(keystroke.key == "up", window, cx);
             return;
         }
         if self.dialog.is_some() || self.closing || !plain || self.chat_focused(window, cx) {

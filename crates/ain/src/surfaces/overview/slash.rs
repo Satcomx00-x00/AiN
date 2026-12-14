@@ -59,6 +59,13 @@ impl Default for Slashes {
     }
 }
 
+impl Slashes {
+    /// How many MCP servers the harness is set up with, as last read.
+    pub(super) fn servers(&self) -> usize {
+        self.found.servers.len()
+    }
+}
+
 /// What a kind of command is called in the list; nothing for an ordinary command.
 fn kind_label(kind: SlashKind) -> Option<&'static str> {
     match kind {
