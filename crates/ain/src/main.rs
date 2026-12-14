@@ -6,6 +6,7 @@
 mod app;
 mod config;
 mod draw;
+mod focus;
 mod geometry;
 mod greeting;
 mod island;

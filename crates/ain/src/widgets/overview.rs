@@ -1,5 +1,6 @@
 //! The overview: one shortcut puts every widget over the whole screen at once, music and volume,
-//! the clipboard, the agent, the timer, the machine, who has the microphone. A tool only, like the
+//! the clipboard, quick actions, the notifications, the agent, the focus timer, the machine, who has
+//! the microphone. A tool only, like the
 //! palette: no tab, no glance, just its command (drawn in `surfaces/overview`).
 
 use ain_core::popup::Surface;

@@ -18,11 +18,17 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
-    options: &[Field::new(
-        "minutes",
-        "Starting duration",
-        Kind::Number { default: 5.0, min: 1.0, max: 180.0, step: 1.0, unit: "min", boxed: false },
-    )],
+    options: &[
+        Field::new(
+            "minutes",
+            "Starting duration",
+            Kind::Number { default: 5.0, min: 1.0, max: 180.0, step: 1.0, unit: "min", boxed: false },
+        ),
+        Field::new(crate::focus::QUIET, "Quiet notifications while it runs", Kind::Toggle(true))
+            .hint("Do not disturb is on from the start of a countdown until it ends, then it goes back to what it was."),
+        Field::new(crate::focus::PAUSE, "Pause the music when it starts", Kind::Toggle(true))
+            .hint("A player that is playing is paused; it isn't started again at the end."),
+    ],
     ..Meta::new(
         "timer",
         "Timer",
@@ -217,6 +223,7 @@ pub fn clock(cx: &mut App) -> Entity<Clock> {
     let minutes = if minutes.is_finite() { minutes.clamp(1.0, 180.0).round() as u64 } else { 5 };
     let clock = cx.new(|_| Clock { state: State::Idle { duration: minutes * MIN } });
     cx.set_global(Shared(clock.clone()));
+    crate::focus::follow(cx, &clock);
     clock
 }
 
@@ -242,6 +249,7 @@ impl Widget for Timer {
 
     fn tick(&mut self, tick: Tick, cx: &mut Context<Self>) {
         self.clock.update(cx, |clock, cx| clock.settle(tick.now, cx));
+        crate::focus::reconcile(cx);
         if tick.visible {
             cx.notify();
         }

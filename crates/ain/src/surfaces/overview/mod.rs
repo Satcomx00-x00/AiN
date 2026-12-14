@@ -28,7 +28,8 @@ use ain_core::{
         stats::Stats,
         volume::{Output, OutputChanged, Source, SourcesChanged},
     },
-    popup::Surface,
+    notifications::{HistoryChanged, Notification},
+    popup::{ActionKind, Surface},
 };
 use gpui_kit::{
     AnimationExt, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -151,6 +152,8 @@ pub enum Then {
     Ask,
     /// Paste this clip of the history where the user was.
     Paste(u32),
+    /// Run this one of the "Do now" panel's commands, with the screen free for it.
+    Quick(usize),
 }
 
 /// A dialog in the middle of the screen.
@@ -186,6 +189,8 @@ struct Data {
     agent: View,
     stats: Option<Stats>,
     usage: Option<Usage>,
+    /// What the notification center keeps, newest first.
+    history: Vec<Notification>,
     /// The volume slider being dragged: its source and the level it was last set to.
     held: Option<(Option<String>, f32)>,
 }
@@ -247,6 +252,7 @@ impl Host {
                 agent: services.cockpit.state(),
                 stats: services.stats.latest(),
                 usage: services.privacy.state(),
+                history: services.notifications.list(),
                 held: None,
             },
             clock,
@@ -281,6 +287,10 @@ impl Host {
         });
         widget::follow::<UsageChanged, _>(cx, |host, UsageChanged(usage), cx| {
             host.data.usage = usage;
+            cx.notify();
+        });
+        widget::follow::<HistoryChanged, _>(cx, |host, HistoryChanged(history), cx| {
+            host.data.history = history;
             cx.notify();
         });
         widget::follow::<ViewChanged, _>(cx, |host, ViewChanged(view), cx| {
@@ -491,6 +501,8 @@ impl Host {
             return;
         }
         self.dialog_open = false;
+        // What the panel showed has been seen.
+        cx.global::<Ain>().services.notifications.mark_seen();
         cx.notify();
         // Nothing to wait for when nothing moves on the way out.
         let wait = if cx.reduce_motion() { Duration::ZERO } else { motion::LEAVE_FOR };
@@ -505,6 +517,7 @@ impl Host {
                     Then::Palette => super::show(cx, palette::COMMAND, Surface::Popup),
                     Then::Ask => super::show(cx, super::cockpit::COMMAND, Surface::Popup),
                     Then::Paste(id) => super::paste_clip(cx, id),
+                    Then::Quick(at) => run_quick(cx, at),
                 }
             });
         })
@@ -696,6 +709,14 @@ impl Host {
             }
             _ => {}
         }
+    }
+}
+
+/// Runs the `at`th of the "Do now" commands, as its shortcut would.
+fn run_quick(cx: &mut App, at: usize) {
+    let Some(id) = model::QUICK.get(at) else { return };
+    if let Some(entry) = crate::shortcuts::entries().into_iter().find(|entry| entry.id() == *id) {
+        crate::shortcuts::trigger(cx, id, entry.command.surface, ActionKind::Tap);
     }
 }
 

@@ -2,7 +2,10 @@
 //! which side each sits on, how tall each is, and the words and numbers they say. Kept pure so it
 //! can be tested as it is.
 
-use ain_core::features::cockpit::{Entry, Phase, View};
+use ain_core::{
+    features::cockpit::{Entry, Phase, View},
+    notifications::Notification,
+};
 
 /// A panel of the overview. Each one answers to a widget of the island, and shows what that
 /// widget knows, in a form that fits a column.
@@ -11,7 +14,12 @@ pub enum Panel {
     Music,
     Volume,
     Clipboard,
+    /// The actions reached for most, each with the keys that run it.
+    Quick,
+    /// What arrived meanwhile, one row for each app.
+    Notifications,
     Agent,
+    /// The countdown, as a focus session: it can quiet the notifications and pause the music.
     Timer,
     Machine,
     Privacy,
@@ -25,7 +33,17 @@ pub enum Side {
 
 impl Panel {
     /// In the order they go down their column.
-    pub const ALL: [Panel; 7] = [Self::Music, Self::Volume, Self::Clipboard, Self::Agent, Self::Timer, Self::Machine, Self::Privacy];
+    pub const ALL: [Panel; 9] = [
+        Self::Music,
+        Self::Volume,
+        Self::Clipboard,
+        Self::Quick,
+        Self::Notifications,
+        Self::Agent,
+        Self::Timer,
+        Self::Machine,
+        Self::Privacy,
+    ];
 
     /// What the settings keep to say it is hidden.
     pub fn id(self) -> &'static str {
@@ -33,6 +51,8 @@ impl Panel {
             Self::Music => "music",
             Self::Volume => "volume",
             Self::Clipboard => "clipboard",
+            Self::Quick => "quick",
+            Self::Notifications => "notifications",
             Self::Agent => "agent",
             Self::Timer => "timer",
             Self::Machine => "machine",
@@ -45,8 +65,11 @@ impl Panel {
             Self::Music => "Music",
             Self::Volume => "Volume",
             Self::Clipboard => "Clipboard",
+            Self::Quick => "Do now",
+            Self::Notifications => "Notifications",
             Self::Agent => "Agent",
-            Self::Timer => "Timer",
+            // Its id stays the timer's, so a panel hidden before is still hidden.
+            Self::Timer => "Focus",
             Self::Machine => "Machine",
             Self::Privacy => "Mic and camera",
         }
@@ -55,8 +78,8 @@ impl Panel {
     /// What is played and typed on the left, what works and what is watched on the right.
     pub fn side(self) -> Side {
         match self {
-            Self::Music | Self::Volume | Self::Clipboard => Side::Left,
-            Self::Agent | Self::Timer | Self::Machine | Self::Privacy => Side::Right,
+            Self::Music | Self::Volume | Self::Clipboard | Self::Quick => Side::Left,
+            Self::Notifications | Self::Agent | Self::Timer | Self::Machine | Self::Privacy => Side::Right,
         }
     }
 
@@ -70,8 +93,10 @@ impl Panel {
                 r#"<path d="M2.75 6v4h2.5l3.5 3V3l-3.5 3z"/><path d="M11 5.75a3.25 3.25 0 0 1 0 4.5M12.75 4a5.75 5.75 0 0 1 0 8"/>"#
             }
             Self::Clipboard => r#"<rect x="3.5" y="3" width="9" height="11" rx="1.75"/><path d="M6 3V2.25h4V3M6 7h4M6 10h4"/>"#,
+            Self::Quick => r#"<path d="M9 1.75 3.5 9H8l-1 5.25L12.5 7H8z"/>"#,
+            Self::Notifications => r#"<path d="M4.5 11V7.25a3.5 3.5 0 0 1 7 0V11l1 1.5h-9zM6.5 14h3"/>"#,
             Self::Agent => r#"<path d="M2.5 3.5h11v7.25h-6.25L4.25 13v-2.25h-1.75z"/>"#,
-            Self::Timer => r#"<circle cx="8" cy="9" r="5.25"/><path d="M8 9V6.5M6.5 1.75h3M12.25 4.25l1-1"/>"#,
+            Self::Timer => r#"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.5"/>"#,
             Self::Machine => {
                 r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1.25"/><path d="M6.5 2.5v2M9.5 2.5v2M6.5 11.5v2M9.5 11.5v2M2.5 6.5h2M2.5 9.5h2M11.5 6.5h2M11.5 9.5h2"/>"#
             }
@@ -79,6 +104,87 @@ impl Panel {
         }
     }
 }
+
+/// The notifications of one app, as the panel shows them: one row, however many there are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    /// The app's id, as the notification center knows its source.
+    pub source: String,
+    pub label: String,
+    /// Inner SVG markup of its 16×16 icon.
+    pub icon: String,
+    pub count: usize,
+    /// What the newest says, with who says it.
+    pub latest: String,
+    /// When the newest arrived, in ms since the epoch.
+    pub at: u64,
+    /// The id of each, newest first: what dismissing the row takes away.
+    pub ids: Vec<String>,
+    /// The newest one's first button, which pressing the row presses: its id and its label.
+    pub action: Option<(String, String)>,
+}
+
+/// The history, newest first, gathered by app: the apps in the order of their newest notification.
+pub fn grouped(history: &[Notification]) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for notification in history {
+        if let Some(group) = groups.iter_mut().find(|group| group.source == notification.source.id) {
+            group.count += 1;
+            group.ids.push(notification.id.clone());
+            continue;
+        }
+        let latest = match (notification.title.is_empty(), notification.body.is_empty()) {
+            (false, false) => format!("{}: {}", notification.title, notification.body),
+            (false, true) => notification.title.clone(),
+            (true, false) => notification.body.clone(),
+            (true, true) => notification.source.label.clone(),
+        };
+        groups.push(Group {
+            source: notification.source.id.clone(),
+            label: notification.source.label.clone(),
+            icon: notification.icon.clone(),
+            count: 1,
+            latest,
+            at: notification.at,
+            ids: vec![notification.id.clone()],
+            action: notification.actions.first().map(|action| (action.id.clone(), action.label.clone())),
+        });
+    }
+    groups
+}
+
+/// What the notifications panel says at its end: how many are unread, if any.
+pub fn unread_line(history: &[Notification]) -> String {
+    match history.iter().filter(|notification| !notification.seen).count() {
+        0 => String::new(),
+        unread => format!("{unread} new"),
+    }
+}
+
+/// What a focus session is called in the panel's header, from the countdown's state.
+pub fn focus_line(state: crate::widgets::timer::State) -> String {
+    use crate::widgets::timer::State;
+    match state {
+        State::Idle { duration } => format!("{} min", duration.div_ceil(60_000)),
+        State::Running { .. } => "running".into(),
+        State::Paused { .. } => "paused".into(),
+        State::Done { .. } => "done".into(),
+    }
+}
+
+/// The commands of the "Do now" panel, in order: the ones a hand reaches for without a shortcut in mind.
+pub const QUICK: [&str; 4] = ["screenshot.capture", "zones.pick", "dictation.toggle", "tts.read"];
+
+/// A row of a list of actions of this height.
+pub const QUICK_ROW: f32 = 40.0;
+/// A row of the notifications panel.
+pub const NOTE_ROW: f32 = 44.0;
+/// The room of the focus panel's ring.
+pub const FOCUS_RING: f32 = 76.0;
+/// A switch's row.
+pub const SWITCH_ROW: f32 = 32.0;
+/// The body of the focus panel: the ring and its buttons, then the two switches.
+pub const FOCUS_BODY: f32 = FOCUS_RING + 12.0 + 2.0 * SWITCH_ROW + 4.0;
 
 /// What the settings keep to say the chat in the middle is hidden, as a panel's id says it.
 pub const CHAT_ID: &str = "chat";
@@ -370,6 +476,75 @@ mod tests {
 
     use super::*;
 
+    fn note(id: &str, source: &str, title: &str, body: &str, seen: bool) -> Notification {
+        use ain_core::notifications::{NoticeAction, Source, Urgency};
+        Notification {
+            id: id.into(),
+            source: Source::new(source, source.to_uppercase(), "<path/>"),
+            title: title.into(),
+            body: body.into(),
+            icon: "<circle/>".into(),
+            actions: vec![NoticeAction { id: "open".into(), label: "Open".into() }],
+            urgency: Urgency::Normal,
+            tag: None,
+            category: None,
+            transient: false,
+            at: 1000 + id.len() as u64,
+            seen,
+        }
+    }
+
+    #[test]
+    fn gathers_the_history_by_app_in_the_order_of_the_newest() {
+        let history = [
+            note("a", "chat", "Ellie", "are you coming?", false),
+            note("b", "mail", "Invoice", "", true),
+            note("c", "chat", "Ellie", "hello", true),
+            note("d", "ci", "", "", true),
+        ];
+        let groups = grouped(&history);
+        assert_eq!(
+            groups.iter().map(|group| (group.source.as_str(), group.count)).collect::<Vec<_>>(),
+            [("chat", 2), ("mail", 1), ("ci", 1)]
+        );
+        // The row says the newest one, with who said it; where there is nothing to say, who the app is.
+        assert_eq!(groups[0].latest, "Ellie: are you coming?");
+        assert_eq!(groups[1].latest, "Invoice");
+        assert_eq!(groups[2].latest, "CI");
+        assert_eq!(groups[0].ids, ["a", "c"]);
+        assert_eq!(groups[0].action, Some(("open".into(), "Open".into())));
+        assert!(grouped(&[]).is_empty());
+    }
+
+    #[test]
+    fn counts_what_was_not_seen() {
+        assert_eq!(unread_line(&[]), "");
+        assert_eq!(unread_line(&[note("a", "chat", "x", "", true)]), "");
+        assert_eq!(
+            unread_line(&[note("a", "chat", "x", "", false), note("b", "chat", "y", "", false), note("c", "chat", "z", "", true)]),
+            "2 new"
+        );
+    }
+
+    #[test]
+    fn names_a_focus_by_its_state() {
+        use crate::widgets::timer::State;
+        assert_eq!(focus_line(State::Idle { duration: 25 * 60_000 }), "25 min");
+        assert_eq!(focus_line(State::Idle { duration: 90_000 }), "2 min");
+        assert_eq!(focus_line(State::Running { duration: 1, ends_at: 2 }), "running");
+        assert_eq!(focus_line(State::Paused { duration: 1, left: 1 }), "paused");
+        assert_eq!(focus_line(State::Done { duration: 1 }), "done");
+    }
+
+    #[test]
+    fn puts_the_notifications_above_the_agent_and_the_quick_actions_under_the_clipboard() {
+        let right: Vec<_> = column(Side::Right).collect();
+        assert_eq!(right, [Panel::Notifications, Panel::Agent, Panel::Timer, Panel::Machine, Panel::Privacy]);
+        assert_eq!(column(Side::Left).last(), Some(Panel::Quick));
+        // A panel hidden before the focus took the timer's place stays hidden.
+        assert_eq!(Panel::Timer.id(), "timer");
+    }
+
     fn ids(hidden: &[&str]) -> Vec<String> {
         hidden.iter().map(|id| id.to_string()).collect()
     }
@@ -378,8 +553,8 @@ mod tests {
     fn every_panel_has_its_own_id_and_a_side() {
         let all: std::collections::BTreeSet<_> = Panel::ALL.iter().map(|panel| panel.id()).collect();
         assert_eq!(all.len(), Panel::ALL.len());
-        assert_eq!(column(Side::Left).collect::<Vec<_>>(), [Panel::Music, Panel::Volume, Panel::Clipboard]);
-        assert_eq!(column(Side::Right).count(), 4);
+        assert_eq!(column(Side::Left).collect::<Vec<_>>(), [Panel::Music, Panel::Volume, Panel::Clipboard, Panel::Quick]);
+        assert_eq!(column(Side::Right).count(), 5);
         assert!(Panel::ALL.iter().all(|panel| !panel.label().is_empty() && panel.icon().starts_with('<')));
     }
 
