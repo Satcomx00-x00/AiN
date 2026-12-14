@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use ain_core::features::media::Control;
+use ain_core::features::{media::Control, transcript::Phase as Hearing};
 use gpui_kit::{
     AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role,
@@ -21,7 +21,8 @@ use super::{
 use crate::{
     app::Ain,
     draw,
-    locale::{Locale, local},
+    island::wings::{month, month_away},
+    locale::{Locale, local, time_of},
     shortcuts,
     ui::{self, Look, color, faded},
     widgets::{
@@ -33,6 +34,8 @@ use crate::{
 };
 
 const SEARCH: &str = r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>"#;
+const CHEV_LEFT: &str = r#"<path d="M10 3.5L5.5 8l4.5 4.5"/>"#;
+const CHEV_RIGHT: &str = r#"<path d="M6 3.5L10.5 8 6 12.5"/>"#;
 const CLOSE: &str = r#"<path d="M4 4l8 8M12 4l-8 8"/>"#;
 const HISTORY: &str = r#"<path d="M3.25 8a4.75 4.75 0 1 0 1.4-3.36M3.25 2.75v2.5h2.5M8 5.5V8l1.75 1.25"/>"#;
 const QUIET: &str = r#"<circle cx="8" cy="8" r="5.5"/>"#;
@@ -322,9 +325,10 @@ impl Host {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let mounted = self.mounted;
+        let heard = model::heard_present(&self.data.hearing, &self.data.heard);
         let panels: Vec<AnyElement> = model::column(side)
             .enumerate()
-            .filter(|(_, panel)| mounted[index_of(*panel)])
+            .filter(|(_, panel)| mounted[index_of(*panel)] && (*panel != Panel::Heard || heard))
             .map(|(row, panel)| self.panel(panel, row, model::shown(hidden, panel), look, live, stage, closing, cx))
             .collect();
         let column = div()
@@ -365,6 +369,8 @@ impl Host {
             Panel::Volume => self.volume(live, look, cx),
             Panel::Clipboard => self.clipboard(live, look, cx),
             Panel::Quick => self.quick(live, look, cx),
+            Panel::Today => self.today(live, look, cx),
+            Panel::Heard => self.heard(live, look, cx),
             Panel::Notifications => self.notifications(live, look, cx),
             Panel::Agent => self.agent(live, look, cx),
             Panel::Timer => self.timer(live, look, cx),
@@ -852,6 +858,149 @@ impl Host {
                 crate::focus::reconcile(cx);
             }));
         reachable(row, self.handles.get(id, live, cx)).into_any_element()
+    }
+
+    /// The month, from the island's calendar: the days' initials and a row for each week, the week
+    /// numbers in a column of their own where weeks begin on Monday. Today wears a ring, not a fill:
+    /// the number stays in the text's own color. The arrows move by a month.
+    fn today(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let locale = Locale::system();
+        let today = local(self.data.now).date();
+        let shown = month_away(today, self.data.months);
+        let monday_first = locale.weeks_start_on_monday();
+        let weeks = month(shown, today, monday_first);
+        let initials = div().flex().h(px(model::INITIALS_ROW)).child(div().w(px(24.0)).flex_none()).children(
+            locale.day_initials().into_iter().map(|initial| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .text_color(look.muted)
+                    .child(SharedString::from(initial))
+            }),
+        );
+        let rows = weeks.iter().map(|week| {
+            let number = if monday_first { week.iso.to_string() } else { String::new() };
+            let days = week.days.iter().map(|day| {
+                let mark = div()
+                    .size(px(model::DAY_ROW))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .border_2()
+                    .border_color(if day.today { look.accent } else { gpui_kit::transparent_black() })
+                    .text_color(if day.in_month { look.fg } else { look.muted })
+                    .when(day.today, |mark| mark.font_weight(FontWeight::BOLD))
+                    .child(SharedString::from(day.number.to_string()));
+                div().flex_1().h(px(model::DAY_ROW)).flex().items_center().justify_center().child(mark)
+            });
+            div()
+                .flex()
+                .h(px(model::DAY_ROW))
+                .child(
+                    div()
+                        .w(px(24.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.5))
+                        .text_color(look.muted)
+                        .child(SharedString::from(number)),
+                )
+                .children(days)
+        });
+        let title = locale.month_year(&shown.to_zoned(local(self.data.now).time_zone().clone()).unwrap_or_else(|_| local(self.data.now)));
+        let arrows = div()
+            .flex()
+            .gap(px(2.0))
+            .my(px(-2.0))
+            .child(
+                icon_button("month-back", CHEV_LEFT, "Previous month", 24.0, true, self.handles.get("month-back", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.browse(-1, cx))),
+            )
+            .child(
+                icon_button("month-next", CHEV_RIGHT, "Next month", 24.0, true, self.handles.get("month-next", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.browse(1, cx))),
+            );
+        let count = weeks.len();
+        Body {
+            height: model::month_body(count),
+            state: Some(title.into()),
+            action: Some(arrows.into_any_element()),
+            content: div().flex().flex_col().mt(px(-4.0)).child(initials).children(rows).into_any_element(),
+        }
+    }
+
+    /// What the computer just heard: the newest two lines, a click copies one, and a button starts
+    /// or stops the listening.
+    fn heard(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let phase = self.data.hearing.clone();
+        let now = self.data.now;
+        let state = model::heard_state(&phase);
+        let action = model::heard_button(&phase).map(|label| {
+            let main = !matches!(phase, Hearing::Listening { .. });
+            button("heard-toggle", label, main && label == "Listen", self.handles.get("heard-toggle", live, cx), look)
+                .h(px(26.0))
+                .px(px(10.0))
+                .my(px(-3.0))
+                .on_click(cx.listener(|host, _, _, cx| host.listen(cx)))
+                .into_any_element()
+        });
+        let lines = model::latest_lines(&self.data.heard);
+        if lines.is_empty() {
+            let text = match &phase {
+                Hearing::Error { message } => message.clone(),
+                Hearing::NeedsModel => "Dictation's speech model isn't downloaded".into(),
+                _ => "Nothing heard yet".into(),
+            };
+            return Body { height: model::EMPTY_BODY, state: Some(state.into()), action, content: plain(text, look) };
+        }
+        let rows: Vec<AnyElement> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let text = line.text.clone();
+                let copied = self.data.copied.is_some_and(|(at, until)| at == index && until > now);
+                let when = if copied { "Copied".to_string() } else { time_of(line.at) };
+                let row = div()
+                    .id(("heard", index))
+                    .h(px(model::HEARD_ROW))
+                    .px(px(6.0))
+                    .mx(px(-6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(9.0))
+                    .border_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .hover({
+                        let hover = look.track;
+                        move |row| row.bg(hover)
+                    })
+                    .focus_visible({
+                        let ring = look.fg;
+                        move |style| style.border_color(ring)
+                    })
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(format!("Copy: {text}"))
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text.clone())))
+                    .child(div().flex_none().text_size(px(11.0)).text_color(look.muted).child(SharedString::from(when)))
+                    .on_click(cx.listener(move |host, _, _, cx| host.copy_heard(index, text.clone(), cx)));
+                reachable(row, self.handles.get(&format!("heard:{index}"), live, cx)).into_any_element()
+            })
+            .collect();
+        let count = rows.len();
+        Body {
+            height: model::stacked(count, model::HEARD_ROW, 0.0),
+            state: Some(state.into()),
+            action,
+            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        }
     }
 
     /// The notifications of each app, newest first: pressing a row does what the notification offers

@@ -3,7 +3,10 @@
 //! can be tested as it is.
 
 use ain_core::{
-    features::cockpit::{Entry, Phase, View},
+    features::{
+        cockpit::{Entry, Phase, View},
+        transcript::{Line, Phase as Hearing},
+    },
     notifications::Notification,
 };
 
@@ -16,9 +19,13 @@ pub enum Panel {
     Clipboard,
     /// The actions reached for most, each with the keys that run it.
     Quick,
+    /// The day and the month around it, which the arrows move.
+    Today,
     /// What arrived meanwhile, one row for each app.
     Notifications,
     Agent,
+    /// What the computer just heard: there only while it listens or has something heard.
+    Heard,
     /// The countdown, as a focus session: it can quiet the notifications and pause the music.
     Timer,
     Machine,
@@ -33,13 +40,15 @@ pub enum Side {
 
 impl Panel {
     /// In the order they go down their column.
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 11] = [
         Self::Music,
         Self::Volume,
         Self::Clipboard,
         Self::Quick,
+        Self::Today,
         Self::Notifications,
         Self::Agent,
+        Self::Heard,
         Self::Timer,
         Self::Machine,
         Self::Privacy,
@@ -52,8 +61,10 @@ impl Panel {
             Self::Volume => "volume",
             Self::Clipboard => "clipboard",
             Self::Quick => "quick",
+            Self::Today => "today",
             Self::Notifications => "notifications",
             Self::Agent => "agent",
+            Self::Heard => "heard",
             Self::Timer => "timer",
             Self::Machine => "machine",
             Self::Privacy => "privacy",
@@ -66,8 +77,10 @@ impl Panel {
             Self::Volume => "Volume",
             Self::Clipboard => "Clipboard",
             Self::Quick => "Do now",
+            Self::Today => "Today",
             Self::Notifications => "Notifications",
             Self::Agent => "Agent",
+            Self::Heard => "Heard",
             // Its id stays the timer's, so a panel hidden before is still hidden.
             Self::Timer => "Focus",
             Self::Machine => "Machine",
@@ -78,8 +91,8 @@ impl Panel {
     /// What is played and typed on the left, what works and what is watched on the right.
     pub fn side(self) -> Side {
         match self {
-            Self::Music | Self::Volume | Self::Clipboard | Self::Quick => Side::Left,
-            Self::Notifications | Self::Agent | Self::Timer | Self::Machine | Self::Privacy => Side::Right,
+            Self::Music | Self::Volume | Self::Clipboard | Self::Quick | Self::Today => Side::Left,
+            Self::Notifications | Self::Agent | Self::Heard | Self::Timer | Self::Machine | Self::Privacy => Side::Right,
         }
     }
 
@@ -94,6 +107,8 @@ impl Panel {
             }
             Self::Clipboard => r#"<rect x="3.5" y="3" width="9" height="11" rx="1.75"/><path d="M6 3V2.25h4V3M6 7h4M6 10h4"/>"#,
             Self::Quick => r#"<path d="M9 1.75 3.5 9H8l-1 5.25L12.5 7H8z"/>"#,
+            Self::Today => r#"<rect x="2.5" y="3.5" width="11" height="10" rx="1.75"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/>"#,
+            Self::Heard => r#"<path d="M2.5 4.5h11M2.5 8h7M2.5 11.5h9"/>"#,
             Self::Notifications => r#"<path d="M4.5 11V7.25a3.5 3.5 0 0 1 7 0V11l1 1.5h-9zM6.5 14h3"/>"#,
             Self::Agent => r#"<path d="M2.5 3.5h11v7.25h-6.25L4.25 13v-2.25h-1.75z"/>"#,
             Self::Timer => r#"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.5"/>"#,
@@ -185,6 +200,64 @@ pub const FOCUS_RING: f32 = 76.0;
 pub const SWITCH_ROW: f32 = 32.0;
 /// The body of the focus panel: the ring and its buttons, then the two switches.
 pub const FOCUS_BODY: f32 = FOCUS_RING + 12.0 + 2.0 * SWITCH_ROW + 4.0;
+
+/// A row of the month, and the row of the days' initials above them.
+pub const DAY_ROW: f32 = 28.0;
+pub const INITIALS_ROW: f32 = 18.0;
+/// A line of what was heard.
+pub const HEARD_ROW: f32 = 36.0;
+/// How many lines of it the panel shows, and how long "Copied" stays where its time was.
+pub const HEARD_LINES: usize = 2;
+pub const COPIED_FOR: u64 = 1500;
+
+/// The body of the month panel for `weeks` rows of days: the initials, then the weeks. The first
+/// row sits closer to the header than a list's does, as the notifications' do.
+pub fn month_body(weeks: usize) -> f32 {
+    INITIALS_ROW + weeks as f32 * DAY_ROW - 4.0
+}
+
+/// Whether the panel of what was heard is there: while the computer listens, or once it has heard something.
+pub fn heard_present(phase: &Hearing, lines: &[Line]) -> bool {
+    !matches!(phase, Hearing::Idle) || !lines.is_empty()
+}
+
+/// What the panel says at its end: how the listening stands.
+pub fn heard_state(phase: &Hearing) -> String {
+    match phase {
+        Hearing::Idle => "stopped".into(),
+        Hearing::NeedsModel => "needs a model".into(),
+        Hearing::Listening { seconds, .. } => format!("listening {}", crate::widgets::timer::fmt(seconds.max(0.0).floor() as u64 * 1000)),
+        Hearing::Finishing => "finishing".into(),
+        Hearing::Error { .. } => "error".into(),
+    }
+}
+
+/// What the button of the panel does, in a word; none while it can do nothing.
+pub fn heard_button(phase: &Hearing) -> Option<&'static str> {
+    match phase {
+        Hearing::Idle | Hearing::Error { .. } => Some("Listen"),
+        Hearing::NeedsModel => Some("Set up"),
+        Hearing::Listening { .. } => Some("Stop"),
+        Hearing::Finishing => None,
+    }
+}
+
+/// The newest lines, newest first.
+pub fn latest_lines(lines: &[Line]) -> Vec<&Line> {
+    lines.iter().rev().take(HEARD_LINES).collect()
+}
+
+/// The listening as the panel tracks it: what changes how it reads. The level moves twenty times a
+/// second and is not drawn, so only a change of the phase or of the whole second is one.
+pub fn hearing_key(phase: &Hearing) -> (u8, u32) {
+    match phase {
+        Hearing::Idle => (0, 0),
+        Hearing::NeedsModel => (1, 0),
+        Hearing::Listening { seconds, .. } => (2, seconds.max(0.0) as u32),
+        Hearing::Finishing => (3, 0),
+        Hearing::Error { .. } => (4, 0),
+    }
+}
 
 /// What the settings keep to say the chat in the middle is hidden, as a panel's id says it.
 pub const CHAT_ID: &str = "chat";
@@ -539,10 +612,50 @@ mod tests {
     #[test]
     fn puts_the_notifications_above_the_agent_and_the_quick_actions_under_the_clipboard() {
         let right: Vec<_> = column(Side::Right).collect();
-        assert_eq!(right, [Panel::Notifications, Panel::Agent, Panel::Timer, Panel::Machine, Panel::Privacy]);
-        assert_eq!(column(Side::Left).last(), Some(Panel::Quick));
+        assert_eq!(right, [Panel::Notifications, Panel::Agent, Panel::Heard, Panel::Timer, Panel::Machine, Panel::Privacy]);
+        assert_eq!(column(Side::Left).skip(3).collect::<Vec<_>>(), [Panel::Quick, Panel::Today]);
         // A panel hidden before the focus took the timer's place stays hidden.
         assert_eq!(Panel::Timer.id(), "timer");
+    }
+
+    fn heard(text: &str) -> Line {
+        Line { at: 1, text: text.into() }
+    }
+
+    #[test]
+    fn shows_what_was_heard_only_while_listening_or_once_there_is_something() {
+        let listening = Hearing::Listening { level: 0.2, seconds: 42.7 };
+        assert!(!heard_present(&Hearing::Idle, &[]));
+        assert!(heard_present(&listening, &[]));
+        assert!(heard_present(&Hearing::Idle, &[heard("a")]));
+        assert!(heard_present(&Hearing::NeedsModel, &[]));
+    }
+
+    #[test]
+    fn says_how_the_listening_stands_and_what_the_button_does() {
+        assert_eq!(heard_state(&Hearing::Listening { level: 0.0, seconds: 42.7 }), "listening 0:42");
+        assert_eq!(heard_state(&Hearing::Listening { level: 0.0, seconds: 125.0 }), "listening 2:05");
+        assert_eq!(heard_state(&Hearing::Idle), "stopped");
+        assert_eq!(heard_button(&Hearing::Idle), Some("Listen"));
+        assert_eq!(heard_button(&Hearing::Listening { level: 0.0, seconds: 0.0 }), Some("Stop"));
+        assert_eq!(heard_button(&Hearing::NeedsModel), Some("Set up"));
+        assert_eq!(heard_button(&Hearing::Finishing), None);
+    }
+
+    #[test]
+    fn lists_the_newest_lines_first_and_counts_a_second_not_a_level() {
+        let lines = [heard("a"), heard("b"), heard("c")];
+        assert_eq!(latest_lines(&lines).iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["c", "b"]);
+        assert!(latest_lines(&[]).is_empty());
+        let at = |level, seconds| hearing_key(&Hearing::Listening { level, seconds });
+        assert_eq!(at(0.1, 3.1), at(0.9, 3.9));
+        assert_ne!(at(0.1, 3.9), at(0.1, 4.0));
+    }
+
+    #[test]
+    fn sizes_the_month_by_its_weeks() {
+        assert_eq!(month_body(5), 18.0 + 5.0 * 28.0 - 4.0);
+        assert!(month_body(6) > month_body(5));
     }
 
     fn ids(hidden: &[&str]) -> Vec<String> {
@@ -553,8 +666,8 @@ mod tests {
     fn every_panel_has_its_own_id_and_a_side() {
         let all: std::collections::BTreeSet<_> = Panel::ALL.iter().map(|panel| panel.id()).collect();
         assert_eq!(all.len(), Panel::ALL.len());
-        assert_eq!(column(Side::Left).collect::<Vec<_>>(), [Panel::Music, Panel::Volume, Panel::Clipboard, Panel::Quick]);
-        assert_eq!(column(Side::Right).count(), 5);
+        assert_eq!(column(Side::Left).collect::<Vec<_>>(), [Panel::Music, Panel::Volume, Panel::Clipboard, Panel::Quick, Panel::Today]);
+        assert_eq!(column(Side::Right).count(), 6);
         assert!(Panel::ALL.iter().all(|panel| !panel.label().is_empty() && panel.icon().starts_with('<')));
     }
 

@@ -5,7 +5,7 @@ mod bubbles;
 mod native;
 pub mod pill;
 mod reveal;
-mod wings;
+pub(crate) mod wings;
 
 use std::{
     collections::HashMap,

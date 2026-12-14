@@ -26,6 +26,7 @@ use ain_core::{
         media::{Control, Track, TrackChanged},
         privacy::{Usage, UsageChanged},
         stats::Stats,
+        transcript::{Line, LinesChanged, Phase as Hearing, PhaseChanged},
         volume::{Output, OutputChanged, Source, SourcesChanged},
     },
     notifications::{HistoryChanged, Notification},
@@ -191,6 +192,13 @@ struct Data {
     usage: Option<Usage>,
     /// What the notification center keeps, newest first.
     history: Vec<Notification>,
+    /// What the transcript has heard, and whether it listens.
+    hearing: Hearing,
+    heard: Vec<Line>,
+    /// The line last copied, and until when it says so.
+    copied: Option<(usize, u64)>,
+    /// How many months from this one the calendar was moved.
+    months: i32,
     /// The volume slider being dragged: its source and the level it was last set to.
     held: Option<(Option<String>, f32)>,
 }
@@ -253,6 +261,10 @@ impl Host {
                 stats: services.stats.latest(),
                 usage: services.privacy.state(),
                 history: services.notifications.list(),
+                hearing: services.transcript.state(),
+                heard: services.transcript.lines(),
+                copied: None,
+                months: 0,
                 held: None,
             },
             clock,
@@ -287,6 +299,17 @@ impl Host {
         });
         widget::follow::<UsageChanged, _>(cx, |host, UsageChanged(usage), cx| {
             host.data.usage = usage;
+            cx.notify();
+        });
+        widget::follow::<PhaseChanged, _>(cx, |host, PhaseChanged(phase), cx| {
+            // The level moves twenty times a second and isn't drawn: only a change of the second is worth a frame.
+            if model::hearing_key(&phase) != model::hearing_key(&host.data.hearing) {
+                cx.notify();
+            }
+            host.data.hearing = phase;
+        });
+        widget::follow::<LinesChanged, _>(cx, |host, LinesChanged(lines), cx| {
+            host.data.heard = lines;
             cx.notify();
         });
         widget::follow::<HistoryChanged, _>(cx, |host, HistoryChanged(history), cx| {
@@ -531,6 +554,30 @@ impl Host {
         self.dialog = Some(dialog);
         self.dialog_open = true;
         cx.notify();
+    }
+
+    /// Moves the calendar by `by` months.
+    fn browse(&mut self, by: i32, cx: &mut Context<Self>) {
+        self.data.months = self.data.months.saturating_add(by);
+        cx.notify();
+    }
+
+    /// Copies a line of what was heard, and says so for a moment where its time was.
+    fn copy_heard(&mut self, at: usize, text: String, cx: &mut Context<Self>) {
+        if cx.global::<Ain>().services.clipboard.copy(text).is_ok() {
+            self.data.copied = Some((at, now_ms() + model::COPIED_FOR));
+            cx.notify();
+        }
+    }
+
+    /// Starts or stops listening; where the speech model is missing, goes to where it is set up.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        match self.data.hearing {
+            Hearing::NeedsModel => app::open_settings(cx, Some("widgets:transcript")),
+            _ => {
+                let _ = cx.global::<Ain>().services.transcript.control(ain_core::features::transcript::Command::Toggle);
+            }
+        }
     }
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
