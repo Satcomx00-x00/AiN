@@ -319,6 +319,7 @@ impl Host {
         let now = now_ms();
         self.data.now = now;
         self.data.stats = services.stats.latest();
+        services.volume.watch();
         let clips = services.clipboard.items();
         if clips.iter().map(|clip| clip.id).ne(self.data.clips.iter().map(|clip| clip.id)) {
             self.thumbs.follow(&clips);

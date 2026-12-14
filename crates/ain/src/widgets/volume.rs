@@ -418,6 +418,9 @@ impl Widget for VolumeView {
             self.drag = None;
         }
         self.meter(tick.visible && !self.picking, cx);
+        if tick.visible {
+            cx.global::<Ain>().services.volume.watch();
+        }
         // Pins can also change from Settings: redraw while on screen.
         if tick.visible {
             cx.notify();
