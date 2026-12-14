@@ -1,8 +1,11 @@
-//! The chat's conversations and its agent, on one sheet: the harnesses to choose between, a new chat,
-//! and the conversations kept on this computer, each to take up again where it was left (in its own
-//! harness, through the session the harness still has if it does, else a new one that is told what
-//! was said). The cockpit keeps them as they go (`cockpit::conversations`), and the last one comes
-//! back by itself when the app starts, when the agent fails or when its session idles away.
+//! The chat's agent and conversations: which agent is in use and the others to choose between (a
+//! dropdown under the badge in the header), and the conversations kept on this computer, each to be
+//! taken up again where it was left (in its own agent, through the session the harness still has if
+//! it does, else a new one that is told what was said). The cockpit keeps them as they go
+//! (`cockpit::conversations`), and the last one comes back by itself when the app starts, when the
+//! agent fails or when its session idles away. The list itself is the rail beside the chat
+//! (`rails.rs`), or, where the window has no room for a rail, a dropdown under the conversation's
+//! title.
 
 use ain_core::{
     features::cockpit::{Harness, conversations::Summary, harnesses},
@@ -10,30 +13,38 @@ use ain_core::{
 };
 use gpui_kit::{
     AnyElement, App, BorrowAppContext, ClipboardItem, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::{
     Host, model,
-    panels::{button, icon_button, reachable},
+    panels::{button, reachable},
 };
 use crate::{
     app::Ain,
     config::Settings,
-    ui::{Look, faded},
-    widgets::{clipboard::ago, cockpit::META},
+    ui::{self, Look, color, faded},
+    widgets::cockpit::META,
 };
 
-/// How often the list is read again while the sheet is up, in milliseconds.
+/// How often the list is read again while the chat is up, in milliseconds.
 const RELOAD_EVERY: u64 = 3_000;
-const ROW: f32 = 56.0;
-const TRASH: &str = r#"<path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8.5h5l.5-8.5"/>"#;
+const ROW: f32 = 40.0;
 const CHECK: &str = r#"<path d="M3.5 8.5l3 3 6-7"/>"#;
 
-/// The sheet and what it holds.
+/// The dropdown that is open under the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    /// The agents, to choose between.
+    Agents,
+    /// The conversations, where the window has no rail for them.
+    Conversations,
+}
+
+/// What the chat knows of the conversations and the agents.
+#[derive(Default)]
 pub struct Sessions {
-    /// The sheet is up in place of the conversation.
-    pub(super) sheet: bool,
+    menu: Option<Menu>,
     list: Vec<Summary>,
     harnesses: Vec<Harness>,
     /// When it was last read, in Unix milliseconds, and whether a reading is under way.
@@ -44,23 +55,6 @@ pub struct Sessions {
     /// The conversation whose forgetting waits for a second click: its harness and id.
     forgetting: Option<(String, String)>,
     copied: bool,
-    scroll: ScrollHandle,
-}
-
-impl Default for Sessions {
-    fn default() -> Self {
-        Self {
-            sheet: false,
-            list: Vec::new(),
-            harnesses: Vec::new(),
-            read_at: 0,
-            reading: false,
-            install: None,
-            forgetting: None,
-            copied: false,
-            scroll: ScrollHandle::new(),
-        }
-    }
 }
 
 impl Sessions {
@@ -72,6 +66,26 @@ impl Sessions {
     /// The harnesses, as last read.
     pub(super) fn harnesses(&self) -> &[Harness] {
         &self.harnesses
+    }
+
+    pub(super) fn menu(&self) -> Option<Menu> {
+        self.menu
+    }
+
+    /// Puts the dropdown away.
+    pub(super) fn close_menu(&mut self) {
+        self.menu = None;
+        self.install = None;
+        self.forgetting = None;
+    }
+
+    /// Whether `summary` is the conversation open, given the harness and id the cockpit holds.
+    pub(super) fn is_open(summary: &Summary, held: &(Option<String>, Option<String>)) -> bool {
+        held.0.as_deref() == Some(summary.harness.as_str()) && held.1.as_deref() == Some(summary.id.as_str())
+    }
+
+    pub(super) fn forgetting(&self, summary: &Summary) -> bool {
+        self.forgetting.as_ref() == Some(&(summary.harness.clone(), summary.id.clone()))
     }
 }
 
@@ -102,12 +116,12 @@ impl Host {
         .detach();
     }
 
-    /// The agent's button: the sheet of agents and conversations, or back to the conversation.
-    pub(super) fn toggle_sessions(&mut self, cx: &mut Context<Self>) {
-        let open = !self.chat.sessions.sheet;
-        self.chat.sessions.sheet = open;
-        self.chat.sessions.forgetting = None;
+    /// Opens the dropdown, or puts it away when it is the one that is open.
+    pub(super) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        let open = self.chat.sessions.menu != Some(menu);
+        self.chat.sessions.close_menu();
         if open {
+            self.chat.sessions.menu = Some(menu);
             self.chat.slash.sheet = false;
             self.reload_sessions(true, cx);
         }
@@ -115,9 +129,8 @@ impl Host {
     }
 
     /// Back to the conversation, the keyboard in its field.
-    fn leave_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat.sessions.sheet = false;
-        self.chat.sessions.forgetting = None;
+    fn leave_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.sessions.close_menu();
         self.chat.list.scroll_to_bottom();
         self.focus_chat(window, cx);
         cx.notify();
@@ -137,7 +150,7 @@ impl Host {
 
     /// Chooses another harness: a new chat with it. The conversation that was open is kept in the
     /// list. One that isn't installed says how to install it instead.
-    pub(super) fn switch_harness(&mut self, harness: &Harness, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_harness(&mut self, harness: &Harness, window: &mut Window, cx: &mut Context<Self>) {
         if !harness.installed {
             self.chat.sessions.install = Some(harness.id.clone());
             self.chat.sessions.copied = false;
@@ -147,7 +160,7 @@ impl Host {
         let id = harness.id.clone();
         // Saved as the user's choice, which the cockpit follows: another harness is another conversation.
         crate::app::save(cx, |settings| settings.set_option(META.id, "harness", serde_json::json!(id)));
-        self.leave_sessions(window, cx);
+        self.leave_menu(window, cx);
     }
 
     /// Starts afresh, in the harness in use.
@@ -155,7 +168,7 @@ impl Host {
         if let Err(e) = cx.global::<Ain>().services.cockpit.reset() {
             eprintln!("ain: overview: couldn't start a new chat: {e}");
         }
-        self.leave_sessions(window, cx);
+        self.leave_menu(window, cx);
     }
 
     /// Takes a kept conversation up again, in its own harness.
@@ -170,11 +183,11 @@ impl Host {
         let core = cx.global::<Ain>().services.core.clone();
         let saved = Settings::parse(&settings::current(&core));
         cx.update_global::<Ain, _>(|ain, _| ain.apply(saved));
-        self.leave_sessions(window, cx);
+        self.leave_menu(window, cx);
     }
 
     /// Forgets a conversation, on the second click; the one shown is closed with it.
-    fn forget_conversation(&mut self, summary: &Summary, cx: &mut Context<Self>) {
+    pub(super) fn forget_conversation(&mut self, summary: &Summary, cx: &mut Context<Self>) {
         let key = (summary.harness.clone(), summary.id.clone());
         if self.chat.sessions.forgetting.as_ref() != Some(&key) {
             self.chat.sessions.forgetting = Some(key);
@@ -202,44 +215,81 @@ impl Host {
         cx.notify();
     }
 
-    /// The sheet, in place of the conversation.
-    pub(super) fn sessions_view(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The dropdown open under the header, over a backdrop that puts it away when it is clicked.
+    pub(super) fn menu_layer(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.chat.sessions.menu?;
+        let body = match menu {
+            Menu::Agents => self.agents_menu(look, live, cx).into_any_element(),
+            Menu::Conversations => self.conversations_menu(look, live, cx).into_any_element(),
+        };
+        let backdrop = div().id("chat-menu-backdrop").absolute().inset_0().on_click(cx.listener(|host, _, _, cx| {
+            host.chat.sessions.close_menu();
+            cx.notify();
+        }));
+        let at = match menu {
+            // Under the badge, which sits left of the two buttons at the end of the header.
+            Menu::Agents => div().absolute().top(px(58.0)).right(px(100.0)),
+            Menu::Conversations => div().absolute().top(px(58.0)).left(px(16.0)),
+        };
+        Some(div().absolute().inset_0().child(backdrop).child(at.child(body)).into_any_element())
+    }
+
+    /// The dropdown's frame.
+    fn menu_frame(&self, id: &'static str, width: f32, look: &Look) -> Stateful<Div> {
+        div()
+            .id(id)
+            .occlude()
+            .w(px(width))
+            .max_h(px(480.0))
+            .flex()
+            .flex_col()
+            .p(px(6.0))
+            .rounded(px(14.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.16))
+            .bg(color(look.palette.bg))
+            .shadow_lg()
+            .overflow_y_scroll()
+            .role(Role::Menu)
+    }
+
+    /// The agents to choose between: the one in use is checked, one not installed says how to be.
+    fn agents_menu(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let busy = model::busy(&self.data.agent);
         let current = self.current_harness(cx);
-        let held = (self.data.agent.held.clone(), self.data.agent.held_id.clone());
         let harnesses = self.chat.sessions.harnesses.clone();
-        let list = self.chat.sessions.list.clone();
         let install = self.chat.sessions.install.clone().and_then(|id| harnesses.iter().find(|harness| harness.id == id).cloned());
-        let now = super::now_ms();
-
-        // The agents, as chips: the one in use is checked, one not installed says how to be.
-        let chips: Vec<AnyElement> = harnesses
+        let rows: Vec<AnyElement> = harnesses
             .iter()
             .enumerate()
             .map(|(at, harness)| {
                 let chosen = harness.id == current;
                 let picked = harness.clone();
-                let chip = div()
+                let row = div()
                     .id(("agent", at))
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
-                    .h(px(34.0))
-                    .px(px(14.0))
-                    .rounded_full()
+                    .gap(px(9.0))
+                    .h(px(ROW))
+                    .px(px(12.0))
+                    .rounded(px(9.0))
                     .border_2()
-                    .border_color(if chosen { look.accent } else { faded(look.palette.fg, 0.14) })
-                    .bg(if chosen { look.accent_soft } else { look.faint })
+                    .border_color(gpui_kit::transparent_black())
                     .text_size(px(13.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(!harness.installed, |chip| chip.text_color(look.muted))
-                    .when(busy, |chip| chip.opacity(0.5))
-                    .cursor_pointer()
+                    .when(chosen, |row| row.bg(look.accent_soft))
+                    .when(!harness.installed, |row| row.text_color(look.muted))
+                    .when(busy && !chosen, |row| row.opacity(0.5))
+                    .hover({
+                        let hover = look.track;
+                        move |row| row.bg(hover)
+                    })
                     .focus_visible({
                         let ring = look.fg;
                         move |style| style.border_color(ring)
                     })
-                    .role(Role::Button)
+                    .cursor_pointer()
+                    .role(Role::MenuItem)
                     .aria_label(SharedString::from(format!(
                         "{}{}",
                         harness.label,
@@ -251,20 +301,25 @@ impl Host {
                             ", not installed"
                         }
                     )))
-                    .when(!busy && !chosen, |chip| {
-                        chip.on_click(cx.listener(move |host, _, window, cx| host.switch_harness(&picked, window, cx)))
-                    })
-                    .child(div().size(px(7.0)).flex_none().rounded_full().bg(if harness.installed {
+                    .on_click(cx.listener(move |host, _, window, cx| {
+                        if picked.id == host.current_harness(cx) {
+                            host.chat.sessions.close_menu();
+                            cx.notify();
+                        } else if !model::busy(&host.data.agent) {
+                            host.switch_harness(&picked, window, cx);
+                        }
+                    }))
+                    .child(div().size(px(8.0)).flex_none().rounded_full().bg(if harness.installed {
                         look.ok
                     } else {
                         look.muted.opacity(0.5)
                     }))
-                    .child(SharedString::from(harness.label.clone()))
-                    .when(chosen, |chip| chip.child(crate::ui::icon(CHECK).size(px(13.0)).text_color(look.accent)));
-                reachable(chip, self.handles.get(&format!("agent:{}", harness.id), live && !busy && !chosen, cx)).into_any_element()
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(harness.label.clone())))
+                    .children(chosen.then(|| ui::icon(CHECK).size(px(14.0)).text_color(look.accent)))
+                    .children((!harness.installed).then(|| div().flex_none().text_size(px(11.0)).child("not installed")));
+                reachable(row, self.handles.get(&format!("agent:{}", harness.id), live && (!busy || chosen), cx)).into_any_element()
             })
             .collect();
-
         // How to install the one a click found missing.
         let how = install.map(|harness| {
             let (command, copied) = (harness.install.clone(), self.chat.sessions.copied);
@@ -272,19 +327,23 @@ impl Host {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .p(px(12.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(faded(look.palette.fg, 0.14))
+                .m(px(6.0))
+                .p(px(10.0))
+                .rounded(px(10.0))
                 .bg(look.faint)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("{} isn't installed", harness.label))))
                 .child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(8.0))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(format!("{} isn't installed", harness.label))),
+                )
+                .child(
+                    div()
+                        .p(px(8.0))
+                        .rounded(px(7.0))
                         .bg(look.track)
                         .font_family("Consolas")
-                        .text_size(px(12.5))
+                        .text_size(px(11.5))
                         .child(SharedString::from(harness.install.clone())),
                 )
                 .child(
@@ -304,162 +363,36 @@ impl Host {
                     ),
                 )
         });
-
-        let new_chat = button("chat-new-chat", "New chat", true, self.handles.get("chat-new-chat", live && !busy, cx), look)
-            .when(busy, |button| button.opacity(0.5))
-            .when(!busy, |button| button.on_click(cx.listener(|host, _, window, cx| host.new_chat(window, cx))));
-
-        let rows: Vec<AnyElement> = list
-            .iter()
-            .enumerate()
-            .map(|(at, summary)| {
-                let shown = held.0.as_deref() == Some(summary.harness.as_str()) && held.1.as_deref() == Some(summary.id.as_str());
-                let confirming = self.chat.sessions.forgetting.as_ref() == Some(&(summary.harness.clone(), summary.id.clone()));
-                let (opened, forgotten) = (summary.clone(), summary.clone());
-                let label = model::harness_name(&summary.harness);
-                let meta = format!(
-                    "{label} · {} message{} · {}",
-                    summary.messages,
-                    if summary.messages == 1 { "" } else { "s" },
-                    when(now, summary.updated)
-                );
-                let open = div()
-                    .id(("conversation", at))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(px(2.0))
-                    .pl(px(14.0))
-                    .cursor_pointer()
-                    .focus_visible({
-                        let ring = look.fg;
-                        move |style| style.border_color(ring)
-                    })
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("{}, {meta}", summary.title)))
-                    .when(!busy, |row| row.on_click(cx.listener(move |host, _, window, cx| host.open_conversation(&opened, window, cx))))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(SharedString::from(summary.title.clone())),
-                    )
-                    .child(div().truncate().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(meta)));
-                let open = reachable(open, self.handles.get(&format!("conversation:{at}"), live && !busy, cx));
-                let forget = if confirming {
-                    button(("forget", at), "Forget it?", false, self.handles.get(&format!("forget:{at}"), live, cx), look)
-                        .on_click(cx.listener(move |host, _, _, cx| host.forget_conversation(&forgotten, cx)))
-                        .into_any_element()
-                } else {
-                    icon_button(
-                        ("forget", at),
-                        TRASH,
-                        "Forget this conversation",
-                        32.0,
-                        true,
-                        self.handles.get(&format!("forget:{at}"), live, cx),
-                        look,
-                    )
-                    .on_click(cx.listener(move |host, _, _, cx| host.forget_conversation(&forgotten, cx)))
-                    .into_any_element()
-                };
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(ROW))
-                    .pr(px(8.0))
-                    .rounded(px(12.0))
-                    .when(shown, |row| row.bg(look.accent_soft))
-                    .hover({
-                        let hover = look.track;
-                        move |row| row.bg(hover)
-                    })
-                    .child(open)
-                    .children(shown.then(|| {
-                        div()
-                            .flex_none()
-                            .px(px(7.0))
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(look.accent.opacity(0.6))
-                            .text_size(px(10.0))
-                            .text_color(look.accent)
-                            .child("open")
-                    }))
-                    .child(forget)
-                    .into_any_element()
-            })
-            .collect();
-
-        div()
-            .id("chat-sessions")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .px(px(20.0))
-            .py(px(18.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.chat.sessions.scroll)
-            .role(Role::Group)
-            .aria_label("Agents and conversations")
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Agent"))
-                    .child(div().text_size(px(12.5)).text_color(look.muted).child(if busy {
-                        "Stop the agent to choose another one or another conversation."
-                    } else {
-                        "Choosing another starts a new chat with it. The conversation you leave is kept below."
-                    }))
-                    .child(div().flex().flex_wrap().gap(px(8.0)).children(chips))
-                    .children(how),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pb(px(4.0))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(format!("Conversations · {}", list.len()))),
-                            )
-                            .child(new_chat),
-                    )
-                    .children(if rows.is_empty() {
-                        vec![
-                            div()
-                                .px(px(4.0))
-                                .text_size(px(12.5))
-                                .text_color(look.muted)
-                                .child("None yet: what you ask is kept here, and comes back after a restart.")
-                                .into_any_element(),
-                        ]
-                    } else {
-                        rows
-                    }),
-            )
+        self.menu_frame("chat-agents-menu", 280.0, look)
+            .aria_label("Agent")
+            .child(div().px(px(12.0)).pt(px(6.0)).pb(px(4.0)).text_size(px(11.5)).text_color(look.muted).child(if busy {
+                "Stop the agent to choose another."
+            } else {
+                "A new chat starts with the one you choose."
+            }))
+            .children(rows)
+            .children(how)
     }
-}
 
-/// How long ago a conversation was last touched.
-fn when(now: u64, then: u64) -> String {
-    let since = ago(now.saturating_sub(then));
-    if since == "now" { "just now".into() } else { format!("{since} ago") }
+    /// The conversations, in a dropdown, where the window has no room for the rail.
+    fn conversations_menu(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let list = self.chat.sessions.list.clone();
+        let held = (self.data.agent.held.clone(), self.data.agent.held_id.clone());
+        let now = super::now_ms();
+        let rows: Vec<AnyElement> =
+            list.iter().enumerate().map(|(at, summary)| self.conversation_row(at, summary, &held, now, live, look, cx)).collect();
+        self.menu_frame("chat-conversations-menu", 360.0, look).aria_label("Conversations").children(if rows.is_empty() {
+            vec![
+                div()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .text_size(px(12.5))
+                    .text_color(look.muted)
+                    .child("None yet: what you ask is kept here.")
+                    .into_any_element(),
+            ]
+        } else {
+            rows
+        })
+    }
 }

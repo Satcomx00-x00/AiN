@@ -682,22 +682,28 @@ impl Host {
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
                     .child(div().line_clamp(1).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(line))),
             );
+        // With the chat on the screen, what there is to do is done there: the panel only says how things stand.
+        let chat = self.chat_visible;
         let action = match &self.data.agent.phase {
-            ain_core::features::cockpit::Phase::Asking { .. } => {
+            _ if chat => None,
+            ain_core::features::cockpit::Phase::Asking { .. } => Some({
                 button("agent-review", "Review the request", true, self.handles.get("agent-review", live, cx), look)
                     .on_click(cx.listener(|host, _, window, cx| host.review_request(window, cx)))
-            }
-            ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => {
+            }),
+            ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => Some({
                 button("agent-stop", "Stop", false, self.handles.get("agent-stop", live, cx), look).on_click(cx.listener(|_, _, _, cx| {
                     let _ = cx.global::<Ain>().services.cockpit.cancel();
                 }))
-            }
-            _ => button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
-                .aria_keyshortcuts("C")
-                .on_click(cx.listener(|host, _, window, cx| host.ask_agent(window, cx))),
+            }),
+            _ => Some(
+                button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
+                    .aria_keyshortcuts("C")
+                    .on_click(cx.listener(|host, _, window, cx| host.ask_agent(window, cx))),
+            ),
         };
-        let body = div().flex().flex_col().gap(px(12.0)).child(status).child(div().flex().child(action));
-        Body { height: 40.0 + 12.0 + BUTTON, state: None, content: body.into_any_element() }
+        let height = if action.is_some() { 40.0 + 12.0 + BUTTON } else { 40.0 };
+        let body = div().flex().flex_col().gap(px(12.0)).child(status).children(action.map(|action| div().flex().child(action)));
+        Body { height, state: None, content: body.into_any_element() }
     }
 
     fn timer(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {

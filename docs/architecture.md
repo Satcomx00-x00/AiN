@@ -206,10 +206,13 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
   saves the choice, which resets the cockpit (`Input::Reset`); opening a kept conversation saves its
   harness, then asks to show it (`Input::Open`), in that order; a change of policy or MCP list only
   restarts the process (`Input::Restart`) and keeps the conversation;
-- `rails.rs` draws the two rails beside the chat when `model::rail_width` finds 200 px or more on
-  each side (the conversations on the left, the agent on the right); they read what `sessions.rs`
-  and `slash.rs` already keep, and Alt+Up and Alt+Down step through the conversations from
-  anywhere in the overview;
+- `rails.rs` draws the rail of conversations on the chat's left, and the rows it shares with the
+  dropdown that replaces it where there is no room (`sessions.rs`); Alt+Up and Alt+Down step
+  through the conversations from anywhere in the overview. `model::chat_layout` places everything:
+  the chat is centred between the columns, as wide as 840 px, giving up width down to 600 px rather
+  than lose a rail of 220–280 px, and `chat_height` makes it a page of that width, centred in the
+  height it doesn't use. The agent is chosen in a dropdown under the header's badge, and the agent's
+  panel in the column offers nothing the chat already does;
 - `dialogs.rs` holds the dialogs that come over the chat: the history and the new timer are views
   that say how they ended (`Done`), and, where the chat has no room, the agent's request is drawn
   by `Host` from the cockpit's view.

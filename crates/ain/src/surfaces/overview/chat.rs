@@ -27,6 +27,7 @@ use super::{
     model::{self, Mood},
     motion::{self, Arrival},
     panels::{button, icon_button, reachable},
+    sessions::Menu,
 };
 use crate::{
     app::Ain,
@@ -37,7 +38,6 @@ use crate::{
 const SEND: &str = r#"<path d="M8 13V3M3.75 7.25 8 3l4.25 4.25"/>"#;
 const STOP: &str = r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/>"#;
 const MIC: &str = r#"<rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v2.25"/>"#;
-const SLASH: &str = r#"<path d="M10.25 2.5 5.75 13.5"/>"#;
 const EXTENSIONS: &str = r#"<path d="M6 3.75a1.5 1.5 0 0 1 3 0V5h2.5v2.5h1.25a1.5 1.5 0 0 1 0 3H11.5V13H9v-1.25a1.5 1.5 0 0 0-3 0V13H3.5v-2.5h1.25a1.5 1.5 0 0 0 0-3H3.5V5H6z"/>"#;
 const CHEVRON: &str = r#"<path d="M4 6.25l4 4 4-4"/>"#;
 const NEW: &str = r#"<path d="M8 3.25v9.5M3.25 8h9.5"/>"#;
@@ -52,9 +52,11 @@ const WARNING: &str = r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 1
 const COPIED_FOR: u64 = 1_500;
 /// The space under the chat for the hint bar, and the tallest it gets.
 const FOOT: f32 = 72.0;
-/// The room between a rail and the chat.
-const RAIL_GAP: f32 = 16.0;
-const TALLEST: f32 = 840.0;
+/// The header's height, and its buttons'.
+const HEADER: f32 = 64.0;
+const HEADER_BUTTON: f32 = 32.0;
+/// The room between the rail and the chat.
+const RAIL_GAP: f32 = 20.0;
 
 /// What a button copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,11 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// Whether it is in the tree, and not being hidden.
+    pub fn mounted_and_shown(&self, cx: &gpui_kit::App) -> bool {
+        self.mounted && model::is_shown(&super::hidden_panels(cx), model::CHAT_ID)
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Host>) -> Self {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Message your agent…"));
         // Enter sends, Shift+Enter starts a line: the field says which it was.
@@ -125,7 +132,7 @@ fn prose() -> Div {
 impl Host {
     /// Whether the window has room for the chat beside the columns.
     pub(super) fn chat_fits(&self, window: &Window) -> bool {
-        model::chat_width(f32::from(window.viewport_size().width), super::COLUMN, super::MARGIN).is_some()
+        model::chat_layout(f32::from(window.viewport_size().width), super::COLUMN, super::MARGIN).is_some()
     }
 
     /// Takes what the cockpit says now. A conversation read from its end follows what is new; one
@@ -247,11 +254,19 @@ impl Host {
         // Folding away, it can't be tabbed to.
         let live = live && self.chat_shown(cx);
         let viewport = window.viewport_size();
-        let width = model::chat_width(f32::from(viewport.width), super::COLUMN, super::MARGIN)?;
-        let height = (f32::from(viewport.height) - super::COLUMNS_TOP - FOOT).clamp(320.0, TALLEST);
+        let layout = model::chat_layout(f32::from(viewport.width), super::COLUMN, super::MARGIN)?;
+        let width = layout.chat;
+        // A page of the chat's width where the window is tall, centred in what it leaves; all the
+        // height it has where it is short.
+        let room = (f32::from(viewport.height) - super::COLUMNS_TOP - FOOT).max(0.0);
+        let (height, down) = model::chat_height(room, width);
+        let top = super::COLUMNS_TOP + down;
+        let rail = layout.rail;
+        let menu = self.menu_layer(look, live, cx);
         let card = div()
             .id("chat")
             .occlude()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -263,9 +278,10 @@ impl Host {
             .shadow_lg()
             .role(Role::Group)
             .aria_label("Agent chat")
-            .child(self.chat_header(look, live, cx))
+            .child(self.chat_header(look, live, rail.is_some(), cx))
             .child(self.chat_conversation(look, live, cx))
             .child(self.chat_composer(look, live, cx))
+            .children(menu)
             // The field and its list of commands have their own use for these keys: the card takes
             // them on their way down to the field, while the list is up.
             .capture_action(cx.listener(|host, _: &gpui_kit::component::input::MoveDown, _, cx| {
@@ -283,9 +299,12 @@ impl Host {
                     cx.stop_propagation();
                 }
             }))
-            // Escape puts the list away first, then gives the keyboard back to the overview.
+            // Escape puts the dropdown, then the list of commands, away, then gives the keyboard
+            // back to the overview.
             .capture_action(cx.listener(|host, _: &gpui_kit::component::input::Escape, window, cx| {
-                if host.chat_focused(window, cx) {
+                if host.close_menu_first(cx) {
+                    cx.stop_propagation();
+                } else if host.chat_focused(window, cx) {
                     cx.stop_propagation();
                     if !host.palette_dismiss(cx) {
                         window.focus(&host.focus, cx);
@@ -295,18 +314,25 @@ impl Host {
         let target = if self.chat_shown(cx) { arrival.target } else { 0.0 };
         let card = motion::present(card, "chat", target, arrival.config, (0.0, 14.0));
         let left = ((f32::from(viewport.width) - width) / 2.0).max(0.0);
-        // Beside it, where there is room: the conversations to move between, and the agent. In this
-        // order Tab goes through the first, then the chat, then the second.
-        let rails = model::rail_width(f32::from(viewport.width), super::COLUMN, super::MARGIN, width).map(|rail| {
-            let (one, two) = (self.rail_conversations(look, live, cx), self.rail_agent(look, live, cx));
-            let at = |x: f32| div().absolute().top(px(super::COLUMNS_TOP)).left(px(x)).w(px(rail)).h(px(height));
+        // Beside it, where there is room: the conversations to move between. In this order Tab goes
+        // through the rail, then the chat.
+        let rail = rail.map(|rail| {
+            let one = self.rail_conversations(look, live, cx);
             let one = motion::present(one, "rail-left", target, arrival.config, (-14.0, 14.0));
-            let two = motion::present(two, "rail-right", target, arrival.config, (14.0, 14.0));
-            (at(left - RAIL_GAP - rail).child(one).into_any_element(), at(left + width + RAIL_GAP).child(two).into_any_element())
+            div().absolute().top(px(top)).left(px(left - RAIL_GAP - rail)).w(px(rail)).h(px(height)).child(one).into_any_element()
         });
-        let card = div().absolute().top(px(super::COLUMNS_TOP)).left(px(left)).w(px(width)).h(px(height)).child(card).into_any_element();
-        let (before, after) = rails.unzip();
-        Some(div().absolute().inset_0().children(before).child(card).children(after).into_any_element())
+        let card = div().absolute().top(px(top)).left(px(left)).w(px(width)).h(px(height)).child(card).into_any_element();
+        Some(div().absolute().inset_0().children(rail).child(card).into_any_element())
+    }
+
+    /// Escape, while a dropdown is open: puts it away. False when none is.
+    fn close_menu_first(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.chat.sessions.menu().is_none() {
+            return false;
+        }
+        self.chat.sessions.close_menu();
+        cx.notify();
+        true
     }
 
     /// Which harness is in use, as a badge in the header: its name, whether it is installed, and a
@@ -322,8 +348,9 @@ impl Host {
             .flex_none()
             .items_center()
             .gap(px(7.0))
-            .h(px(30.0))
-            .px(px(11.0))
+            .h(px(HEADER_BUTTON))
+            .pl(px(12.0))
+            .pr(px(10.0))
             .rounded_full()
             .border_2()
             .border_color(if running { look.accent.opacity(0.55) } else { faded(look.palette.fg, 0.16) })
@@ -360,7 +387,8 @@ impl Host {
                     })
                     .build(),
             )
-            .on_click(cx.listener(|host, _, _, cx| host.toggle_sessions(cx)))
+            .aria_toggled(if self.chat.sessions.menu() == Some(Menu::Agents) { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+            .on_click(cx.listener(|host, _, _, cx| host.toggle_menu(Menu::Agents, cx)))
             .child(div().size(px(8.0)).flex_none().rounded_full().bg(if !installed {
                 look.warn
             } else if running {
@@ -368,12 +396,13 @@ impl Host {
             } else {
                 look.muted.opacity(0.7)
             }))
-            .child(SharedString::from(label));
+            .child(SharedString::from(label))
+            .child(ui::icon(CHEVRON).size(px(12.0)).text_color(look.muted));
         reachable(badge, self.handles.get("chat-harness", live, cx)).into_any_element()
     }
 
     /// Who it is, what it is doing, and the way to start over.
-    fn chat_header(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Div {
+    fn chat_header(&mut self, look: &Look, live: bool, rail: bool, cx: &mut Context<Self>) -> Div {
         let (_, line, mood) = model::agent_line(&self.data.agent);
         // The conversation's own name; which agent it is with is the badge's to say.
         let name = ain_core::features::cockpit::conversations::title_of(&self.data.agent.entries);
@@ -388,7 +417,7 @@ impl Host {
             "chat-extensions",
             EXTENSIONS,
             if sheet { "Back to the conversation" } else { "Commands, skills and MCP servers" },
-            32.0,
+            HEADER_BUTTON,
             !sheet,
             self.handles.get("chat-extensions", live, cx),
             look,
@@ -397,95 +426,95 @@ impl Host {
         .on_click(cx.listener(|host, _, _, cx| host.toggle_extensions(cx)));
         let badge = self.harness_badge(look, live, cx);
         let started = !self.data.agent.entries.is_empty() || self.data.agent.harness.is_some() || self.data.agent.held.is_some();
-        let new = icon_button("chat-new", NEW, "New chat", 32.0, true, self.handles.get("chat-new", live, cx), look)
+        let new = icon_button("chat-new", NEW, "New chat", HEADER_BUTTON, true, self.handles.get("chat-new", live, cx), look)
             .when(!started, |button| button.opacity(0.4))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                if started && let Err(e) = cx.global::<Ain>().services.cockpit.reset() {
-                    eprintln!("ain: overview: couldn't start a new chat: {e}");
+            .on_click(cx.listener(move |host, _, window, cx| {
+                if started {
+                    host.new_chat(window, cx);
                 }
             }));
+        // The conversation's title and what the agent is doing. With no rail beside the chat it is
+        // also the way to the other conversations.
+        let title = div()
+            .id("chat-title")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .h(px(HEADER_BUTTON + 8.0))
+            .px(px(6.0))
+            .rounded(px(12.0))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .child(
+                div()
+                    .size(px(HEADER_BUTTON + 2.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(look.accent_soft)
+                    .child(ui::icon(model::Panel::Agent.icon()).size(px(17.0)).text_color(look.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().truncate().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                            .children((!rail).then(|| ui::icon(CHEVRON).size(px(12.0)).text_color(look.muted))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(look.muted)
+                            .child(div().size(px(7.0)).flex_none().rounded_full().bg(tint))
+                            .child(div().truncate().child(SharedString::from(line))),
+                    ),
+            );
+        let title = if rail {
+            title.into_any_element()
+        } else {
+            let hover = look.faint;
+            let title = title
+                .cursor_pointer()
+                .hover(move |title| title.bg(hover))
+                .focus_visible({
+                    let ring = look.fg;
+                    move |style| style.border_color(ring)
+                })
+                .role(Role::Button)
+                .aria_label("Conversations")
+                .aria_toggled(if self.chat.sessions.menu() == Some(Menu::Conversations) {
+                    gpui_kit::Toggled::True
+                } else {
+                    gpui_kit::Toggled::False
+                })
+                .on_click(cx.listener(|host, _, _, cx| host.toggle_menu(Menu::Conversations, cx)));
+            reachable(title, self.handles.get("chat-title", live, cx)).into_any_element()
+        };
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(12.0))
-            .h(px(64.0))
-            .px(px(20.0))
+            .gap(px(8.0))
+            .h(px(HEADER))
+            .px(px(18.0))
             .border_b_1()
             .border_color(faded(look.palette.fg, 0.08))
-            .child(
-                // Whose chat it is, which is also the way to another agent or conversation.
-                reachable(
-                    div()
-                        .id("chat-agent")
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .h(px(48.0))
-                        .px(px(6.0))
-                        .rounded(px(12.0))
-                        .border_2()
-                        .border_color(gpui_kit::transparent_black())
-                        .cursor_pointer()
-                        .hover({
-                            let hover = look.faint;
-                            move |agent| agent.bg(hover)
-                        })
-                        .focus_visible({
-                            let ring = look.fg;
-                            move |style| style.border_color(ring)
-                        })
-                        .role(Role::Button)
-                        .aria_label("Agents and conversations")
-                        .aria_toggled(if self.chat.sessions.sheet { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
-                        .on_click(cx.listener(|host, _, _, cx| host.toggle_sessions(cx)))
-                        .child(
-                            div()
-                                .size(px(34.0))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .bg(look.accent_soft)
-                                .child(ui::icon(model::Panel::Agent.icon()).size(px(17.0)).text_color(look.accent)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(15.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(SharedString::from(name)),
-                                        )
-                                        .child(ui::icon(CHEVRON).size(px(12.0)).text_color(look.muted)),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(px(12.0))
-                                        .text_color(look.muted)
-                                        .child(div().size(px(7.0)).flex_none().rounded_full().bg(tint))
-                                        .child(div().truncate().child(SharedString::from(line))),
-                                ),
-                        ),
-                    self.handles.get("chat-agent", live, cx),
-                ),
-            )
+            .child(title)
             .child(badge)
             .child(extensions)
             .child(new)
@@ -493,9 +522,6 @@ impl Host {
 
     /// What was said, from the top: the empty chat offers a few things to ask.
     fn chat_conversation(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        if self.chat.sessions.sheet {
-            return self.sessions_view(look, live, cx);
-        }
         if self.chat.slash.sheet {
             return self.extensions_view(look, cx);
         }
@@ -805,9 +831,6 @@ impl Host {
                 eprintln!("ain: overview: couldn't talk to the agent: {e}");
             }
         }));
-        let slash = icon_button("chat-slash", SLASH, "Commands and skills", 34.0, true, self.handles.get("chat-slash", live, cx), look)
-            .aria_keyshortcuts("/")
-            .on_click(cx.listener(|host, _, window, cx| host.open_palette(window, cx)));
         let palette = self.palette_view(look, cx);
         let hint = self.command_hint(cx);
         let ready = typed && !busy;
@@ -899,7 +922,6 @@ impl Host {
                                 .aria_label("Message your agent"),
                         ),
                     )
-                    .child(slash)
                     .child(mic)
                     .child(send),
             )

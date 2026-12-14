@@ -239,29 +239,50 @@ pub fn agent_line(view: &View) -> (String, String, Mood) {
 }
 
 /// The widest the agent's chat gets, and the narrowest that is still worth showing.
-const CHAT_MOST: f32 = 760.0;
+const CHAT_MOST: f32 = 840.0;
 const CHAT_LEAST: f32 = 380.0;
+/// With a rail beside it, the narrowest it is still given: the rail is what gives way below it.
+const CHAT_WITH_RAIL: f32 = 600.0;
 /// The room kept between a column and the chat.
 const CHAT_GAP: f32 = 24.0;
+/// The widest the rail of conversations gets, the narrowest that is still worth showing, and the
+/// room kept between it and the chat.
+const RAIL_MOST: f32 = 280.0;
+const RAIL_LEAST: f32 = 220.0;
+const RAIL_GAP: f32 = 20.0;
+/// How tall the chat is for its width, when the window has the room: a page, not a strip.
+const TALL: f32 = 1.35;
 
-/// How wide the chat is in a window `viewport` wide, whose columns are `column` wide at `margin`
-/// from its edges; `None` where they leave too little room for it.
-pub fn chat_width(viewport: f32, column: f32, margin: f32) -> Option<f32> {
-    let room = viewport - 2.0 * (margin + column + CHAT_GAP);
-    (room >= CHAT_LEAST).then_some(room.min(CHAT_MOST))
+/// Where the chat and its rail go: how wide each is, and how tall the chat is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatLayout {
+    pub chat: f32,
+    /// The rail of conversations on its left, when the window has room for it.
+    pub rail: Option<f32>,
 }
 
-/// The widest a rail beside the chat gets, the narrowest that is still worth showing, and the room
-/// kept between it and the chat.
-const RAIL_MOST: f32 = 300.0;
-const RAIL_LEAST: f32 = 200.0;
-const RAIL_GAP: f32 = 16.0;
+/// The chat in a window `viewport` wide, whose columns are `column` wide at `margin` from its
+/// edges: centred between them, as wide as it can be up to `CHAT_MOST`, and with a rail on its left
+/// when what is left of the room beside it is enough (the chat gives up width, down to
+/// `CHAT_WITH_RAIL`, rather than lose the rail). `None` where the columns leave too little room.
+pub fn chat_layout(viewport: f32, column: f32, margin: f32) -> Option<ChatLayout> {
+    let room = viewport - 2.0 * (margin + column + CHAT_GAP);
+    if room < CHAT_LEAST {
+        return None;
+    }
+    let with_rail = room.min(CHAT_MOST).min(room - 2.0 * (RAIL_LEAST + RAIL_GAP));
+    if with_rail >= CHAT_WITH_RAIL {
+        let beside = (room - with_rail) / 2.0 - RAIL_GAP;
+        return Some(ChatLayout { chat: with_rail, rail: Some(beside.min(RAIL_MOST)) });
+    }
+    Some(ChatLayout { chat: room.min(CHAT_MOST), rail: None })
+}
 
-/// How wide each rail is on either side of a chat `chat` wide, in a window `viewport` wide whose
-/// columns are `column` wide at `margin` from its edges; `None` where there is no room for them.
-pub fn rail_width(viewport: f32, column: f32, margin: f32, chat: f32) -> Option<f32> {
-    let side = (viewport - 2.0 * (margin + column + CHAT_GAP) - chat) / 2.0 - RAIL_GAP;
-    (side >= RAIL_LEAST).then_some(side.min(RAIL_MOST))
+/// How tall the chat is in `room` px of height, for its `width`: the room it has, never more than a
+/// page of that width; and where it starts, centred in what it doesn't use.
+pub fn chat_height(room: f32, width: f32) -> (f32, f32) {
+    let height = room.min(width * TALL).max(320.0_f32.min(room));
+    (height, ((room - height) / 2.0).max(0.0))
 }
 
 /// Whether the agent is at work: nothing new is asked meanwhile.
@@ -482,22 +503,26 @@ mod tests {
     }
 
     #[test]
-    fn gives_the_chat_what_the_columns_leave_and_none_when_it_is_too_little() {
-        // A 1920 px wide screen: 24 + 312 + 24 each side leaves 1200, of which it takes at most 760.
-        assert_eq!(chat_width(1920.0, 312.0, 24.0), Some(760.0));
-        assert_eq!(chat_width(1440.0, 312.0, 24.0), Some(720.0));
-        assert_eq!(chat_width(1099.0, 312.0, 24.0), None);
-        assert_eq!(chat_width(1100.0, 312.0, 24.0), Some(380.0));
+    fn centres_the_chat_between_the_columns_with_a_rail_when_there_is_room() {
+        // 2576 px: the columns leave 1856, the chat takes 840 and the rail 280 of what is beside it.
+        assert_eq!(chat_layout(2576.0, 312.0, 24.0), Some(ChatLayout { chat: 840.0, rail: Some(280.0) }));
+        // 1920 px: 1200 left; the chat gives up width (720) rather than lose the rail (220).
+        assert_eq!(chat_layout(1920.0, 312.0, 24.0), Some(ChatLayout { chat: 720.0, rail: Some(220.0) }));
+        // Too narrow for a rail: the chat has the room, up to its widest.
+        assert_eq!(chat_layout(1700.0, 312.0, 24.0), Some(ChatLayout { chat: 840.0, rail: None }));
+        assert_eq!(chat_layout(1440.0, 312.0, 24.0), Some(ChatLayout { chat: 720.0, rail: None }));
+        assert_eq!(chat_layout(1099.0, 312.0, 24.0), None);
+        assert_eq!(chat_layout(1100.0, 312.0, 24.0).map(|layout| layout.chat), Some(380.0));
     }
 
     #[test]
-    fn gives_the_rails_what_is_left_beside_the_chat_when_it_is_enough() {
-        // 1920 px: the chat takes 760 of the 1200 the columns leave, and 204 is left on each side.
-        assert_eq!(rail_width(1920.0, 312.0, 24.0, 760.0), Some(204.0));
-        assert_eq!(rail_width(2576.0, 312.0, 24.0, 760.0), Some(300.0), "never wider than a rail needs");
-        assert_eq!(rail_width(1700.0, 312.0, 24.0, 760.0), None, "under 200 px, there is none");
-        // The chat itself needs less room than the chat with its rails.
-        assert!(chat_width(1700.0, 312.0, 24.0).is_some());
+    fn makes_the_chat_a_page_and_centres_it_in_what_it_does_not_use() {
+        // A tall window: a page of the chat's width, the rest split above and below.
+        let (height, top) = chat_height(1268.0, 840.0);
+        assert_eq!((height, top), (1134.0, 67.0));
+        // A short one: all of it, from the top.
+        assert_eq!(chat_height(900.0, 720.0), (900.0, 0.0));
+        assert_eq!(chat_height(200.0, 720.0), (200.0, 0.0), "never taller than the room, though it likes 320");
     }
 
     #[test]

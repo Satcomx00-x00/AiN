@@ -217,6 +217,8 @@ pub struct Host {
     mount_turn: [u64; Panel::ALL.len()],
     /// The agent's chat, in the middle.
     chat: chat::Chat,
+    /// Whether it is on the screen as of the last frame: what the agent's panel needn't offer again.
+    chat_visible: bool,
     /// Only a window that had the focus can lose it.
     was_active: bool,
 }
@@ -260,6 +262,7 @@ impl Host {
             mounted: Panel::ALL.map(|panel| model::shown(&hidden, panel)),
             mount_turn: [0; Panel::ALL.len()],
             chat: chat::Chat::new(window, cx),
+            chat_visible: false,
             was_active: false,
         };
         host.thumbs.follow(&host.data.clips);
@@ -644,6 +647,12 @@ impl Host {
         let plain = !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform;
         if keystroke.key == "escape" {
             cx.stop_propagation();
+            // A dropdown of the chat goes first.
+            if self.dialog.is_none() && self.chat.sessions.menu().is_some() {
+                self.chat.sessions.close_menu();
+                cx.notify();
+                return;
+            }
             match self.dialog {
                 None => self.leave(Then::Nothing, window, cx),
                 Some(Dialog::Permission) => self.close_dialog(window, cx),
@@ -723,6 +732,7 @@ impl Render for Host {
             );
 
         let bar = self.bar(&look, &hidden, live, motion::Arrival::at(stage, 1, closing), window, cx);
+        self.chat_visible = self.chat.mounted_and_shown(cx) && self.chat_fits(window);
         let left = self.column(Side::Left, &hidden, &look, live, stage, closing, window, cx);
         let chat = self.chat(&look, live, motion::Arrival::at(stage, motion::CHAT_TURN, closing), window, cx);
         let right = self.column(Side::Right, &hidden, &look, live, stage, closing, window, cx);
