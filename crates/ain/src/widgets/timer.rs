@@ -213,15 +213,20 @@ struct Shared(Entity<Clock>);
 
 impl Global for Shared {}
 
+/// The duration the option gives a countdown to begin with, in milliseconds.
+pub fn starting(cx: &App) -> u64 {
+    let minutes = cx.global::<Ain>().settings.number(META.id, "minutes", 5.0);
+    (if minutes.is_finite() { minutes.clamp(1.0, 180.0).round() as u64 } else { 5 }) * MIN
+}
+
 /// The app's countdown, made the first time it is asked for, ready to count the duration the
 /// widget's option gives.
 pub fn clock(cx: &mut App) -> Entity<Clock> {
     if let Some(shared) = cx.try_global::<Shared>() {
         return shared.0.clone();
     }
-    let minutes = cx.global::<Ain>().settings.number(META.id, "minutes", 5.0);
-    let minutes = if minutes.is_finite() { minutes.clamp(1.0, 180.0).round() as u64 } else { 5 };
-    let clock = cx.new(|_| Clock { state: State::Idle { duration: minutes * MIN } });
+    let duration = starting(cx);
+    let clock = cx.new(|_| Clock { state: State::Idle { duration } });
     cx.set_global(Shared(clock.clone()));
     crate::focus::follow(cx, &clock);
     clock

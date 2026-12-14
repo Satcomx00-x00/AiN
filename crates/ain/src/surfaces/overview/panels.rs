@@ -776,12 +776,11 @@ impl Host {
                 for_add.update(cx, |clock, cx| clock.set(timer::add(timer::settle(clock.state(), now), 5 * 60_000, now), cx));
             },
         ));
+        // Back to the duration a countdown begins with, whatever was added or asked for since.
         let reset = button("focus-reset", "Reset", false, self.handles.get("focus-reset", live, cx), look).flex_1().on_click(cx.listener(
             move |_, _, _, cx| {
-                for_reset.update(cx, |clock, cx| {
-                    let duration = clock.state().duration();
-                    clock.set(Countdown::Idle { duration }, cx);
-                });
+                let duration = timer::starting(cx);
+                for_reset.update(cx, |clock, cx| clock.set(Countdown::Idle { duration }, cx));
             },
         ));
         let buttons =
