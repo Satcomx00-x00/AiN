@@ -121,6 +121,8 @@ struct State {
     phase: Phase,
     transcript: Transcript,
     harness: Option<String>,
+    /// The harness the transcript's commands come from, kept after its session ends.
+    commands_harness: Option<String>,
     pending: HashMap<u32, oneshot::Sender<bool>>,
     next: u32,
     voice: Voice,
@@ -145,7 +147,14 @@ impl Shared {
 
     pub fn view(&self) -> View {
         let s = self.lock();
-        View { phase: s.phase.clone(), entries: s.transcript.entries().to_vec(), harness: s.harness.clone(), voice: s.voice.clone() }
+        View {
+            phase: s.phase.clone(),
+            entries: s.transcript.entries().to_vec(),
+            harness: s.harness.clone(),
+            voice: s.voice.clone(),
+            commands: s.transcript.commands().to_vec(),
+            commands_harness: s.commands_harness.clone(),
+        }
     }
 
     /// The session's phase.
@@ -202,6 +211,13 @@ impl StateRef<'_> {
     }
 
     pub fn harness(&mut self, harness: Option<String>) {
+        // The commands listed are one harness's: another one lists its own.
+        if let Some(next) = &harness
+            && self.0.commands_harness.as_ref() != Some(next)
+        {
+            self.0.transcript.forget_commands();
+            self.0.commands_harness = Some(next.clone());
+        }
         self.0.harness = harness;
     }
 

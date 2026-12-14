@@ -185,6 +185,16 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
   only when asked (<kbd>C</kbd>, a click, the agent panel's button), and the overview's letter keys
   are text while it does; Esc gives the keyboard back before it closes anything. Where the columns
   leave under 380 px (`model::chat_width`) there is no chat and the agent panel opens the popup;
+- `slash.rs` is the chat's commands and extensions sheet, and `ain-core`'s `cockpit/discover.rs`
+  what feeds them, in two ways that need no update when a harness changes. The running harness
+  lists its commands itself (ACP's `available_commands_update`: the whole list each time, skills and
+  MCP prompts among them): the transcript keeps the last list past the session, as `View::commands`,
+  and the chat offers it as it is. Before it has started, and for what only its files know, `discover`
+  reads the harness's own folders (commands, skills, plugins it has installed and enabled, MCP
+  servers in its config), each call afresh, from a table of where each harness keeps them. A command
+  is given by sending `/name args` as the prompt, which is all ACP asks. The chat reads the files
+  again every few seconds while it is up and when a slash is typed, off the main thread, and redraws
+  only when the result changed;
 - `dialogs.rs` holds the dialogs that come over the chat: the history and the new timer are views
   that say how they ended (`Done`), and, where the chat has no room, the agent's request is drawn
   by `Host` from the cockpit's view.

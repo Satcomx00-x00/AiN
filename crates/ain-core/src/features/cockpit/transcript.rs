@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use agent_client_protocol::v1::schema::{ContentBlock, PlanEntryStatus, SessionUpdate, ToolCallStatus, ToolKind};
 
-use super::model::{Entry, Step, ToolStatus};
+use super::model::{Entry, Slash, SlashKind, Step, ToolStatus};
 
 /// What is known of a tool call, for its permission request, which may name it only by id.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -24,6 +24,8 @@ impl Tool {
 #[derive(Debug, Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    /// The commands the harness last listed: they outlive the conversation.
+    commands: Vec<Slash>,
     /// Tool calls by id: where their entry is, and what they are.
     tools: HashMap<String, (usize, Tool)>,
 }
@@ -37,8 +39,18 @@ impl Transcript {
         self.tools.get(id).map(|(_, t)| t)
     }
 
+    /// Forgets the conversation; the commands the harness listed stay, for the next one.
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self { commands: std::mem::take(&mut self.commands), ..Self::default() };
+    }
+
+    pub fn commands(&self) -> &[Slash] {
+        &self.commands
+    }
+
+    /// Forgets the commands: another harness is about to list its own.
+    pub fn forget_commands(&mut self) {
+        self.commands.clear();
     }
 
     pub fn user(&mut self, text: &str) {
@@ -107,6 +119,11 @@ impl Transcript {
                 }
                 true
             }
+            SessionUpdate::AvailableCommandsUpdate(listed) => {
+                // The whole list, each time: what is missing from it is gone.
+                let next: Vec<Slash> = listed.available_commands.iter().map(slash_of).collect();
+                std::mem::replace(&mut self.commands, next) != self.commands
+            }
             _ => false,
         }
     }
@@ -116,6 +133,19 @@ impl Transcript {
         self.apply(&SessionUpdate::ToolCallUpdate(update.clone()));
         self.tool(&update.tool_call_id.to_string()).cloned().unwrap_or_default()
     }
+}
+
+/// How a command the harness lists reads: without the slash it may be given, and for an MCP
+/// server's prompt by its name.
+fn slash_of(command: &agent_client_protocol::v1::schema::AvailableCommand) -> Slash {
+    let name = command.name.trim().trim_start_matches('/').to_owned();
+    let kind = if name.starts_with("mcp__") { SlashKind::Mcp } else { SlashKind::Command };
+    let hint = command.input.as_ref().map(|input| match input {
+        agent_client_protocol::v1::schema::AvailableCommandInput::Unstructured(input) => input.hint.clone(),
+        // An input of a kind this version doesn't know: the command still takes something.
+        _ => "…".to_owned(),
+    });
+    Slash { name, description: command.description.trim().to_owned(), hint: hint.filter(|hint| !hint.is_empty()), kind, advertised: true }
 }
 
 fn status(s: ToolCallStatus) -> ToolStatus {
@@ -194,5 +224,50 @@ mod tests {
         assert!(!t.apply(&SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("hmm"))))));
         t.clear();
         assert!(t.entries().is_empty());
+    }
+
+    fn listed(names: &[&str]) -> SessionUpdate {
+        use agent_client_protocol::v1::schema::{AvailableCommand, AvailableCommandsUpdate};
+        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(
+            names.iter().map(|name| AvailableCommand::new(*name, format!("does {name}"))).collect::<Vec<_>>(),
+        ))
+    }
+
+    #[test]
+    fn keeps_the_commands_the_harness_lists_whole_each_time_and_past_the_conversation() {
+        let mut t = Transcript::default();
+        assert!(t.apply(&listed(&["/review", "init"])));
+        assert_eq!(
+            t.commands().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["review", "init"],
+            "the slash is not part of the name"
+        );
+        assert!(t.commands().iter().all(|c| c.advertised));
+        assert!(!t.apply(&listed(&["/review", "init"])), "the same list is nothing new");
+        // A skill installed: the list has it, and one that went is gone.
+        assert!(t.apply(&listed(&["review", "my-skill"])));
+        assert_eq!(t.commands().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["review", "my-skill"]);
+        t.user("hi");
+        t.clear();
+        assert!(t.entries().is_empty() && t.commands().len() == 2, "a new conversation starts with the commands known");
+        t.forget_commands();
+        assert!(t.commands().is_empty());
+    }
+
+    #[test]
+    fn says_what_a_command_takes_and_which_come_from_an_mcp_server() {
+        use agent_client_protocol::v1::schema::{
+            AvailableCommand, AvailableCommandInput, AvailableCommandsUpdate, UnstructuredCommandInput,
+        };
+        let with_hint = AvailableCommand::new("compact", "Shrinks the conversation")
+            .input(AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("[what to keep]")));
+        let mut t = Transcript::default();
+        t.apply(&SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+            with_hint,
+            AvailableCommand::new("mcp__github__create_issue", "Opens an issue"),
+        ])));
+        let (compact, mcp) = (&t.commands()[0], &t.commands()[1]);
+        assert_eq!((compact.hint.as_deref(), compact.kind), (Some("[what to keep]"), SlashKind::Command));
+        assert_eq!((mcp.hint.as_deref(), mcp.kind), (None, SlashKind::Mcp));
     }
 }

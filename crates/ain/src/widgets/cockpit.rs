@@ -873,7 +873,7 @@ mod tests {
     }
 
     fn view(phase: Phase, entries: Vec<Entry>, voice: Voice) -> View {
-        View { phase, entries, harness: Some("claude".into()), voice }
+        View { phase, entries, harness: Some("claude".into()), voice, ..View::default() }
     }
 
     fn alert(text: &'static str, wide: bool) -> Option<Glance> {

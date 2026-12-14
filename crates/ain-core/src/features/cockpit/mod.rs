@@ -8,6 +8,7 @@
 //! reset, or fails. Prompts are typed in the popup, or spoken while holding the talk shortcut
 //! (`listen`), which also answers a card with a spoken yes or no (`voice`).
 
+pub mod discover;
 mod harness;
 mod listen;
 #[cfg(test)]
@@ -36,7 +37,7 @@ pub use self::{
     harness::Harness,
     listen::Command,
     mcp::{secret_key, valid_name, valid_var},
-    model::{Ask, Confirm, Entry, Phase, Step, ToolStatus, View, Voice},
+    model::{Ask, Confirm, Entry, Phase, Slash, SlashKind, Step, ToolStatus, View, Voice},
     policy::KEYWORDS,
 };
 use self::{
@@ -151,6 +152,17 @@ impl Cockpit {
         crate::common::lock(&self.always).insert(entry.clone());
         settings::update(&self.core, |value| remember(value, &entry))?;
         self.send(Input::Answer { id, allow: true })
+    }
+
+    /// What the harness in use has on this computer, read from its own files (`discover`): the one
+    /// running, else the one the next prompt starts. It reads folders and settings, so call it off
+    /// the main thread; each call reads afresh, which is how a skill installed meanwhile shows.
+    pub fn discover(&self) -> discover::Discovery {
+        let id = self.shared.view().harness.unwrap_or_else(|| {
+            let options = Options::read(&settings::current(&self.core));
+            harness::chosen(options.harness.as_deref(), &detect()).id.to_owned()
+        });
+        discover::discover(&id, &discover::Env::system())
     }
 
     /// Forgets the conversation and stops the harness.
@@ -432,7 +444,9 @@ mod tests {
                 "phase": { "phase": "missing", "harness": "Codex", "install": "npm i" },
                 "entries": [],
                 "harness": null,
-                "voice": { "state": "off" }
+                "voice": { "state": "off" },
+                "commands": [],
+                "commandsHarness": null
             })
         );
     }

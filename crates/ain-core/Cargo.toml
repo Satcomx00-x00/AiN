@@ -23,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Launch at login, and removing the entry the app had under its old name (see renamed.rs).
 auto-launch = "0.6"
 dirs = "7"
+# The harnesses' own files: Codex's config and Gemini's commands are TOML.
+toml = "1"
 # Features' secrets (API keys, tokens), in the system's credential store rather than settings.json.
 keyring = { version = "3.6", features = ["windows-native", "sync-secret-service", "crypto-rust"] }
 xcap = "0.9.8"

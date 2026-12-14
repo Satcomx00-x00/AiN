@@ -37,6 +37,8 @@ use crate::{
 const SEND: &str = r#"<path d="M8 13V3M3.75 7.25 8 3l4.25 4.25"/>"#;
 const STOP: &str = r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/>"#;
 const MIC: &str = r#"<rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v2.25"/>"#;
+const SLASH: &str = r#"<path d="M10.25 2.5 5.75 13.5"/>"#;
+const EXTENSIONS: &str = r#"<path d="M6 3.75a1.5 1.5 0 0 1 3 0V5h2.5v2.5h1.25a1.5 1.5 0 0 1 0 3H11.5V13H9v-1.25a1.5 1.5 0 0 0-3 0V13H3.5v-2.5h1.25a1.5 1.5 0 0 0 0-3H3.5V5H6z"/>"#;
 const NEW: &str = r#"<path d="M8 3.25v9.5M3.25 8h9.5"/>"#;
 const COPY: &str = r#"<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 3.5A1.25 1.25 0 0 0 9.25 2h-5A1.25 1.25 0 0 0 3 3.25v5A1.25 1.25 0 0 0 4.25 9.5"/>"#;
 const CHECK: &str = r#"<path d="M3.5 8.5l3 3 6-7"/>"#;
@@ -61,7 +63,9 @@ enum Copied {
 /// The chat's own state: the field, where the conversation is read, and what was just copied. The
 /// conversation itself is the cockpit's, kept with the overview's data.
 pub struct Chat {
-    input: Entity<TextareaState>,
+    pub(super) input: Entity<TextareaState>,
+    /// The commands the field offers after a slash, and the sheet of extensions.
+    pub(super) slash: super::slash::Slashes,
     list: ScrollHandle,
     /// How much the conversation held when it was last followed.
     followed: (usize, usize),
@@ -78,16 +82,16 @@ impl Chat {
     pub fn new(window: &mut Window, cx: &mut Context<Host>) -> Self {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Message your agent…"));
         // Enter sends, Shift+Enter starts a line: the field says which it was.
-        let listening = cx.subscribe_in(&input, window, |host, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                host.send_typed(window, cx);
-            }
+        let listening = cx.subscribe_in(&input, window, |host, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { shift: false, .. } => host.send_typed(window, cx),
+            InputEvent::Change => host.typed_changed(cx),
+            _ => {}
         });
         let list = ScrollHandle::new();
         // It opens on the end of what was said.
         list.scroll_to_bottom();
         let mounted = model::is_shown(&super::hidden_panels(cx), model::CHAT_ID);
-        Self { input, list, followed: (0, 0), copied: None, mounted, turn: 0, _listening: listening }
+        Self { input, slash: Default::default(), list, followed: (0, 0), copied: None, mounted, turn: 0, _listening: listening }
     }
 
     /// Lets "Copied" go once it has been said for a while.
@@ -247,11 +251,30 @@ impl Host {
             .child(self.chat_header(look, live, cx))
             .child(self.chat_conversation(look, live, cx))
             .child(self.chat_composer(look, live, cx))
-            // The field has its own use for Escape: it gives the keyboard back to the overview first.
+            // The field and its list of commands have their own use for these keys: the card takes
+            // them on their way down to the field, while the list is up.
+            .capture_action(cx.listener(|host, _: &gpui_kit::component::input::MoveDown, _, cx| {
+                if host.palette_step(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|host, _: &gpui_kit::component::input::MoveUp, _, cx| {
+                if host.palette_step(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|host, _: &gpui_kit::component::input::Enter, window, cx| {
+                if host.palette_accept(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // Escape puts the list away first, then gives the keyboard back to the overview.
             .capture_action(cx.listener(|host, _: &gpui_kit::component::input::Escape, window, cx| {
                 if host.chat_focused(window, cx) {
                     cx.stop_propagation();
-                    window.focus(&host.focus, cx);
+                    if !host.palette_dismiss(cx) {
+                        window.focus(&host.focus, cx);
+                    }
                 }
             }));
         let target = if self.chat_shown(cx) { arrival.target } else { 0.0 };
@@ -269,6 +292,18 @@ impl Host {
             Mood::Asking => look.warn,
             Mood::Wrong => look.hot,
         };
+        let sheet = self.chat.slash.sheet;
+        let extensions = icon_button(
+            "chat-extensions",
+            EXTENSIONS,
+            if sheet { "Back to the conversation" } else { "Commands, skills and MCP servers" },
+            32.0,
+            !sheet,
+            self.handles.get("chat-extensions", live, cx),
+            look,
+        )
+        .aria_toggled(if sheet { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+        .on_click(cx.listener(|host, _, _, cx| host.toggle_extensions(cx)));
         let started = !self.data.agent.entries.is_empty() || self.data.agent.harness.is_some();
         let new = icon_button("chat-new", NEW, "New chat", 32.0, true, self.handles.get("chat-new", live, cx), look)
             .when(!started, |button| button.opacity(0.4))
@@ -315,11 +350,15 @@ impl Host {
                             .child(div().truncate().child(SharedString::from(line))),
                     ),
             )
+            .child(extensions)
             .child(new)
     }
 
     /// What was said, from the top: the empty chat offers a few things to ask.
     fn chat_conversation(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        if self.chat.slash.sheet {
+            return self.extensions_view(look, cx);
+        }
         let view = self.data.agent.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
         let empty = view.entries.is_empty() && matches!(view.phase, Phase::Idle);
@@ -625,6 +664,11 @@ impl Host {
                 eprintln!("ain: overview: couldn't talk to the agent: {e}");
             }
         }));
+        let slash = icon_button("chat-slash", SLASH, "Commands and skills", 34.0, true, self.handles.get("chat-slash", live, cx), look)
+            .aria_keyshortcuts("/")
+            .on_click(cx.listener(|host, _, window, cx| host.open_palette(window, cx)));
+        let palette = self.palette_view(look, cx);
+        let hint = self.command_hint(cx);
         let ready = typed && !busy;
         let accent = look.accent;
         let send = if busy {
@@ -689,6 +733,7 @@ impl Host {
             .pb(px(16.0))
             .border_t_1()
             .border_color(faded(look.palette.fg, 0.08))
+            .children(palette)
             .children(voice.map(|voice| div().px(px(4.0)).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(voice))))
             .child(
                 div()
@@ -713,14 +758,15 @@ impl Host {
                                 .aria_label("Message your agent"),
                         ),
                     )
+                    .child(slash)
                     .child(mic)
                     .child(send),
             )
-            .child(div().px(px(4.0)).text_size(px(11.5)).text_color(look.muted).child(if busy {
-                "Stop it to ask something else."
-            } else {
-                "Enter sends, Shift+Enter starts a line."
-            }))
+            .child(div().px(px(4.0)).text_size(px(11.5)).text_color(look.muted).truncate().child(SharedString::from(match hint {
+                Some(hint) => hint,
+                None if busy => "Stop it to ask something else.".to_string(),
+                None => "Enter sends, Shift+Enter starts a line, / lists commands and skills.".to_string(),
+            })))
     }
 }
 

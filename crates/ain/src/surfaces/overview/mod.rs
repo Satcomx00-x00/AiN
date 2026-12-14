@@ -10,6 +10,7 @@ mod dialogs;
 mod model;
 mod motion;
 mod panels;
+mod slash;
 
 use std::{
     sync::Arc,
@@ -319,6 +320,7 @@ impl Host {
         })
         .detach();
         window.focus(&host.focus, cx);
+        host.rescan(true, cx);
         host
     }
 
@@ -336,6 +338,10 @@ impl Host {
         }
         self.clock.update(cx, |clock, cx| clock.settle(now, cx));
         self.chat.tick(now);
+        // The harness's files again: a skill installed meanwhile shows with nothing restarted.
+        if self.chat_shown(cx) {
+            self.rescan(false, cx);
+        }
         cx.notify();
     }
 
