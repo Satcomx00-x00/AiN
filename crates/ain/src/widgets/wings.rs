@@ -17,13 +17,13 @@ pub const META: Meta = Meta {
         Field::new("feed", "Latest notifications", Kind::Toggle(true)).hint("On its right while it is open, with a button to clear them."),
         Field::new(
             "text",
-            "Text over the desktop",
+            "Card behind the wings",
             Kind::Choice {
                 default: "auto",
-                choices: &[("auto", "Follow the wallpaper"), ("veil", "White, over a soft veil"), ("none", "White, nothing behind")],
+                choices: &[("auto", "Dark, following the wallpaper"), ("veil", "Dark, always the same"), ("none", "None: white text on the desktop")],
             },
         )
-        .hint("Following the wallpaper, the text is white over a dark one and dark over a light one."),
+        .hint("A dark, see-through card behind each wing; following the wallpaper, it is lighter over a dark one and darker over a bright one."),
     ],
     ..Meta::new("wings", "Island wings", "A calendar and the latest notifications beside the open island.", ICON, |cx| mount(cx, |_| Wings))
 };
