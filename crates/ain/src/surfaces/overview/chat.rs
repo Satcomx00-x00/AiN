@@ -6,6 +6,8 @@
 //! conversation follows what is new while it is read from its end, and stays where it is read
 //! when it is not. It is the cockpit's own: the popup and the pill show the same one.
 
+use std::time::Duration;
+
 use ain_core::features::cockpit::{Ask, Command, Confirm, Entry, Phase, Step, ToolStatus, Voice};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -21,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::{
-    Host,
+    Host, Then,
     model::{self, Mood},
     motion::{self, Arrival},
     panels::{button, icon_button, reachable},
@@ -65,6 +67,10 @@ pub struct Chat {
     followed: (usize, usize),
     /// What was copied and when, in Unix milliseconds.
     copied: Option<(Copied, u64)>,
+    /// In the tree: hidden, it stays while it folds away, then goes, so the keyboard doesn't reach it.
+    mounted: bool,
+    /// Which showing or hiding was last, so a timer of an earlier one does nothing.
+    turn: u64,
     _listening: Subscription,
 }
 
@@ -80,7 +86,8 @@ impl Chat {
         let list = ScrollHandle::new();
         // It opens on the end of what was said.
         list.scroll_to_bottom();
-        Self { input, list, followed: (0, 0), copied: None, _listening: listening }
+        let mounted = model::is_shown(&super::hidden_panels(cx), model::CHAT_ID);
+        Self { input, list, followed: (0, 0), copied: None, mounted, turn: 0, _listening: listening }
     }
 
     /// Lets "Copied" go once it has been said for a while.
@@ -113,6 +120,63 @@ impl Host {
         if model::at_end(scrolled, most) {
             self.chat.list.scroll_to_bottom();
         }
+    }
+
+    /// Whether the chat is on show, as the settings say.
+    pub(super) fn chat_shown(&self, cx: &gpui_kit::App) -> bool {
+        model::is_shown(&super::hidden_panels(cx), model::CHAT_ID)
+    }
+
+    /// The bar's button: shows the chat and puts the keyboard in it, or hides it. Where the columns
+    /// leave no room for it, the agent's own window is what it opens.
+    pub(super) fn toggle_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_fits(window) {
+            return self.leave(Then::Ask, window, cx);
+        }
+        if self.chat_shown(cx) { self.set_chat_shown(false, window, cx) } else { self.open_chat(window, cx) }
+    }
+
+    /// Shows the chat if it was hidden, and puts the keyboard in its field.
+    pub(super) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_shown(cx) {
+            self.set_chat_shown(true, window, cx);
+        }
+        // A chat that was not in the tree yet gets its field a moment later, once it is.
+        cx.spawn_in(window, async move |host, cx| {
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            let _ = host.update_in(cx, |host, window, cx| host.focus_chat(window, cx));
+        })
+        .detach();
+    }
+
+    /// Shows or hides the chat, and keeps the choice: it glides in, or folds away and leaves the tree.
+    fn set_chat_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.turn += 1;
+        if shown {
+            self.chat.mounted = true;
+        } else {
+            let turn = self.chat.turn;
+            // The keyboard leaves the field with it.
+            window.focus(&self.focus, cx);
+            cx.spawn(async move |host, cx| {
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                let _ = host.update(cx, |host, cx| {
+                    if host.chat.turn == turn {
+                        host.chat.mounted = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        // Said outright rather than toggled: asking for what already is changes nothing.
+        let mut hidden = super::hidden_panels(cx);
+        hidden.retain(|id| id != model::CHAT_ID);
+        if !shown {
+            hidden.push(model::CHAT_ID.to_string());
+        }
+        crate::app::save(cx, |settings| settings.set_option(super::META.id, "hidden", serde_json::json!(hidden)));
+        cx.notify();
     }
 
     /// Puts the keyboard in the field.
@@ -158,6 +222,11 @@ impl Host {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.chat.mounted {
+            return None;
+        }
+        // Folding away, it can't be tabbed to.
+        let live = live && self.chat_shown(cx);
         let viewport = window.viewport_size();
         let width = model::chat_width(f32::from(viewport.width), super::COLUMN, super::MARGIN)?;
         let height = (f32::from(viewport.height) - super::COLUMNS_TOP - FOOT).clamp(320.0, TALLEST);
@@ -185,7 +254,8 @@ impl Host {
                     window.focus(&host.focus, cx);
                 }
             }));
-        let card = motion::present(card, "chat", arrival.target, arrival.config, (0.0, 14.0));
+        let target = if self.chat_shown(cx) { arrival.target } else { 0.0 };
+        let card = motion::present(card, "chat", target, arrival.config, (0.0, 14.0));
         let left = ((f32::from(viewport.width) - width) / 2.0).max(0.0);
         Some(div().absolute().top(px(super::COLUMNS_TOP)).left(px(left)).w(px(width)).h(px(height)).child(card).into_any_element())
     }

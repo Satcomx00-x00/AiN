@@ -521,7 +521,7 @@ impl Host {
     /// The "Ask the agent" button: the chat's field when there is room for the chat, else the agent's own window.
     fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat_fits(window) {
-            self.focus_chat(window, cx);
+            self.open_chat(window, cx);
         } else {
             self.leave(Then::Ask, window, cx);
         }
@@ -536,9 +536,22 @@ impl Host {
         if !self.chat_fits(window) {
             return self.open_permission(window, cx);
         }
-        if let Some(refuse) = self.handles.get("chat-refuse", true, cx) {
-            window.focus(&refuse, cx);
+        // Hidden, the chat comes first; its card is there a moment later.
+        let was_hidden = !self.chat_shown(cx);
+        if was_hidden {
+            self.open_chat(window, cx);
         }
+        cx.spawn_in(window, async move |host, cx| {
+            if was_hidden {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+            }
+            let _ = host.update_in(cx, |host, window, cx| {
+                if let Some(refuse) = host.handles.get("chat-refuse", true, cx) {
+                    window.focus(&refuse, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The agent's request, if one waits. Focus goes to its first button, the refusal.
@@ -606,7 +619,7 @@ impl Host {
                 match wanted {
                     Wanted::History => host.open_history(window, cx),
                     Wanted::Timer => host.open_timer(window, cx),
-                    Wanted::Chat => host.focus_chat(window, cx),
+                    Wanted::Chat => host.open_chat(window, cx),
                 }
             });
         })
@@ -685,7 +698,7 @@ impl Render for Host {
                 |veil, value| veil.opacity(motion::clamped(value)),
             );
 
-        let bar = self.bar(&look, &hidden, live, motion::Arrival::at(stage, 1, closing), cx);
+        let bar = self.bar(&look, &hidden, live, motion::Arrival::at(stage, 1, closing), window, cx);
         let left = self.column(Side::Left, &hidden, &look, live, stage, closing, window, cx);
         let chat = self.chat(&look, live, motion::Arrival::at(stage, motion::CHAT_TURN, closing), window, cx);
         let right = self.column(Side::Right, &hidden, &look, live, stage, closing, window, cx);

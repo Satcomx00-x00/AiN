@@ -80,19 +80,32 @@ impl Panel {
     }
 }
 
-/// Whether `panel` is on show, given the ids the settings say are hidden.
-pub fn shown(hidden: &[String], panel: Panel) -> bool {
-    !hidden.iter().any(|id| id == panel.id())
+/// What the settings keep to say the chat in the middle is hidden, as a panel's id says it.
+pub const CHAT_ID: &str = "chat";
+
+/// Whether what is called `id` is on show, given the ids the settings say are hidden.
+pub fn is_shown(hidden: &[String], id: &str) -> bool {
+    !hidden.iter().any(|hidden| hidden == id)
 }
 
-/// The hidden ids once `panel` is toggled: hidden if it was shown, shown if it was hidden. Ids
-/// this version doesn't know are kept, so a newer version's choices survive.
-pub fn toggled(hidden: &[String], panel: Panel) -> Vec<String> {
-    if shown(hidden, panel) {
-        hidden.iter().cloned().chain([panel.id().to_string()]).collect()
+/// The hidden ids once `id` is toggled: hidden if it was shown, shown if it was hidden. Ids this
+/// version doesn't know are kept, so a newer version's choices survive.
+pub fn toggled_id(hidden: &[String], id: &str) -> Vec<String> {
+    if is_shown(hidden, id) {
+        hidden.iter().cloned().chain([id.to_string()]).collect()
     } else {
-        hidden.iter().filter(|id| *id != panel.id()).cloned().collect()
+        hidden.iter().filter(|other| *other != id).cloned().collect()
     }
+}
+
+/// Whether `panel` is on show, given the ids the settings say are hidden.
+pub fn shown(hidden: &[String], panel: Panel) -> bool {
+    is_shown(hidden, panel.id())
+}
+
+/// The hidden ids once `panel` is toggled.
+pub fn toggled(hidden: &[String], panel: Panel) -> Vec<String> {
+    toggled_id(hidden, panel.id())
 }
 
 /// The panels of a column, shown or not, from the top down.
@@ -342,6 +355,17 @@ mod tests {
         assert_eq!(toggled(&hidden, Panel::Music), ids(&["machine", "from-a-newer-version", "music"]));
         assert_eq!(toggled(&hidden, Panel::Machine), ids(&["from-a-newer-version"]));
         assert_eq!(toggled(&toggled(&hidden, Panel::Timer), Panel::Timer), hidden);
+    }
+
+    #[test]
+    fn hides_and_shows_the_chat_with_the_same_list_as_the_panels() {
+        let hidden = ids(&["machine"]);
+        assert!(is_shown(&hidden, CHAT_ID));
+        let without = toggled_id(&hidden, CHAT_ID);
+        assert_eq!(without, ids(&["machine", "chat"]));
+        assert!(!is_shown(&without, CHAT_ID) && shown(&without, Panel::Music), "a panel's id is not the chat's");
+        assert_eq!(toggled_id(&without, CHAT_ID), hidden);
+        assert!(Panel::ALL.iter().all(|panel| panel.id() != CHAT_ID), "no panel takes the chat's id");
     }
 
     #[test]

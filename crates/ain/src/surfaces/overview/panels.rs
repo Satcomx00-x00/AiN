@@ -206,9 +206,32 @@ struct Body {
 
 impl Host {
     /// The bar: the time, a button for each panel to show or hide it, the search, and the way out.
-    pub(super) fn bar(&mut self, look: &Look, hidden: &[String], live: bool, arrival: Arrival, cx: &mut Context<Self>) -> Div {
+    pub(super) fn bar(
+        &mut self,
+        look: &Look,
+        hidden: &[String],
+        live: bool,
+        arrival: Arrival,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let at = local(self.data.now);
         let (locale, twelve) = (Locale::system(), cx.global::<Ain>().settings.text("clock", "format").unwrap_or("auto").to_string());
+        // The chat is the first of them: shown or hidden like a panel, and where it has no room, the agent's window.
+        let chat_shown = model::is_shown(hidden, model::CHAT_ID) && self.chat_fits(window);
+        let chat = icon_button(
+            "show:chat",
+            Panel::Agent.icon(),
+            if chat_shown { "Hide the agent chat" } else { "Open the agent chat" },
+            BUTTON,
+            true,
+            self.handles.get("show:chat", live, cx),
+            look,
+        )
+        .aria_keyshortcuts("C")
+        .when(chat_shown, |button| button.bg(look.track))
+        .aria_toggled(if chat_shown { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+        .on_click(cx.listener(|host, _, window, cx| host.toggle_chat(window, cx)));
         let toggles: Vec<_> = Panel::ALL
             .into_iter()
             .map(|panel| {
@@ -270,6 +293,7 @@ impl Host {
             .aria_label("Overview")
             .child(clock(&at, locale, &twelve, look))
             .child(divider(look))
+            .child(chat)
             .children(toggles)
             .child(divider(look))
             .child(search)
