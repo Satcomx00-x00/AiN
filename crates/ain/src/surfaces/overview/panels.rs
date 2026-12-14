@@ -661,7 +661,7 @@ impl Host {
         let action = match &self.data.agent.phase {
             ain_core::features::cockpit::Phase::Asking { .. } => {
                 button("agent-review", "Review the request", true, self.handles.get("agent-review", live, cx), look)
-                    .on_click(cx.listener(|host, _, window, cx| host.open_permission(window, cx)))
+                    .on_click(cx.listener(|host, _, window, cx| host.review_request(window, cx)))
             }
             ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => {
                 button("agent-stop", "Stop", false, self.handles.get("agent-stop", live, cx), look).on_click(cx.listener(|_, _, _, cx| {
@@ -669,7 +669,8 @@ impl Host {
                 }))
             }
             _ => button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
-                .on_click(cx.listener(|host, _, window, cx| host.leave(Then::Ask, window, cx))),
+                .aria_keyshortcuts("C")
+                .on_click(cx.listener(|host, _, window, cx| host.ask_agent(window, cx))),
         };
         let body = div().flex().flex_col().gap(px(12.0)).child(status).child(div().flex().child(action));
         Body { height: 40.0 + 12.0 + BUTTON, state: None, content: body.into_any_element() }
@@ -812,6 +813,7 @@ impl Host {
             .bg(color(look.palette.bg))
             .child(item(vec!["Tab".into()], "next control"))
             .child(item(vec!["/".into()], "search"))
+            .child(item(vec!["C".into()], "chat"))
             .child(item(vec!["Esc".into()], "back"))
             .children(own.map(|own| item(own, "close")));
         let keys = motion::present(keys, "hint", arrival.target, arrival.config, (0.0, 10.0));

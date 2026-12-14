@@ -2,7 +2,7 @@
 //! which side each sits on, how tall each is, and the words and numbers they say. Kept pure so it
 //! can be tested as it is.
 
-use ain_core::features::cockpit::{Phase, View};
+use ain_core::features::cockpit::{Entry, Phase, View};
 
 /// A panel of the overview. Each one answers to a widget of the island, and shows what that
 /// widget knows, in a form that fits a column.
@@ -224,6 +224,63 @@ pub fn agent_line(view: &View) -> (String, String, Mood) {
     }
 }
 
+/// The widest the agent's chat gets, and the narrowest that is still worth showing.
+const CHAT_MOST: f32 = 760.0;
+const CHAT_LEAST: f32 = 380.0;
+/// The room kept between a column and the chat.
+const CHAT_GAP: f32 = 24.0;
+
+/// How wide the chat is in a window `viewport` wide, whose columns are `column` wide at `margin`
+/// from its edges; `None` where they leave too little room for it.
+pub fn chat_width(viewport: f32, column: f32, margin: f32) -> Option<f32> {
+    let room = viewport - 2.0 * (margin + column + CHAT_GAP);
+    (room >= CHAT_LEAST).then_some(room.min(CHAT_MOST))
+}
+
+/// Whether the agent is at work: nothing new is asked meanwhile.
+pub fn busy(view: &View) -> bool {
+    matches!(view.phase, Phase::Starting | Phase::Thinking | Phase::Asking { .. })
+}
+
+/// What sending `typed` asks of the agent: the text without the space around it. Nothing when
+/// there is none, or while the agent works.
+pub fn to_send(typed: &str, view: &View) -> Option<String> {
+    let text = typed.trim();
+    (!text.is_empty() && !busy(view)).then(|| text.to_string())
+}
+
+/// The last thing the user asked, which "Try again" asks once more.
+pub fn last_prompt(view: &View) -> Option<&str> {
+    view.entries.iter().rev().find_map(|entry| match entry {
+        Entry::User { text } => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// What the empty chat offers to ask.
+pub const SUGGESTIONS: [&str; 3] = ["What can you do here?", "What is in your working folder?", "Draft a short to-do list for today"];
+
+/// Whether a transcript `scrolled` px down, of `most` it can, is at its end (a little short of it
+/// counts): what is new then keeps it there, and what is read higher up is left be.
+pub fn at_end(scrolled: f32, most: f32) -> bool {
+    most - scrolled <= 24.0
+}
+
+/// A signature of what the transcript says: how many entries, and how much text they hold in all.
+/// It changes when an entry is added or one grows as the agent writes it.
+pub fn transcript_size(view: &View) -> (usize, usize) {
+    let text = view
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::User { text } | Entry::Agent { text } => text.len(),
+            Entry::Tool { title, status, .. } => title.len() + *status as usize,
+            Entry::Plan { steps } => steps.iter().map(|step| step.text.len() + usize::from(step.done)).sum(),
+        })
+        .sum();
+    (view.entries.len(), text)
+}
+
 /// How a timer or a deadline reads: "42 s" under a minute, "3:12" over.
 pub fn countdown(seconds: u64) -> String {
     if seconds < 60 { format!("{seconds} s") } else { format!("{}:{:02}", seconds / 60, seconds % 60) }
@@ -384,5 +441,56 @@ mod tests {
         for typed in ["", "abc", "0", "1441", "-5", "5 s", "1h x", "h30", "1h30x", "."] {
             assert_eq!(minutes_in(typed), None, "{typed:?}");
         }
+    }
+
+    #[test]
+    fn gives_the_chat_what_the_columns_leave_and_none_when_it_is_too_little() {
+        // A 1920 px wide screen: 24 + 312 + 24 each side leaves 1200, of which it takes at most 760.
+        assert_eq!(chat_width(1920.0, 312.0, 24.0), Some(760.0));
+        assert_eq!(chat_width(1440.0, 312.0, 24.0), Some(720.0));
+        assert_eq!(chat_width(1099.0, 312.0, 24.0), None);
+        assert_eq!(chat_width(1100.0, 312.0, 24.0), Some(380.0));
+    }
+
+    #[test]
+    fn sends_what_was_typed_trimmed_and_never_while_the_agent_works() {
+        let view = |phase| View { phase, ..View::default() };
+        assert_eq!(to_send("  list the files \n", &view(Phase::Idle)), Some("list the files".into()));
+        assert_eq!(to_send(" \n ", &view(Phase::Idle)), None);
+        assert_eq!(to_send("more", &view(Phase::Thinking)), None);
+        assert_eq!(
+            to_send("more", &view(Phase::Failed { message: "no network".into() })),
+            Some("more".into()),
+            "a failure can be tried again"
+        );
+    }
+
+    #[test]
+    fn remembers_the_last_thing_asked_to_ask_it_again() {
+        let mut view = View::default();
+        assert_eq!(last_prompt(&view), None);
+        view.entries = vec![
+            Entry::User { text: "first".into() },
+            Entry::Agent { text: "done".into() },
+            Entry::User { text: "second".into() },
+            Entry::Agent { text: "partly".into() },
+        ];
+        assert_eq!(last_prompt(&view), Some("second"));
+    }
+
+    #[test]
+    fn follows_a_transcript_only_from_its_end() {
+        assert!(at_end(0.0, 0.0) && at_end(500.0, 510.0) && at_end(500.0, 524.0));
+        assert!(!at_end(100.0, 500.0));
+    }
+
+    #[test]
+    fn notices_an_entry_added_or_growing() {
+        let mut view = View { entries: vec![Entry::Agent { text: "he".into() }], ..View::default() };
+        let before = transcript_size(&view);
+        view.entries = vec![Entry::Agent { text: "hello".into() }];
+        assert_ne!(transcript_size(&view), before, "the agent wrote more");
+        view.entries.push(Entry::User { text: "ok".into() });
+        assert_eq!(transcript_size(&view).0, 2);
     }
 }

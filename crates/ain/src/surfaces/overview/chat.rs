@@ -1,0 +1,752 @@
+//! The agent's chat, in the middle of the overview: the conversation with the harness the cockpit
+//! drives, whole. What the user asked sits on the right, what the agent answers on the left (as
+//! Markdown, which can be selected), each tool call and the plan on a line of its own, and a
+//! request for a yes as a card in the conversation, answered with the keyboard or the pointer.
+//! The field under it grows with what is typed; Enter sends and Shift+Enter starts a line. The
+//! conversation follows what is new while it is read from its end, and stays where it is read
+//! when it is not. It is the cockpit's own: the popup and the pill show the same one.
+
+use ain_core::features::cockpit::{Ask, Command, Confirm, Entry, Phase, Step, ToolStatus, Voice};
+use gpui_kit::{
+    AnyElement, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Role, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    component::{
+        input::{InputEvent, Textarea, TextareaState},
+        shimmer::ShimmerText,
+        text::TextView,
+    },
+    div,
+    prelude::FluentBuilder,
+    px, relative,
+};
+
+use super::{
+    Host,
+    model::{self, Mood},
+    motion::{self, Arrival},
+    panels::{button, icon_button, reachable},
+};
+use crate::{
+    app::Ain,
+    ui::{self, Look, color, faded},
+    widgets::cockpit::{self, KEYS, kind_line, status_text},
+};
+
+const SEND: &str = r#"<path d="M8 13V3M3.75 7.25 8 3l4.25 4.25"/>"#;
+const STOP: &str = r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/>"#;
+const MIC: &str = r#"<rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v2.25"/>"#;
+const NEW: &str = r#"<path d="M8 3.25v9.5M3.25 8h9.5"/>"#;
+const COPY: &str = r#"<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 3.5A1.25 1.25 0 0 0 9.25 2h-5A1.25 1.25 0 0 0 3 3.25v5A1.25 1.25 0 0 0 4.25 9.5"/>"#;
+const CHECK: &str = r#"<path d="M3.5 8.5l3 3 6-7"/>"#;
+const CROSS: &str = r#"<path d="M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5"/>"#;
+const RING: &str = r#"<circle cx="8" cy="8" r="4.5"/>"#;
+const ARC: &str = r#"<path d="M13.5 8A5.5 5.5 0 1 1 8 2.5"/>"#;
+const WARNING: &str = r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 11.25v.01"/>"#;
+
+/// How long "Copied" stays on a button that copied.
+const COPIED_FOR: u64 = 1_500;
+/// The space under the chat for the hint bar, and the tallest it gets.
+const FOOT: f32 = 72.0;
+const TALLEST: f32 = 840.0;
+
+/// What a button copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Copied {
+    Reply(usize),
+    Command,
+}
+
+/// The chat's own state: the field, where the conversation is read, and what was just copied. The
+/// conversation itself is the cockpit's, kept with the overview's data.
+pub struct Chat {
+    input: Entity<TextareaState>,
+    list: ScrollHandle,
+    /// How much the conversation held when it was last followed.
+    followed: (usize, usize),
+    /// What was copied and when, in Unix milliseconds.
+    copied: Option<(Copied, u64)>,
+    _listening: Subscription,
+}
+
+impl Chat {
+    pub fn new(window: &mut Window, cx: &mut Context<Host>) -> Self {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Message your agent…"));
+        // Enter sends, Shift+Enter starts a line: the field says which it was.
+        let listening = cx.subscribe_in(&input, window, |host, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                host.send_typed(window, cx);
+            }
+        });
+        let list = ScrollHandle::new();
+        // It opens on the end of what was said.
+        list.scroll_to_bottom();
+        Self { input, list, followed: (0, 0), copied: None, _listening: listening }
+    }
+
+    /// Lets "Copied" go once it has been said for a while.
+    pub fn tick(&mut self, now: u64) {
+        if self.copied.is_some_and(|(_, at)| now.saturating_sub(at) > COPIED_FOR) {
+            self.copied = None;
+        }
+    }
+}
+
+/// Where the text goes, as the chat's own writing: one size, one rhythm.
+fn prose() -> Div {
+    div().text_size(px(14.0)).line_height(px(21.0))
+}
+
+impl Host {
+    /// Whether the window has room for the chat beside the columns.
+    pub(super) fn chat_fits(&self, window: &Window) -> bool {
+        model::chat_width(f32::from(window.viewport_size().width), super::COLUMN, super::MARGIN).is_some()
+    }
+
+    /// Takes what the cockpit says now. A conversation read from its end follows what is new; one
+    /// read higher up stays where it is.
+    pub(super) fn chat_follow(&mut self, next: &ain_core::features::cockpit::View) {
+        let size = model::transcript_size(next);
+        if std::mem::replace(&mut self.chat.followed, size) == size {
+            return;
+        }
+        let (scrolled, most) = (-f32::from(self.chat.list.offset().y), f32::from(self.chat.list.max_offset().y));
+        if model::at_end(scrolled, most) {
+            self.chat.list.scroll_to_bottom();
+        }
+    }
+
+    /// Puts the keyboard in the field.
+    pub(super) fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Whether the field has the keyboard: the keys that mean something to the overview are text then.
+    pub(super) fn chat_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.chat.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Sends what is typed and empties the field.
+    fn send_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.chat.input.read(cx).value();
+        let Some(text) = model::to_send(&typed, &self.data.agent) else { return };
+        self.chat.input.update(cx, |input, cx| input.set_value("", window, cx));
+        self.ask(&text, cx);
+    }
+
+    /// Asks the agent something: what was asked is the first thing to see of it.
+    fn ask(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.chat.list.scroll_to_bottom();
+        if let Err(e) = cx.global::<Ain>().services.cockpit.ask(text) {
+            eprintln!("ain: overview: couldn't ask the agent: {e}");
+        }
+    }
+
+    /// Copies `text` for the clipboard, and says so on the button that did it.
+    fn copy(&mut self, text: String, what: Copied, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.chat.copied = Some((what, self.data.now));
+        cx.notify();
+    }
+
+    /// The chat, in the middle: its header, the conversation, and the field to write in. `None`
+    /// where the columns leave no room for it.
+    pub(super) fn chat(
+        &mut self,
+        look: &Look,
+        live: bool,
+        arrival: Arrival,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let viewport = window.viewport_size();
+        let width = model::chat_width(f32::from(viewport.width), super::COLUMN, super::MARGIN)?;
+        let height = (f32::from(viewport.height) - super::COLUMNS_TOP - FOOT).clamp(320.0, TALLEST);
+        let card = div()
+            .id("chat")
+            .occlude()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(16.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.12))
+            .bg(color(look.palette.bg))
+            .shadow_lg()
+            .role(Role::Group)
+            .aria_label("Agent chat")
+            .child(self.chat_header(look, live, cx))
+            .child(self.chat_conversation(look, live, cx))
+            .child(self.chat_composer(look, live, cx))
+            // The field has its own use for Escape: it gives the keyboard back to the overview first.
+            .capture_action(cx.listener(|host, _: &gpui_kit::component::input::Escape, window, cx| {
+                if host.chat_focused(window, cx) {
+                    cx.stop_propagation();
+                    window.focus(&host.focus, cx);
+                }
+            }));
+        let card = motion::present(card, "chat", arrival.target, arrival.config, (0.0, 14.0));
+        let left = ((f32::from(viewport.width) - width) / 2.0).max(0.0);
+        Some(div().absolute().top(px(super::COLUMNS_TOP)).left(px(left)).w(px(width)).h(px(height)).child(card).into_any_element())
+    }
+
+    /// Who it is, what it is doing, and the way to start over.
+    fn chat_header(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Div {
+        let (name, line, mood) = model::agent_line(&self.data.agent);
+        let tint = match mood {
+            Mood::Quiet => look.muted,
+            Mood::Working => look.accent,
+            Mood::Asking => look.warn,
+            Mood::Wrong => look.hot,
+        };
+        let started = !self.data.agent.entries.is_empty() || self.data.agent.harness.is_some();
+        let new = icon_button("chat-new", NEW, "New chat", 32.0, true, self.handles.get("chat-new", live, cx), look)
+            .when(!started, |button| button.opacity(0.4))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                if started && let Err(e) = cx.global::<Ain>().services.cockpit.reset() {
+                    eprintln!("ain: overview: couldn't start a new chat: {e}");
+                }
+            }));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.0))
+            .h(px(64.0))
+            .px(px(20.0))
+            .border_b_1()
+            .border_color(faded(look.palette.fg, 0.08))
+            .child(
+                div()
+                    .size(px(34.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(look.accent_soft)
+                    .child(ui::icon(model::Panel::Agent.icon()).size(px(17.0)).text_color(look.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(12.0))
+                            .text_color(look.muted)
+                            .child(div().size(px(7.0)).flex_none().rounded_full().bg(tint))
+                            .child(div().truncate().child(SharedString::from(line))),
+                    ),
+            )
+            .child(new)
+    }
+
+    /// What was said, from the top: the empty chat offers a few things to ask.
+    fn chat_conversation(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let view = self.data.agent.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let empty = view.entries.is_empty() && matches!(view.phase, Phase::Idle);
+        if empty {
+            rows.push(self.chat_empty(look, live, cx));
+        }
+        for (at, entry) in view.entries.iter().enumerate() {
+            rows.push(match entry {
+                Entry::User { text } => user_message(text, look).into_any_element(),
+                Entry::Agent { text } => self.agent_message(at, text, look, live, cx).into_any_element(),
+                Entry::Tool { title, status, .. } => tool_call(title, *status, look).into_any_element(),
+                Entry::Plan { steps } => plan(steps, look).into_any_element(),
+            });
+        }
+        match &view.phase {
+            Phase::Starting => rows.push(working(format!("Starting {}…", model::agent_line(&view).0), look).into_any_element()),
+            Phase::Thinking => rows.push(working("Working on it…".into(), look).into_any_element()),
+            Phase::Asking { ask } => rows.push(self.chat_ask(ask, look, live, cx).into_any_element()),
+            Phase::Missing { harness, install } => rows.push(self.chat_missing(harness, install, look, live, cx).into_any_element()),
+            Phase::Failed { message } => rows.push(self.chat_failed(message, look, live, cx).into_any_element()),
+            Phase::Idle => {}
+        }
+        div()
+            .id("chat-conversation")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .px(px(20.0))
+            .py(px(18.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.chat.list)
+            .role(Role::Log)
+            .aria_label("Conversation")
+            .children(rows)
+    }
+
+    /// The chat before anything was said: what it is for, and a few things to start with.
+    fn chat_empty(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let suggestions = model::SUGGESTIONS.into_iter().enumerate().map(|(at, text)| {
+            let focus = self.handles.get(&format!("chat-suggest:{at}"), live, cx);
+            let chip = div()
+                .id(("chat-suggest", at))
+                .px(px(14.0))
+                .py(px(9.0))
+                .rounded_full()
+                .border_1()
+                .border_color(faded(look.palette.fg, 0.14))
+                .bg(look.faint)
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .hover({
+                    let hover = look.track;
+                    move |chip| chip.bg(hover)
+                })
+                .focus_visible({
+                    let ring = look.fg;
+                    move |style| style.border_color(ring)
+                })
+                .role(Role::Button)
+                .aria_label(text)
+                .on_click(cx.listener(move |host, _, _, cx| host.ask(text, cx)))
+                .child(text);
+            reachable(chip, focus)
+        });
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0))
+            .py(px(24.0))
+            .child(
+                div()
+                    .size(px(52.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(look.accent_soft)
+                    .child(ui::icon(model::Panel::Agent.icon()).size(px(24.0)).text_color(look.accent)),
+            )
+            .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child("Ask your agent"))
+            .child(
+                div()
+                    .max_w(px(420.0))
+                    .text_center()
+                    .text_size(px(13.0))
+                    .text_color(look.muted)
+                    .child(format!("Type below, or hold {} and say it. It asks before it changes anything.", KEYS.talk)),
+            )
+            .child(div().mt(px(8.0)).flex().flex_wrap().justify_center().gap(px(8.0)).children(suggestions))
+            .into_any_element()
+    }
+
+    /// The agent's answer, as Markdown, with a button to copy it.
+    fn agent_message(&mut self, at: usize, text: &str, look: &Look, live: bool, cx: &mut Context<Self>) -> Div {
+        let copied = self.chat.copied.is_some_and(|(what, _)| what == Copied::Reply(at));
+        let source = text.to_string();
+        let copy = div()
+            .id(("chat-copy", at))
+            .h(px(24.0))
+            .px(px(8.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.0))
+            .rounded(px(7.0))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .text_size(px(11.5))
+            .text_color(look.muted)
+            .cursor_pointer()
+            .hover({
+                let hover = look.track;
+                move |copy| copy.bg(hover)
+            })
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .role(Role::Button)
+            .aria_label("Copy the answer")
+            .on_click(cx.listener(move |host, _, _, cx| host.copy(source.clone(), Copied::Reply(at), cx)))
+            .child(ui::icon(if copied { CHECK } else { COPY }).size(px(12.0)).text_color(look.muted))
+            .child(if copied { "Copied" } else { "Copy" });
+        let copy = reachable(copy, self.handles.get(&format!("chat-copy:{at}"), live, cx));
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .size(px(26.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(look.accent_soft)
+                    .child(ui::icon(model::Panel::Agent.icon()).size(px(13.0)).text_color(look.accent)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(prose().text_color(look.fg).child(TextView::markdown(("chat-reply", at), text.to_string()).selectable(true)))
+                    .child(div().flex().child(copy)),
+            )
+    }
+
+    /// The agent's request for a yes, among what was said: refusing is where the keyboard starts.
+    fn chat_ask(&mut self, ask: &Ask, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (id, always) = (ask.id, ask.name.is_some());
+        let how = match ask.confirm {
+            Confirm::VoiceOrClick => "Say oui or non, or click.",
+            Confirm::Click => "This one sends, deletes or is unknown: click to allow it.",
+        };
+        let title = if ask.title.is_empty() { "A tool".to_string() } else { ask.title.clone() };
+        let handles = |name: &str, host: &mut Self, cx: &mut Context<Self>| host.handles.get(name, live, cx);
+        let refuse = handles("chat-refuse", self, cx);
+        let allow = handles("chat-allow", self, cx);
+        let forever = handles("chat-always", self, cx);
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(14.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(faded(look.palette.warn, 0.45))
+            .bg(faded(look.palette.warn, 0.10))
+            .id("chat-ask")
+            .role(Role::Group)
+            .aria_label("The agent asks for your answer")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(ui::icon(WARNING).size(px(16.0)).text_color(look.warn))
+                    .child(
+                        div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("Allow “{title}”?"))),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.0))
+                            .text_color(look.muted)
+                            .child(SharedString::from(kind_line(ask, self.data.now))),
+                    ),
+            )
+            .child(div().text_size(px(12.5)).text_color(look.muted).child(how))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(button("chat-refuse", "Refuse", false, refuse, look).on_click(move |_, _, cx| cockpit::answer(cx, id, false)))
+                    .child(button("chat-allow", "Allow", true, allow, look).on_click(move |_, _, cx| cockpit::answer(cx, id, true)))
+                    .children(always.then(|| {
+                        button("chat-always", "Always allow", false, forever, look).on_click(move |_, _, cx| cockpit::always(cx, id))
+                    })),
+            )
+    }
+
+    /// The harness isn't installed: the command that installs it, to copy.
+    fn chat_missing(&mut self, harness: &str, install: &str, look: &Look, live: bool, cx: &mut Context<Self>) -> Div {
+        let copied = self.chat.copied.is_some_and(|(what, _)| what == Copied::Command);
+        let command = install.to_string();
+        let copy = button(
+            "chat-copy-install",
+            if copied { "Copied" } else { "Copy the command" },
+            false,
+            self.handles.get("chat-copy-install", live, cx),
+            look,
+        )
+        .on_click(cx.listener(move |host, _, _, cx| host.copy(command.clone(), Copied::Command, cx)));
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(14.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.14))
+            .bg(look.faint)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(SharedString::from(format!("{} isn't installed", model::harness_name(harness)))),
+            )
+            .child(div().text_size(px(12.5)).text_color(look.muted).child("Install it, then ask again:"))
+            .child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(look.track)
+                    .font_family("Consolas")
+                    .text_size(px(12.5))
+                    .child(SharedString::from(install.to_string())),
+            )
+            .child(div().flex().child(copy))
+    }
+
+    /// The harness stopped: what it said, and the last request to ask again.
+    fn chat_failed(&mut self, message: &str, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let again = model::last_prompt(&self.data.agent).map(str::to_string);
+        let retry = again.map(|text| {
+            button("chat-retry", "Try again", true, self.handles.get("chat-retry", live, cx), look)
+                .on_click(cx.listener(move |host, _, _, cx| host.ask(&text, cx)))
+        });
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(14.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(faded(look.palette.hot, 0.45))
+            .bg(faded(look.palette.hot, 0.10))
+            .id("chat-failed")
+            .role(Role::Alert)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(ui::icon(CROSS).size(px(16.0)).text_color(look.hot))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("It stopped")),
+            )
+            .child(div().text_size(px(12.5)).text_color(look.muted).child(SharedString::from(message.to_string())))
+            .children(retry.map(|retry| div().flex().child(retry)))
+    }
+
+    /// The line over the field when the voice has something to say, and the field itself.
+    fn chat_composer(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Div {
+        let view = &self.data.agent;
+        let busy = model::busy(view);
+        let listening = matches!(view.voice, Voice::Listening { .. });
+        let voice = (!matches!(view.voice, Voice::Off)).then(|| status_text(&view.phase, KEYS, &view.voice));
+        let typed = !self.chat.input.read(cx).value().trim().is_empty();
+        let mic = icon_button(
+            "chat-talk",
+            MIC,
+            if listening { "Stop listening" } else { "Talk to the agent" },
+            34.0,
+            !listening,
+            self.handles.get("chat-talk", live, cx),
+            look,
+        )
+        .when(listening, |mic| mic.bg(look.accent_soft))
+        .on_click(cx.listener(|_, _, _, cx| {
+            if let Err(e) = cx.global::<Ain>().services.cockpit.talk(Command::Toggle) {
+                eprintln!("ain: overview: couldn't talk to the agent: {e}");
+            }
+        }));
+        let ready = typed && !busy;
+        let accent = look.accent;
+        let send = if busy {
+            let stop = div()
+                .id("chat-stop")
+                .size(px(34.0))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
+                .bg(look.track)
+                .hover({
+                    let hover = look.hover;
+                    move |stop| stop.bg(hover)
+                })
+                .focus_visible({
+                    let ring = look.fg;
+                    move |style| style.border_color(ring)
+                })
+                .cursor_pointer()
+                .role(Role::Button)
+                .aria_label("Stop the agent")
+                .on_click(cx.listener(|_, _, _, cx| {
+                    let _ = cx.global::<Ain>().services.cockpit.cancel();
+                }))
+                .child(ui::icon(STOP).size(px(16.0)).text_color(look.fg));
+            reachable(stop, self.handles.get("chat-stop", live, cx))
+        } else {
+            let send = div()
+                .id("chat-send")
+                .size(px(34.0))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_2()
+                .border_color(gpui_kit::transparent_black())
+                .bg(if ready { look.accent } else { look.track })
+                .when(ready, |send| send.hover(move |send| send.bg(accent.opacity(0.85))).cursor_pointer())
+                .focus_visible({
+                    let ring = look.fg;
+                    move |style| style.border_color(ring)
+                })
+                .role(Role::Button)
+                .aria_label("Send")
+                .aria_keyshortcuts("Enter")
+                .on_click(cx.listener(|host, _, window, cx| host.send_typed(window, cx)))
+                .child(ui::icon(SEND).size(px(16.0)).text_color(if ready { look.on_accent } else { look.muted }));
+            reachable(send, self.handles.get("chat-send", live && ready, cx))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .pt(px(10.0))
+            .pb(px(16.0))
+            .border_t_1()
+            .border_color(faded(look.palette.fg, 0.08))
+            .children(voice.map(|voice| div().px(px(4.0)).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(voice))))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(6.0))
+                    .pl(px(14.0))
+                    .pr(px(6.0))
+                    .py(px(6.0))
+                    .rounded(px(18.0))
+                    .border_1()
+                    .border_color(faded(look.palette.fg, 0.14))
+                    .bg(look.faint)
+                    .child(
+                        div().flex_1().min_w_0().py(px(5.0)).child(
+                            Textarea::new(&self.chat.input)
+                                .appearance(false)
+                                .bordered(false)
+                                .text_size(px(14.0))
+                                .text_color(look.fg)
+                                .disabled(!live)
+                                .aria_label("Message your agent"),
+                        ),
+                    )
+                    .child(mic)
+                    .child(send),
+            )
+            .child(div().px(px(4.0)).text_size(px(11.5)).text_color(look.muted).child(if busy {
+                "Stop it to ask something else."
+            } else {
+                "Enter sends, Shift+Enter starts a line."
+            }))
+    }
+}
+
+/// What the user asked: on the right, in the accent's tint.
+fn user_message(text: &str, look: &Look) -> Div {
+    div().flex().flex_none().justify_end().child(
+        prose()
+            .max_w(relative(0.82))
+            .px(px(14.0))
+            .py(px(9.0))
+            .rounded(px(16.0))
+            .rounded_br(px(5.0))
+            .bg(look.accent_soft)
+            .border_1()
+            .border_color(look.accent.opacity(0.35))
+            .child(SharedString::from(text.to_string())),
+    )
+}
+
+/// A tool call, on a line: how far it is, then what it does.
+fn tool_call(title: &str, status: ToolStatus, look: &Look) -> Div {
+    let (glyph, tint) = match status {
+        ToolStatus::Pending => (RING, look.muted),
+        ToolStatus::Running => (ARC, look.accent),
+        ToolStatus::Done => (CHECK, look.ok),
+        ToolStatus::Failed => (CROSS, look.hot),
+    };
+    let title = SharedString::from(if title.is_empty() { "Tool".to_string() } else { title.to_string() });
+    let line = if status == ToolStatus::Running {
+        ShimmerText::new(title).into_any_element()
+    } else {
+        div().truncate().when(status == ToolStatus::Failed, |line| line.text_color(look.hot)).child(title).into_any_element()
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .pl(px(36.0))
+        .text_size(px(12.5))
+        .text_color(look.muted)
+        .child(ui::icon(glyph).size(px(13.0)).text_color(tint))
+        .child(div().flex_1().min_w_0().child(line))
+}
+
+/// The plan the agent follows: its steps, those done struck through.
+fn plan(steps: &[Step], look: &Look) -> Stateful<Div> {
+    div()
+        .flex()
+        .flex_none()
+        .flex_col()
+        .gap(px(6.0))
+        .ml(px(36.0))
+        .p(px(12.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(faded(look.palette.fg, 0.10))
+        .bg(look.faint)
+        .id("chat-plan")
+        .role(Role::List)
+        .aria_label("Plan")
+        .child(ui::eyebrow("PLAN", look))
+        .children(steps.iter().map(|step| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .line_height(px(19.0))
+                .child(div().pt(px(3.0)).child(ui::icon(if step.done { CHECK } else { RING }).size(px(13.0)).text_color(if step.done {
+                    look.ok
+                } else {
+                    look.muted
+                })))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(step.done, |text| text.line_through().text_color(look.muted))
+                        .child(SharedString::from(step.text.clone())),
+                )
+        }))
+}
+
+/// The agent at work: what it is doing, shimmering.
+fn working(what: String, look: &Look) -> Stateful<Div> {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.0))
+        .pl(px(36.0))
+        .text_size(px(13.0))
+        .text_color(look.muted)
+        .id("chat-working")
+        .role(Role::Status)
+        .child(div().size(px(8.0)).flex_none().rounded_full().bg(look.accent))
+        .child(ShimmerText::new(SharedString::from(what)))
+}

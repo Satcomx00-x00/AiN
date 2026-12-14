@@ -177,8 +177,17 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
   known in advance, which is what lets its slot in the column glide open and shut. Every control
   has a `FocusHandle` of its own (`Handles`): only an explicit handle can be a tab stop and show
   the `focus_visible` ring, and none is made while a dialog is up, so Tab stays in the dialog;
-- `dialogs.rs` holds the dialogs of the middle: the history and the new timer are views that say
-  how they ended (`Done`), the agent's request is drawn by `Host` from the cockpit's view.
+- `chat.rs` holds the middle: the agent's chat, drawn by `Host` from the cockpit's `View` (the
+  popup and the pill show the same conversation). The conversation is a scrolling list that follows
+  what is new only while it is read from its end (`model::at_end`); the agent's answers are
+  Markdown (`TextView`, selectable), a request for a yes is a card among them, and the field is a
+  `TextareaState` that grows with what is typed and sends on Enter. The field has the keyboard
+  only when asked (<kbd>C</kbd>, a click, the agent panel's button), and the overview's letter keys
+  are text while it does; Esc gives the keyboard back before it closes anything. Where the columns
+  leave under 380 px (`model::chat_width`) there is no chat and the agent panel opens the popup;
+- `dialogs.rs` holds the dialogs that come over the chat: the history and the new timer are views
+  that say how they ended (`Done`), and, where the chat has no room, the agent's request is drawn
+  by `Host` from the cockpit's view.
 
 ## Adding a feature
 

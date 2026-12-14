@@ -215,12 +215,12 @@ fn report(what: &str, result: ain_core::Res<()>) {
 }
 
 /// Allows or refuses the tool call waiting under `id`.
-fn answer(cx: &mut App, id: u32, allow: bool) {
+pub(crate) fn answer(cx: &mut App, id: u32, allow: bool) {
     report("couldn't answer", cx.global::<Ain>().services.cockpit.answer(id, allow));
 }
 
 /// Allows the tool call waiting under `id`, and that tool from now on.
-fn always(cx: &mut App, id: u32) {
+pub(crate) fn always(cx: &mut App, id: u32) {
     let services = cx.global::<Ain>().services.clone();
     report("couldn't allow for good", services.cockpit.always(id));
     // The backend wrote the tool into the settings itself: the app takes them in, or its next
