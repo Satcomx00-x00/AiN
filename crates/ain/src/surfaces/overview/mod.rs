@@ -216,6 +216,8 @@ pub struct Host {
 impl Host {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let services = Arc::clone(&cx.global::<Ain>().services);
+        // The mixer is on screen from the first frame: have it read now, not at the first beat.
+        services.volume.watch();
         let hidden = hidden_panels(cx);
         let clock = timer::clock(cx);
         cx.observe(&clock, |_, _, cx| cx.notify()).detach();
