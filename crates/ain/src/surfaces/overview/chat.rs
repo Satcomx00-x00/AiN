@@ -39,6 +39,7 @@ const STOP: &str = r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/>"#;
 const MIC: &str = r#"<rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v2.25"/>"#;
 const SLASH: &str = r#"<path d="M10.25 2.5 5.75 13.5"/>"#;
 const EXTENSIONS: &str = r#"<path d="M6 3.75a1.5 1.5 0 0 1 3 0V5h2.5v2.5h1.25a1.5 1.5 0 0 1 0 3H11.5V13H9v-1.25a1.5 1.5 0 0 0-3 0V13H3.5v-2.5h1.25a1.5 1.5 0 0 0 0-3H3.5V5H6z"/>"#;
+const CHEVRON: &str = r#"<path d="M4 6.25l4 4 4-4"/>"#;
 const NEW: &str = r#"<path d="M8 3.25v9.5M3.25 8h9.5"/>"#;
 const COPY: &str = r#"<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 3.5A1.25 1.25 0 0 0 9.25 2h-5A1.25 1.25 0 0 0 3 3.25v5A1.25 1.25 0 0 0 4.25 9.5"/>"#;
 const CHECK: &str = r#"<path d="M3.5 8.5l3 3 6-7"/>"#;
@@ -66,7 +67,9 @@ pub struct Chat {
     pub(super) input: Entity<TextareaState>,
     /// The commands the field offers after a slash, and the sheet of extensions.
     pub(super) slash: super::slash::Slashes,
-    list: ScrollHandle,
+    /// The agents and conversations sheet.
+    pub(super) sessions: super::sessions::Sessions,
+    pub(super) list: ScrollHandle,
     /// How much the conversation held when it was last followed.
     followed: (usize, usize),
     /// What was copied and when, in Unix milliseconds.
@@ -91,7 +94,17 @@ impl Chat {
         // It opens on the end of what was said.
         list.scroll_to_bottom();
         let mounted = model::is_shown(&super::hidden_panels(cx), model::CHAT_ID);
-        Self { input, slash: Default::default(), list, followed: (0, 0), copied: None, mounted, turn: 0, _listening: listening }
+        Self {
+            input,
+            slash: Default::default(),
+            sessions: Default::default(),
+            list,
+            followed: (0, 0),
+            copied: None,
+            mounted,
+            turn: 0,
+            _listening: listening,
+        }
     }
 
     /// Lets "Copied" go once it has been said for a while.
@@ -304,7 +317,7 @@ impl Host {
         )
         .aria_toggled(if sheet { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
         .on_click(cx.listener(|host, _, _, cx| host.toggle_extensions(cx)));
-        let started = !self.data.agent.entries.is_empty() || self.data.agent.harness.is_some();
+        let started = !self.data.agent.entries.is_empty() || self.data.agent.harness.is_some() || self.data.agent.held.is_some();
         let new = icon_button("chat-new", NEW, "New chat", 32.0, true, self.handles.get("chat-new", live, cx), look)
             .when(!started, |button| button.opacity(0.4))
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -322,33 +335,77 @@ impl Host {
             .border_b_1()
             .border_color(faded(look.palette.fg, 0.08))
             .child(
-                div()
-                    .size(px(34.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(look.accent_soft)
-                    .child(ui::icon(model::Panel::Agent.icon()).size(px(17.0)).text_color(look.accent)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().truncate().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(12.0))
-                            .text_color(look.muted)
-                            .child(div().size(px(7.0)).flex_none().rounded_full().bg(tint))
-                            .child(div().truncate().child(SharedString::from(line))),
-                    ),
+                // Whose chat it is, which is also the way to another agent or conversation.
+                reachable(
+                    div()
+                        .id("chat-agent")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .h(px(48.0))
+                        .px(px(6.0))
+                        .rounded(px(12.0))
+                        .border_2()
+                        .border_color(gpui_kit::transparent_black())
+                        .cursor_pointer()
+                        .hover({
+                            let hover = look.faint;
+                            move |agent| agent.bg(hover)
+                        })
+                        .focus_visible({
+                            let ring = look.fg;
+                            move |style| style.border_color(ring)
+                        })
+                        .role(Role::Button)
+                        .aria_label("Agents and conversations")
+                        .aria_toggled(if self.chat.sessions.sheet { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+                        .on_click(cx.listener(|host, _, _, cx| host.toggle_sessions(cx)))
+                        .child(
+                            div()
+                                .size(px(34.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(look.accent_soft)
+                                .child(ui::icon(model::Panel::Agent.icon()).size(px(17.0)).text_color(look.accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(15.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(SharedString::from(name)),
+                                        )
+                                        .child(ui::icon(CHEVRON).size(px(12.0)).text_color(look.muted)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_size(px(12.0))
+                                        .text_color(look.muted)
+                                        .child(div().size(px(7.0)).flex_none().rounded_full().bg(tint))
+                                        .child(div().truncate().child(SharedString::from(line))),
+                                ),
+                        ),
+                    self.handles.get("chat-agent", live, cx),
+                ),
             )
             .child(extensions)
             .child(new)
@@ -356,6 +413,9 @@ impl Host {
 
     /// What was said, from the top: the empty chat offers a few things to ask.
     fn chat_conversation(&mut self, look: &Look, live: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        if self.chat.sessions.sheet {
+            return self.sessions_view(look, live, cx);
+        }
         if self.chat.slash.sheet {
             return self.extensions_view(look, cx);
         }
@@ -371,6 +431,7 @@ impl Host {
                 Entry::Agent { text } => self.agent_message(at, text, look, live, cx).into_any_element(),
                 Entry::Tool { title, status, .. } => tool_call(title, *status, look).into_any_element(),
                 Entry::Plan { steps } => plan(steps, look).into_any_element(),
+                Entry::Note { text } => note(text, look).into_any_element(),
             });
         }
         match &view.phase {
@@ -810,6 +871,22 @@ fn tool_call(title: &str, status: ToolStatus, look: &Look) -> Div {
         .text_color(look.muted)
         .child(ui::icon(glyph).size(px(13.0)).text_color(tint))
         .child(div().flex_1().min_w_0().child(line))
+}
+
+/// Something AiN says in the conversation: centred and quiet, between the lines of the agent's.
+fn note(text: &str, look: &Look) -> Div {
+    div().flex().flex_none().justify_center().child(
+        div()
+            .max_w(relative(0.86))
+            .px(px(12.0))
+            .py(px(5.0))
+            .rounded_full()
+            .border_1()
+            .border_color(faded(look.palette.fg, 0.10))
+            .text_size(px(12.0))
+            .text_color(look.muted)
+            .child(SharedString::from(text.to_string())),
+    )
 }
 
 /// The plan the agent follows: its steps, those done struck through.

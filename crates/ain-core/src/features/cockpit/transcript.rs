@@ -44,6 +44,42 @@ impl Transcript {
         *self = Self { commands: std::mem::take(&mut self.commands), ..Self::default() };
     }
 
+    /// Takes `entries` as the conversation, as it was kept. A tool call that was still going when it
+    /// was kept is not going now.
+    pub fn restore(&mut self, entries: Vec<Entry>) {
+        self.clear();
+        for mut entry in entries {
+            if let Entry::Tool { id, title, status } = &mut entry {
+                if matches!(status, ToolStatus::Pending | ToolStatus::Running) {
+                    *status = ToolStatus::Failed;
+                }
+                let tool = Tool { title: title.clone(), ..Tool::default() };
+                self.tools.insert(id.clone(), (self.entries.len(), tool));
+            }
+            self.entries.push(entry);
+        }
+    }
+
+    /// Says something in the conversation that is not the agent's.
+    pub fn note(&mut self, text: &str) {
+        self.entries.push(Entry::Note { text: text.to_owned() });
+    }
+
+    /// A signature of what the conversation holds: how many entries, and how much text in all. It
+    /// changes when an entry is added or one grows as the agent writes it.
+    pub fn size(&self) -> (usize, usize) {
+        let text = self
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                Entry::User { text } | Entry::Agent { text } | Entry::Note { text } => text.len(),
+                Entry::Tool { title, status, .. } => title.len() + *status as usize,
+                Entry::Plan { steps } => steps.iter().map(|step| step.text.len() + usize::from(step.done)).sum(),
+            })
+            .sum();
+        (self.entries.len(), text)
+    }
+
     pub fn commands(&self) -> &[Slash] {
         &self.commands
     }
@@ -269,5 +305,25 @@ mod tests {
         let (compact, mcp) = (&t.commands()[0], &t.commands()[1]);
         assert_eq!((compact.hint.as_deref(), compact.kind), (Some("[what to keep]"), SlashKind::Command));
         assert_eq!((mcp.hint.as_deref(), mcp.kind), (None, SlashKind::Mcp));
+    }
+
+    #[test]
+    fn takes_a_kept_conversation_back_with_its_tool_calls_knowable_and_none_still_going() {
+        let mut t = Transcript::default();
+        t.restore(vec![
+            Entry::User { text: "go".into() },
+            Entry::Tool { id: "a".into(), title: "ls".into(), status: ToolStatus::Done },
+            Entry::Tool { id: "b".into(), title: "build".into(), status: ToolStatus::Running },
+            Entry::Agent { text: "ok".into() },
+        ]);
+        assert_eq!(t.entries().len(), 4);
+        assert!(matches!(&t.entries()[2], Entry::Tool { status: ToolStatus::Failed, .. }), "it was cut off with the app");
+        assert_eq!(t.tool("a").map(|tool| tool.title.as_str()), Some("ls"));
+        // What the agent says next goes on after it, and a tool call it reports again is updated in place.
+        t.apply(&chunk(" more"));
+        assert!(matches!(t.entries().last(), Some(Entry::Agent { text }) if text == "ok more"));
+        t.note("started over");
+        assert!(matches!(t.entries().last(), Some(Entry::Note { .. })));
+        assert_ne!(t.size(), Transcript::default().size());
     }
 }

@@ -224,10 +224,11 @@ pub enum Mood {
 /// What the agent panel says in its headline and under it, and how to take it. Without a
 /// harness running, the headline says so rather than repeat the panel's own name.
 pub fn agent_line(view: &View) -> (String, String, Mood) {
-    let who = view.harness.as_deref().map(harness_name);
+    let who = view.harness.as_deref().or(view.held.as_deref()).map(harness_name);
     let name = who.clone().unwrap_or_else(|| "No agent running".into());
     match &view.phase {
         Phase::Idle if who.is_none() => (name, "Ask it something to start one".into(), Mood::Quiet),
+        Phase::Idle if view.harness.is_none() => (name, "Goes on when you write".into(), Mood::Quiet),
         Phase::Idle => (name, "Ready for a request".into(), Mood::Quiet),
         Phase::Starting => (name, "Starting…".into(), Mood::Working),
         Phase::Thinking => (name, "Working on it…".into(), Mood::Working),
@@ -286,7 +287,7 @@ pub fn transcript_size(view: &View) -> (usize, usize) {
         .entries
         .iter()
         .map(|entry| match entry {
-            Entry::User { text } | Entry::Agent { text } => text.len(),
+            Entry::User { text } | Entry::Agent { text } | Entry::Note { text } => text.len(),
             Entry::Tool { title, status, .. } => title.len() + *status as usize,
             Entry::Plan { steps } => steps.iter().map(|step| step.text.len() + usize::from(step.done)).sum(),
         })

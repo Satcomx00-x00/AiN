@@ -195,6 +195,17 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
   is given by sending `/name args` as the prompt, which is all ACP asks. The chat reads the files
   again every few seconds while it is up and when a slash is typed, off the main thread, and redraws
   only when the result changed;
+- `sessions.rs` is the agents and conversations sheet, over `ain-core`'s `cockpit/conversations.rs`:
+  every conversation is handed to a `Keeper` thread as it changes (the last of a burst, after 0.9 s)
+  and kept as one JSON file under `data/cockpit/conversations/`, written whole and renamed over
+  the old, with an index made again from the files if it is lost. A conversation is known by its
+  first session's id and outlives the sessions: a session that idles away or fails leaves the
+  transcript in place and `drive` takes the held session up again at the next prompt (ACP
+  `session/resume`, else `session/load` with the replay not shown twice, else a new session and a
+  note in the conversation). The last one is restored when the app starts. Choosing another harness
+  saves the choice, which resets the cockpit (`Input::Reset`); opening a kept conversation saves its
+  harness, then asks to show it (`Input::Open`), in that order; a change of policy or MCP list only
+  restarts the process (`Input::Restart`) and keeps the conversation;
 - `dialogs.rs` holds the dialogs that come over the chat: the history and the new timer are views
   that say how they ended (`Done`), and, where the chat has no room, the agent's request is drawn
   by `Host` from the cockpit's view.

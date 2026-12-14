@@ -138,6 +138,7 @@ impl Host {
     /// Puts `/name ` in the field, ready for what the command takes.
     fn complete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.slash.sheet = false;
+        self.chat.sessions.sheet = false;
         self.chat.input.update(cx, |input, cx| input.set_value(format!("/{name} "), window, cx));
         self.chat.slash.dismissed = None;
         self.focus_chat(window, cx);
@@ -180,6 +181,7 @@ impl Host {
     /// The `/` button: starts a command in the field, and the list with it.
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.slash.sheet = false;
+        self.chat.sessions.sheet = false;
         self.chat.slash.dismissed = None;
         if self.typed(cx).trim().is_empty() {
             self.chat.input.update(cx, |input, cx| input.set_value("/", window, cx));
@@ -193,6 +195,7 @@ impl Host {
     pub(super) fn toggle_extensions(&mut self, cx: &mut Context<Self>) {
         self.chat.slash.sheet = !self.chat.slash.sheet;
         if self.chat.slash.sheet {
+            self.chat.sessions.sheet = false;
             self.rescan(true, cx);
         }
         cx.notify();

@@ -75,7 +75,7 @@ pub enum Voice {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolStatus {
     Pending,
@@ -84,7 +84,7 @@ pub enum ToolStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Entry {
     /// What the user asked.
@@ -103,9 +103,13 @@ pub enum Entry {
     Plan {
         steps: Vec<Step>,
     },
+    /// Something AiN says in the conversation, not the agent: it started over, for one.
+    Note {
+        text: String,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub text: String,
     pub done: bool,
@@ -153,4 +157,9 @@ pub struct View {
     pub commands: Vec<Slash>,
     /// Whose `commands` are.
     pub commands_harness: Option<String>,
+    /// The harness the conversation shown belongs to, when it has one: it goes on with that one
+    /// when the next prompt is asked, though none runs now.
+    pub held: Option<String>,
+    /// Its own id, in the list of kept conversations (empty until the harness has given it a session).
+    pub held_id: Option<String>,
 }

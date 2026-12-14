@@ -10,6 +10,7 @@ mod dialogs;
 mod model;
 mod motion;
 mod panels;
+mod sessions;
 mod slash;
 
 use std::{
@@ -341,6 +342,9 @@ impl Host {
         // The harness's files again: a skill installed meanwhile shows with nothing restarted.
         if self.chat_shown(cx) {
             self.rescan(false, cx);
+            if self.chat.sessions.sheet {
+                self.reload_sessions(false, cx);
+            }
         }
         cx.notify();
     }
