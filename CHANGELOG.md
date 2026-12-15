@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.27.0](https://github.com/Satcomx00-x00/AiN/compare/v0.26.0..v0.27.0) - 2026-12-15
+
+### Features
+
+- **island:** A dark, see-through card behind each wing ([#91](https://github.com/Satcomx00-x00/AiN/pull/91)) ([cd3b78c](https://github.com/Satcomx00-x00/AiN/commit/cd3b78c6b1082a1d3db08779ed57687868ab6703))
 ## [0.26.0](https://github.com/Satcomx00-x00/AiN/compare/v0.25.2..v0.26.0) - 2026-12-15
 
 ### Features
