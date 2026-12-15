@@ -46,7 +46,7 @@ impl About {
     }
 
     /// Downloads and installs the update found, then restarts into it.
-    fn install(cx: &mut gpui_kit::App) {
+    pub(crate) fn install(cx: &mut gpui_kit::App) {
         let updates = cx.global::<Ain>().services.updates.clone();
         let installed = cx.background_spawn(async move { updates.install() });
         cx.spawn(async move |cx| match installed.await {

@@ -14,6 +14,8 @@ use ain_core::{
 /// widget knows, in a form that fits a column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
+    /// A newer version, with the button that installs it: there only while one is out.
+    Update,
     Music,
     Volume,
     Clipboard,
@@ -40,7 +42,8 @@ pub enum Side {
 
 impl Panel {
     /// In the order they go down their column.
-    pub const ALL: [Panel; 11] = [
+    pub const ALL: [Panel; 12] = [
+        Self::Update,
         Self::Music,
         Self::Volume,
         Self::Clipboard,
@@ -57,6 +60,7 @@ impl Panel {
     /// What the settings keep to say it is hidden.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Update => "update",
             Self::Music => "music",
             Self::Volume => "volume",
             Self::Clipboard => "clipboard",
@@ -73,6 +77,7 @@ impl Panel {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Update => "Update",
             Self::Music => "Music",
             Self::Volume => "Volume",
             Self::Clipboard => "Clipboard",
@@ -92,13 +97,14 @@ impl Panel {
     pub fn side(self) -> Side {
         match self {
             Self::Music | Self::Volume | Self::Clipboard | Self::Quick | Self::Today => Side::Left,
-            Self::Notifications | Self::Agent | Self::Heard | Self::Timer | Self::Machine | Self::Privacy => Side::Right,
+            Self::Update | Self::Notifications | Self::Agent | Self::Heard | Self::Timer | Self::Machine | Self::Privacy => Side::Right,
         }
     }
 
     /// Inner SVG markup of its 16×16 stroke icon.
     pub fn icon(self) -> &'static str {
         match self {
+            Self::Update => r#"<path d="M8 2.5v8M4.75 7.5L8 10.75l3.25-3.25M3 13.5h10"/>"#,
             Self::Music => {
                 r#"<path d="M6 12.25V3.5l7-1.5v8.75"/><circle cx="4.25" cy="12.25" r="1.75"/><circle cx="11.25" cy="10.75" r="1.75"/>"#
             }
@@ -200,6 +206,86 @@ pub const FOCUS_RING: f32 = 76.0;
 pub const SWITCH_ROW: f32 = 32.0;
 /// The body of the focus panel: the ring and its buttons, then the two switches.
 pub const FOCUS_BODY: f32 = FOCUS_RING + 12.0 + 2.0 * SWITCH_ROW + 4.0;
+
+/// The body of the update panel: what the release says (two lines), then the buttons.
+pub const UPDATE_NOTES: f32 = 34.0;
+pub const UPDATE_BODY: f32 = UPDATE_NOTES + 6.0 + 32.0;
+
+/// What the update panel's main button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateAction {
+    /// Downloads, installs and restarts.
+    Install,
+    /// Under way: nothing to press.
+    Busy,
+    /// The install failed: the releases page, for a hand-made install.
+    Releases,
+}
+
+/// What the update panel says for the updater's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateView {
+    /// At the end of the header: the version, or how it stands.
+    pub state: String,
+    /// Under the header, two lines at most.
+    pub text: String,
+    pub label: &'static str,
+    pub action: UpdateAction,
+    /// Whether "Later" is offered: not while it downloads.
+    pub later: bool,
+}
+
+/// The release notes as a sentence or two: the headings and the markers go, a bullet's bold scope
+/// stays as plain text, and what is left of the first lines is joined.
+pub fn release_line(notes: &str) -> String {
+    let lines: Vec<String> = crate::settings::about::note_lines(notes)
+        .into_iter()
+        .filter(|(text, heading)| !heading && !text.is_empty())
+        .map(|(text, _)| text.trim_start_matches("• ").replace("**", ""))
+        .take(2)
+        .collect();
+    lines.join(". ")
+}
+
+/// The panel for the updater's state, or none: an update that is out and not put off, one being
+/// installed, or an install that failed after the person asked for it. `dismissed` is the version
+/// put off with "Later"; `tried`, whether an install was asked for.
+pub fn update_view(state: &ain_core::updater::State, dismissed: Option<&str>, tried: bool) -> Option<UpdateView> {
+    use ain_core::updater::State;
+    match state {
+        State::Available { version, notes } if dismissed != Some(version.as_str()) => {
+            let text = notes
+                .as_deref()
+                .map(release_line)
+                .filter(|line| !line.is_empty())
+                .unwrap_or_else(|| format!("Version {version} is ready to install."));
+            Some(UpdateView { state: version.clone(), text, label: "Install and restart", action: UpdateAction::Install, later: true })
+        }
+        State::Downloading { version, received, total } => {
+            let percent = total.filter(|total| *total > 0).map(|total| (received * 100 / total).min(100));
+            let text = match percent {
+                Some(percent) => format!("Downloading {version}, {percent} %. AiN restarts by itself when it is done."),
+                None => format!("Downloading {version}. AiN restarts by itself when it is done."),
+            };
+            Some(UpdateView { state: "installing".into(), text, label: "Installing…", action: UpdateAction::Busy, later: false })
+        }
+        State::Installing { version } => Some(UpdateView {
+            state: "installing".into(),
+            text: format!("Installing {version}. AiN restarts by itself."),
+            label: "Installing…",
+            action: UpdateAction::Busy,
+            later: false,
+        }),
+        State::Failed { message } if tried => Some(UpdateView {
+            state: "failed".into(),
+            text: message.clone(),
+            label: "See the releases",
+            action: UpdateAction::Releases,
+            later: true,
+        }),
+        _ => None,
+    }
+}
 
 /// A row of the month, and the row of the days' initials above them.
 pub const DAY_ROW: f32 = 28.0;
@@ -612,7 +698,7 @@ mod tests {
     #[test]
     fn puts_the_notifications_above_the_agent_and_the_quick_actions_under_the_clipboard() {
         let right: Vec<_> = column(Side::Right).collect();
-        assert_eq!(right, [Panel::Notifications, Panel::Agent, Panel::Heard, Panel::Timer, Panel::Machine, Panel::Privacy]);
+        assert_eq!(right, [Panel::Update, Panel::Notifications, Panel::Agent, Panel::Heard, Panel::Timer, Panel::Machine, Panel::Privacy]);
         assert_eq!(column(Side::Left).skip(3).collect::<Vec<_>>(), [Panel::Quick, Panel::Today]);
         // A panel hidden before the focus took the timer's place stays hidden.
         assert_eq!(Panel::Timer.id(), "timer");
@@ -667,7 +753,7 @@ mod tests {
         let all: std::collections::BTreeSet<_> = Panel::ALL.iter().map(|panel| panel.id()).collect();
         assert_eq!(all.len(), Panel::ALL.len());
         assert_eq!(column(Side::Left).collect::<Vec<_>>(), [Panel::Music, Panel::Volume, Panel::Clipboard, Panel::Quick, Panel::Today]);
-        assert_eq!(column(Side::Right).count(), 6);
+        assert_eq!(column(Side::Right).count(), 7);
         assert!(Panel::ALL.iter().all(|panel| !panel.label().is_empty() && panel.icon().starts_with('<')));
     }
 
@@ -853,5 +939,59 @@ mod tests {
         assert_ne!(transcript_size(&view), before, "the agent wrote more");
         view.entries.push(Entry::User { text: "ok".into() });
         assert_eq!(transcript_size(&view).0, 2);
+    }
+
+    fn available(version: &str, notes: Option<&str>) -> ain_core::updater::State {
+        ain_core::updater::State::Available { version: version.into(), notes: notes.map(Into::into) }
+    }
+
+    #[test]
+    fn offers_an_update_that_is_out_until_it_is_put_off() {
+        let state = available(
+            "0.28.0",
+            Some("## Features\n\n* **overview:** a month and what was heard\n* **island:** a card behind the wings\n* third"),
+        );
+        let view = update_view(&state, None, false).expect("an update that is out is offered");
+        assert_eq!(
+            (view.state.as_str(), view.label, view.action, view.later),
+            ("0.28.0", "Install and restart", UpdateAction::Install, true)
+        );
+        assert_eq!(view.text, "overview: a month and what was heard. island: a card behind the wings");
+        assert_eq!(update_view(&state, Some("0.28.0"), false), None, "put off");
+        assert!(update_view(&state, Some("0.27.0"), false).is_some(), "an older one put off doesn't hide a newer");
+    }
+
+    #[test]
+    fn falls_back_to_a_sentence_when_the_release_has_no_notes() {
+        for notes in [None, Some(""), Some("## Features")] {
+            assert_eq!(update_view(&available("1.0.0", notes), None, false).unwrap().text, "Version 1.0.0 is ready to install.");
+        }
+    }
+
+    #[test]
+    fn shows_the_install_as_it_goes_and_what_failed_only_when_it_was_asked_for() {
+        use ain_core::updater::State;
+        let down =
+            update_view(&State::Downloading { version: "0.28.0".into(), received: 42, total: Some(100) }, Some("0.28.0"), true).unwrap();
+        assert_eq!((down.action, down.later, down.label), (UpdateAction::Busy, false, "Installing…"));
+        assert_eq!(down.text, "Downloading 0.28.0, 42 %. AiN restarts by itself when it is done.");
+        let unknown = update_view(&State::Downloading { version: "0.28.0".into(), received: 42, total: None }, None, false).unwrap();
+        assert_eq!(unknown.text, "Downloading 0.28.0. AiN restarts by itself when it is done.");
+        assert_eq!(
+            update_view(&State::Installing { version: "0.28.0".into() }, None, false).unwrap().text,
+            "Installing 0.28.0. AiN restarts by itself."
+        );
+        let failed = State::Failed { message: "no space left".into() };
+        assert_eq!(update_view(&failed, None, false), None, "a check that failed isn't the panel's to say");
+        let view = update_view(&failed, None, true).unwrap();
+        assert_eq!((view.text.as_str(), view.action, view.later), ("no space left", UpdateAction::Releases, true));
+    }
+
+    #[test]
+    fn has_nothing_to_say_when_there_is_nothing_to_install() {
+        use ain_core::updater::State;
+        for state in [State::Idle, State::Checking, State::UpToDate, State::Disabled { reason: "a debug build".into() }] {
+            assert_eq!(update_view(&state, None, true), None, "{state:?}");
+        }
     }
 }

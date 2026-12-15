@@ -56,6 +56,18 @@ bun run vmtest             # the app on the Fedora VMs (needs the Proxmox host: 
 To look at the app without touching an installed one, see the `AIN_HOME`, `AIN_ISLAND_TOP` and
 `AIN_TRY_COMMAND` variables in the README.
 
+A debug build can also check itself, with its real services and no one at the keyboard
+(`crates/ain/src/try_it.rs`):
+
+```sh
+AIN_HOME=target/try AIN_TRY_FIXTURES=dnd cargo run -p ain        # PASS/FAIL per check, exit code 1 on a failure
+AIN_HOME=target/try AIN_TRY_COMMAND=overview.show AIN_TRY_FIXTURES=notes,heard AIN_TRY_SHOT=overview.png cargo run -p ain
+```
+
+`dnd` is the focus session's do not disturb, end to end: a focus turns quiet on, a notification
+during it is kept but not shown, an urgent one still shows, and the focus ending turns quiet off.
+The second line writes a picture of the overview with notifications and transcript in it.
+
 ## On a real desktop (VM tests)
 
 `vmtest/` is the layer CI cannot run: the built app on real GNOME Wayland desktops in Proxmox,

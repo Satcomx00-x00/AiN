@@ -33,6 +33,15 @@ struct Surfaces {
 
 impl Global for Surfaces {}
 
+/// The overview's window while it is up, for `AIN_TRY_SHOT` to take a picture of.
+#[cfg(all(debug_assertions, windows))]
+pub fn overview_window(cx: &gpui_kit::App) -> Option<gpui_kit::AnyWindowHandle> {
+    match &cx.try_global::<Surfaces>()?.overview {
+        overview::State::Open { window, .. } => Some(*window),
+        _ => None,
+    }
+}
+
 /// Shows `command` where it belongs: in the popup at once, or over a fresh capture of the screen
 /// under the pointer. An action has no window: its feature hears its key itself.
 pub fn show(cx: &mut App, command: &str, surface: Surface) {
