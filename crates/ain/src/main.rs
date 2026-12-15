@@ -20,6 +20,7 @@ mod shortcuts;
 mod surfaces;
 mod theme;
 mod tray;
+mod try_it;
 mod ui;
 mod wallpaper;
 mod widget;
@@ -70,5 +71,6 @@ fn main() {
         shortcuts::init(cx);
         surfaces::zones::init(cx);
         settings::try_at_start(cx);
+        try_it::at_start(cx);
     });
 }

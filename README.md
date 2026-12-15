@@ -289,6 +289,8 @@ first two variables below; any other can be added to the command, e.g. `make try
 | `AIN_TRY_SETTINGS=<place>` | Opens the settings window at a place (e.g. `notifications`, `widgets:clock`) two seconds after start |
 | `AIN_TRY_NOTIFICATION=1` | Shows the sample notification of Settings → Notifications three seconds after start |
 | `AIN_TRY_TAB=<id>` | Opens the island on a widget's tab (e.g. `clock`, or `more` for the More list) after start, and keeps it open whatever the pointer does |
+| `AIN_TRY_FIXTURES=<list>` | Debug builds. Puts samples in the running app three seconds after start: `notes` (four notifications from three apps), `heard` (three lines of transcript), `dnd` (checks that a focus keeps notifications quiet and lets them go, prints a line per check, exits 1 if one fails) |
+| `AIN_TRY_SHOT=<file.png>` | Debug builds, Windows. Writes a picture of the overview five seconds after start (with `AIN_TRY_COMMAND=overview.show`), then exits. It is what the window paints: nothing of the screen under it |
 
 The whole test strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43 and 44, all x64), is in
 [docs/testing.md](docs/testing.md).
