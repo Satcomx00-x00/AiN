@@ -2,7 +2,9 @@
 //! same frame (an icon, a name, a state in words) around a body of a height known in advance,
 //! which is what lets a panel glide open and shut: its slot in the column follows a spring.
 
-use ain_core::features::media::Control;
+use std::sync::Arc;
+
+use ain_core::features::{media::Control, transcript::Phase as Hearing};
 use gpui_kit::{
     AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role,
@@ -18,7 +20,9 @@ use super::{
 };
 use crate::{
     app::Ain,
-    locale::{Locale, local},
+    draw,
+    island::wings::{month, month_away},
+    locale::{Locale, local, time_of},
     shortcuts,
     ui::{self, Look, color, faded},
     widgets::{
@@ -30,6 +34,8 @@ use crate::{
 };
 
 const SEARCH: &str = r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>"#;
+const CHEV_LEFT: &str = r#"<path d="M10 3.5L5.5 8l4.5 4.5"/>"#;
+const CHEV_RIGHT: &str = r#"<path d="M6 3.5L10.5 8 6 12.5"/>"#;
 const CLOSE: &str = r#"<path d="M4 4l8 8M12 4l-8 8"/>"#;
 const HISTORY: &str = r#"<path d="M3.25 8a4.75 4.75 0 1 0 1.4-3.36M3.25 2.75v2.5h2.5M8 5.5V8l1.75 1.25"/>"#;
 const QUIET: &str = r#"<circle cx="8" cy="8" r="5.5"/>"#;
@@ -180,7 +186,7 @@ fn meter(id: impl Into<ElementId>, part: f32, fill_color: gpui_kit::Hsla, look: 
 }
 
 /// The panel's header: its icon, its name, and its state in words at the end.
-fn header(panel: Panel, state: Option<SharedString>, look: &Look) -> Div {
+fn header(panel: Panel, state: Option<SharedString>, action: Option<AnyElement>, look: &Look) -> Div {
     div()
         .flex()
         .flex_none()
@@ -191,6 +197,7 @@ fn header(panel: Panel, state: Option<SharedString>, look: &Look) -> Div {
         .child(ui::icon(panel.icon()).size(px(16.0)).text_color(look.muted))
         .child(div().flex_1().min_w_0().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(look.fg).child(panel.label()))
         .children(state.map(|state| div().flex_none().text_size(px(12.0)).child(state)))
+        .children(action)
 }
 
 fn plain(text: impl Into<SharedString>, look: &Look) -> AnyElement {
@@ -201,6 +208,8 @@ fn plain(text: impl Into<SharedString>, look: &Look) -> AnyElement {
 struct Body {
     height: f32,
     state: Option<SharedString>,
+    /// A button at the end of the header.
+    action: Option<AnyElement>,
     content: AnyElement,
 }
 
@@ -316,9 +325,10 @@ impl Host {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let mounted = self.mounted;
+        let heard = model::heard_present(&self.data.hearing, &self.data.heard);
         let panels: Vec<AnyElement> = model::column(side)
             .enumerate()
-            .filter(|(_, panel)| mounted[index_of(*panel)])
+            .filter(|(_, panel)| mounted[index_of(*panel)] && (*panel != Panel::Heard || heard))
             .map(|(row, panel)| self.panel(panel, row, model::shown(hidden, panel), look, live, stage, closing, cx))
             .collect();
         let column = div()
@@ -354,10 +364,14 @@ impl Host {
         closing: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Body { height, state, content } = match panel {
+        let Body { height, state, action, content } = match panel {
             Panel::Music => self.music(live, look, cx),
             Panel::Volume => self.volume(live, look, cx),
             Panel::Clipboard => self.clipboard(live, look, cx),
+            Panel::Quick => self.quick(live, look, cx),
+            Panel::Today => self.today(live, look, cx),
+            Panel::Heard => self.heard(live, look, cx),
+            Panel::Notifications => self.notifications(live, look, cx),
             Panel::Agent => self.agent(live, look, cx),
             Panel::Timer => self.timer(live, look, cx),
             Panel::Machine => self.machine(look),
@@ -383,7 +397,7 @@ impl Host {
             .bg(color(look.palette.bg))
             .role(Role::Group)
             .aria_label(panel.label())
-            .child(header(panel, state, look))
+            .child(header(panel, state, action, look))
             .child(content);
         let card = motion::present(
             card,
@@ -411,7 +425,7 @@ impl Host {
 
     fn music(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
         let Some(track) = self.data.track.clone() else {
-            return Body { height: model::EMPTY_BODY, state: None, content: plain("Nothing is playing", look) };
+            return Body { height: model::EMPTY_BODY, state: None, action: None, content: plain("Nothing is playing", look) };
         };
         let accent = self.data.cover.as_ref().and_then(|cover| cover.ambient).map_or(look.accent, color);
         let at = media::position(&track, self.data.now);
@@ -492,7 +506,7 @@ impl Host {
             .child(progress)
             .child(controls);
         let state = if track.playing { "playing" } else { "paused" };
-        Body { height: 56.0 + 12.0 + 14.0 + 12.0 + 40.0, state: Some(state.into()), content: body.into_any_element() }
+        Body { height: 56.0 + 12.0 + 14.0 + 12.0 + 40.0, state: Some(state.into()), action: None, content: body.into_any_element() }
     }
 
     fn volume(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
@@ -508,7 +522,7 @@ impl Host {
                 .collect()
         };
         if rows.is_empty() {
-            return Body { height: model::EMPTY_BODY, state: None, content: plain("No audio output found", look) };
+            return Body { height: model::EMPTY_BODY, state: None, action: None, content: plain("No audio output found", look) };
         }
         let count = rows.len();
         let held = self.data.held.clone();
@@ -521,7 +535,7 @@ impl Host {
             })
             .collect();
         let body = div().flex().flex_col().gap(px(SOURCE_GAP)).children(sources);
-        Body { height: model::stacked(count, SOURCE, SOURCE_GAP), state: None, content: body.into_any_element() }
+        Body { height: model::stacked(count, SOURCE, SOURCE_GAP), state: None, action: None, content: body.into_any_element() }
     }
 
     /// One source: its mute button, its name and level over its slider.
@@ -580,7 +594,7 @@ impl Host {
 
     fn clipboard(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
         if self.data.clips.is_empty() {
-            return Body { height: model::EMPTY_BODY, state: None, content: plain("Nothing copied yet", look) };
+            return Body { height: model::EMPTY_BODY, state: None, action: None, content: plain("Nothing copied yet", look) };
         }
         let now = self.data.now;
         let rows: Vec<AnyElement> = self
@@ -655,7 +669,7 @@ impl Host {
         let more = reachable(more, self.handles.get("history", live, cx));
         let count = rows.len();
         let body = div().flex().flex_col().children(rows).child(more);
-        Body { height: (count + 1) as f32 * model::ROW, state: None, content: body.into_any_element() }
+        Body { height: (count + 1) as f32 * model::ROW, state: None, action: None, content: body.into_any_element() }
     }
 
     fn agent(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
@@ -703,9 +717,11 @@ impl Host {
         };
         let height = if action.is_some() { 40.0 + 12.0 + BUTTON } else { 40.0 };
         let body = div().flex().flex_col().gap(px(12.0)).child(status).children(action.map(|action| div().flex().child(action)));
-        Body { height, state: None, content: body.into_any_element() }
+        Body { height, state: None, action: None, content: body.into_any_element() }
     }
 
+    /// The countdown as a focus session: a ring with the time in it, the buttons beside it, and the
+    /// two things a session does while it runs.
     fn timer(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
         let now = self.data.now;
         let state = timer::settle(self.clock.read(cx).state(), now);
@@ -715,53 +731,452 @@ impl Host {
             Countdown::Done { .. } => (look.done, "Dismiss"),
             Countdown::Idle { .. } => (look.accent, "Start"),
         };
-        let text = timer::time_text(state, now);
-        let sub = timer::sub_text(state);
-        let big = div()
-            .h(px(40.0))
+        let time = div()
+            .absolute()
+            .inset_0()
             .flex()
-            .items_baseline()
-            .gap(px(8.0))
-            .child(div().text_size(px(32.0)).line_height(px(40.0)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(text)))
-            .child(div().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(sub)));
-        let clock = self.clock.clone();
-        let (for_main, for_add) = (clock.clone(), clock);
-        let buttons = div()
-            .flex()
-            .gap(px(8.0))
-            .child(
-                button("timer-main", main, !matches!(state, Countdown::Running { .. }), self.handles.get("timer-main", live, cx), look)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let now =
-                            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-                        for_main.update(cx, |clock, cx| clock.set(timer::toggle(timer::settle(clock.state(), now), now), cx));
-                    })),
-            )
-            .child(button("timer-add", "+1 min", false, self.handles.get("timer-add", live, cx), look).on_click(cx.listener(
-                move |_, _, _, cx| {
-                    let now =
-                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-                    for_add.update(cx, |clock, cx| clock.set(timer::add(timer::settle(clock.state(), now), 60_000, now), cx));
-                },
+            .items_center()
+            .justify_center()
+            .text_size(px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(SharedString::from(timer::time_text(state, now)));
+        // The ring is also the way to a countdown of any length: a click asks for one.
+        let ring = div()
+            .id("focus-ring")
+            .relative()
+            .size(px(model::FOCUS_RING))
+            .flex_none()
+            .rounded_full()
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label("Set a new countdown")
+            .aria_keyshortcuts("N")
+            .child(div().absolute().inset(px(-2.0)).child(draw::ring(
+                timer::progress(state, now),
+                model::FOCUS_RING,
+                5.0,
+                look.track,
+                fill_color,
             )))
-            .child(
-                button("timer-new", "New…", false, self.handles.get("timer-new", live, cx), look)
-                    .aria_keyshortcuts("N")
-                    .on_click(cx.listener(|host, _, window, cx| host.open_timer(window, cx))),
-            );
-        let body = div()
+            .child(time)
+            .on_click(cx.listener(|host, _, window, cx| host.open_timer(window, cx)));
+        let ring = reachable(ring, self.handles.get("focus-ring", live, cx));
+        let now_of = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        let clock = self.clock.clone();
+        let (for_main, for_add, for_reset) = (clock.clone(), clock.clone(), clock);
+        let main = button("focus-main", main, !matches!(state, Countdown::Running { .. }), self.handles.get("focus-main", live, cx), look)
+            .w_full()
+            .on_click(cx.listener(move |_, _, _, cx| {
+                let now = now_of();
+                for_main.update(cx, |clock, cx| clock.set(timer::toggle(timer::settle(clock.state(), now), now), cx));
+            }));
+        let more = button("focus-add", "+5 min", false, self.handles.get("focus-add", live, cx), look).flex_1().on_click(cx.listener(
+            move |_, _, _, cx| {
+                let now = now_of();
+                for_add.update(cx, |clock, cx| clock.set(timer::add(timer::settle(clock.state(), now), 5 * 60_000, now), cx));
+            },
+        ));
+        // Back to the duration a countdown begins with, whatever was added or asked for since.
+        let reset = button("focus-reset", "Reset", false, self.handles.get("focus-reset", live, cx), look).flex_1().on_click(cx.listener(
+            move |_, _, _, cx| {
+                let duration = timer::starting(cx);
+                for_reset.update(cx, |clock, cx| clock.set(Countdown::Idle { duration }, cx));
+            },
+        ));
+        let buttons =
+            div().flex_1().min_w_0().flex().flex_col().gap(px(8.0)).child(main).child(div().flex().gap(px(8.0)).child(more).child(reset));
+        let top = div().h(px(model::FOCUS_RING)).flex().items_center().gap(px(14.0)).child(ring).child(buttons);
+        let (quiet, pause) = {
+            let settings = &cx.global::<Ain>().settings;
+            (settings.flag("timer", crate::focus::QUIET, true), settings.flag("timer", crate::focus::PAUSE, true))
+        };
+        let switches = div()
             .flex()
             .flex_col()
+            .gap(px(4.0))
+            .child(self.switch("focus-quiet", "Quiet notifications", crate::focus::QUIET, quiet, live, look, cx))
+            .child(self.switch("focus-pause", "Pause the music", crate::focus::PAUSE, pause, live, look, cx));
+        let body = div().flex().flex_col().gap(px(12.0)).child(top).child(switches);
+        Body { height: model::FOCUS_BODY, state: Some(model::focus_line(state).into()), action: None, content: body.into_any_element() }
+    }
+
+    /// A row with a switch at its end, bound to one of the timer's options.
+    #[allow(clippy::too_many_arguments, reason = "a switch is its name, its option, its state and what it draws with")]
+    fn switch(
+        &mut self,
+        id: &'static str,
+        label: &'static str,
+        option: &'static str,
+        on: bool,
+        live: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let knob = div().absolute().top(px(2.0)).left(px(if on { 16.0 } else { 2.0 })).size(px(16.0)).rounded_full().bg(gpui_kit::white());
+        let track = div()
+            .relative()
+            .w(px(34.0))
+            .h(px(20.0))
+            .flex_none()
+            .rounded(px(10.0))
+            .bg(if on { look.accent } else { look.hover })
+            .child(knob);
+        let row = div()
+            .id(id)
+            .h(px(model::SWITCH_ROW))
+            .px(px(6.0))
+            .mx(px(-6.0))
+            .flex()
+            .items_center()
             .gap(px(10.0))
-            .child(big)
-            .child(div().flex().items_center().h(px(4.0)).child(meter("timer-progress", timer::progress(state, now), fill_color, look)))
-            .child(buttons);
-        Body { height: 40.0 + 10.0 + 4.0 + 10.0 + BUTTON, state: None, content: body.into_any_element() }
+            .rounded(px(9.0))
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .hover({
+                let hover = look.track;
+                move |row| row.bg(hover)
+            })
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .cursor_pointer()
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(if on { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(track)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                crate::app::save(cx, |settings| settings.set_option("timer", option, serde_json::Value::Bool(!on)));
+                // The session takes it up, or lets go, now rather than at the next beat.
+                crate::focus::reconcile(cx);
+            }));
+        reachable(row, self.handles.get(id, live, cx)).into_any_element()
+    }
+
+    /// The month, from the island's calendar: the days' initials and a row for each week, the week
+    /// numbers in a column of their own where weeks begin on Monday. Today wears a ring, not a fill:
+    /// the number stays in the text's own color. The arrows move by a month.
+    fn today(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let locale = Locale::system();
+        let today = local(self.data.now).date();
+        let shown = month_away(today, self.data.months);
+        let monday_first = locale.weeks_start_on_monday();
+        let weeks = month(shown, today, monday_first);
+        let initials = div().flex().h(px(model::INITIALS_ROW)).child(div().w(px(24.0)).flex_none()).children(
+            locale.day_initials().into_iter().map(|initial| {
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .text_color(look.muted)
+                    .child(SharedString::from(initial))
+            }),
+        );
+        let rows = weeks.iter().map(|week| {
+            let number = if monday_first { week.iso.to_string() } else { String::new() };
+            let days = week.days.iter().map(|day| {
+                let mark = div()
+                    .size(px(model::DAY_ROW))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .border_2()
+                    .border_color(if day.today { look.accent } else { gpui_kit::transparent_black() })
+                    .text_color(if day.in_month { look.fg } else { look.muted })
+                    .when(day.today, |mark| mark.font_weight(FontWeight::BOLD))
+                    .child(SharedString::from(day.number.to_string()));
+                div().flex_1().h(px(model::DAY_ROW)).flex().items_center().justify_center().child(mark)
+            });
+            div()
+                .flex()
+                .h(px(model::DAY_ROW))
+                .child(
+                    div()
+                        .w(px(24.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.5))
+                        .text_color(look.muted)
+                        .child(SharedString::from(number)),
+                )
+                .children(days)
+        });
+        let title = locale.month_year(&shown.to_zoned(local(self.data.now).time_zone().clone()).unwrap_or_else(|_| local(self.data.now)));
+        let arrows = div()
+            .flex()
+            .gap(px(2.0))
+            .my(px(-2.0))
+            .child(
+                icon_button("month-back", CHEV_LEFT, "Previous month", 24.0, true, self.handles.get("month-back", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.browse(-1, cx))),
+            )
+            .child(
+                icon_button("month-next", CHEV_RIGHT, "Next month", 24.0, true, self.handles.get("month-next", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.browse(1, cx))),
+            );
+        let count = weeks.len();
+        Body {
+            height: model::month_body(count),
+            state: Some(title.into()),
+            action: Some(arrows.into_any_element()),
+            content: div().flex().flex_col().mt(px(-4.0)).child(initials).children(rows).into_any_element(),
+        }
+    }
+
+    /// What the computer just heard: the newest two lines, a click copies one, and a button starts
+    /// or stops the listening.
+    fn heard(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let phase = self.data.hearing.clone();
+        let now = self.data.now;
+        let state = model::heard_state(&phase);
+        let action = model::heard_button(&phase).map(|label| {
+            let main = !matches!(phase, Hearing::Listening { .. });
+            button("heard-toggle", label, main && label == "Listen", self.handles.get("heard-toggle", live, cx), look)
+                .h(px(26.0))
+                .px(px(10.0))
+                .my(px(-3.0))
+                .on_click(cx.listener(|host, _, _, cx| host.listen(cx)))
+                .into_any_element()
+        });
+        let lines = model::latest_lines(&self.data.heard);
+        if lines.is_empty() {
+            let text = match &phase {
+                Hearing::Error { message } => message.clone(),
+                Hearing::NeedsModel => "Dictation's speech model isn't downloaded".into(),
+                _ => "Nothing heard yet".into(),
+            };
+            return Body { height: model::EMPTY_BODY, state: Some(state.into()), action, content: plain(text, look) };
+        }
+        let rows: Vec<AnyElement> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let text = line.text.clone();
+                let copied = self.data.copied.is_some_and(|(at, until)| at == index && until > now);
+                let when = if copied { "Copied".to_string() } else { time_of(line.at) };
+                let row = div()
+                    .id(("heard", index))
+                    .h(px(model::HEARD_ROW))
+                    .px(px(6.0))
+                    .mx(px(-6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(9.0))
+                    .border_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .hover({
+                        let hover = look.track;
+                        move |row| row.bg(hover)
+                    })
+                    .focus_visible({
+                        let ring = look.fg;
+                        move |style| style.border_color(ring)
+                    })
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(format!("Copy: {text}"))
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text.clone())))
+                    .child(div().flex_none().text_size(px(11.0)).text_color(look.muted).child(SharedString::from(when)))
+                    .on_click(cx.listener(move |host, _, _, cx| host.copy_heard(index, text.clone(), cx)));
+                reachable(row, self.handles.get(&format!("heard:{index}"), live, cx)).into_any_element()
+            })
+            .collect();
+        let count = rows.len();
+        Body {
+            height: model::stacked(count, model::HEARD_ROW, 0.0),
+            state: Some(state.into()),
+            action,
+            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        }
+    }
+
+    /// The notifications of each app, newest first: pressing a row does what the notification offers
+    /// (or takes it away where it offers nothing), the cross takes the whole row away.
+    fn notifications(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let groups = model::grouped(&self.data.history);
+        let state = model::unread_line(&self.data.history);
+        if groups.is_empty() {
+            return Body { height: model::EMPTY_BODY, state: None, action: None, content: plain("Nothing new", look) };
+        }
+        let center = Arc::clone(&cx.global::<Ain>().services.notifications);
+        let now = self.data.now;
+        let rows: Vec<AnyElement> =
+            groups
+                .iter()
+                .take(model::MOST_ROWS)
+                .enumerate()
+                .map(|(index, group)| {
+                    let (for_row, for_cross) = (Arc::clone(&center), Arc::clone(&center));
+                    let (newest, action) =
+                        (group.ids.first().cloned().unwrap_or_default(), group.action.as_ref().map(|action| action.0.clone()));
+                    let (ids, label) = (group.ids.clone(), group.label.clone());
+                    let name = div()
+                        .truncate()
+                        .flex()
+                        .gap(px(5.0))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(group.label.clone()))
+                        .when(group.count > 1, |name| {
+                            name.child(
+                                div()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(look.muted)
+                                    .child(SharedString::from(format!("· {}", group.count))),
+                            )
+                        });
+                    let text =
+                        div().flex_1().min_w_0().flex().flex_col().child(name).child(
+                            div().truncate().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(group.latest.clone())),
+                        );
+                    let tile = div()
+                        .size(px(28.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.0))
+                        .bg(look.track)
+                        .child(crate::notices::icon(&group.icon).size(px(15.0)).text_color(look.fg));
+                    let row = div()
+                        .id(("note", index))
+                        .h(px(model::NOTE_ROW))
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .rounded(px(9.0))
+                        .border_2()
+                        .border_color(gpui_kit::transparent_black())
+                        .hover({
+                            let hover = look.track;
+                            move |row| row.bg(hover)
+                        })
+                        .focus_visible({
+                            let ring = look.fg;
+                            move |style| style.border_color(ring)
+                        })
+                        .cursor_pointer()
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(format!("{label}: {}", group.latest)))
+                        .child(tile)
+                        .child(text)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.0))
+                                .text_color(look.muted)
+                                .child(SharedString::from(ago(now.saturating_sub(group.at)))),
+                        )
+                        .on_click(move |_, _, _| match &action {
+                            Some(action) => for_row.act(&newest, action),
+                            None => for_row.remove(&newest),
+                        });
+                    let row = reachable(row, self.handles.get(&format!("note:{index}"), live, cx));
+                    let cross = icon_button(
+                        ("note-dismiss", index),
+                        CLOSE,
+                        "Dismiss",
+                        28.0,
+                        true,
+                        self.handles.get(&format!("note-dismiss:{index}"), live, cx),
+                        look,
+                    )
+                    .on_click(move |_, _, _| {
+                        for id in &ids {
+                            for_cross.remove(id);
+                        }
+                    });
+                    div().flex().items_center().gap(px(2.0)).child(row).child(cross).into_any_element()
+                })
+                .collect();
+        let count = rows.len();
+        let clear = {
+            let center = Arc::clone(&center);
+            button("notes-clear", "Clear", false, self.handles.get("notes-clear", live, cx), look)
+                .h(px(26.0))
+                .px(px(10.0))
+                .my(px(-3.0))
+                .on_click(move |_, _, _| center.clear())
+        };
+        Body {
+            height: model::stacked(count, model::NOTE_ROW, 0.0),
+            state: (!state.is_empty()).then(|| state.into()),
+            action: Some(clear.into_any_element()),
+            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        }
+    }
+
+    /// The actions reached for most, each with the keys that run it. The overview leaves first, so
+    /// the action finds the screen as it was before it.
+    fn quick(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let chosen = cx.global::<Ain>().settings.shortcuts.clone();
+        let entries = shortcuts::entries();
+        let rows: Vec<AnyElement> = model::QUICK
+            .iter()
+            .enumerate()
+            .filter_map(|(at, id)| entries.iter().find(|entry| entry.id() == *id).map(|entry| (at, entry)))
+            .map(|(at, entry)| {
+                let caps: Vec<String> = shortcuts::shortcut_of(entry, &chosen).map(|keys| shortcuts::keycaps(&keys)).unwrap_or_default();
+                let label = entry.command.label;
+                let row = div()
+                    .id(("quick", at))
+                    .h(px(model::QUICK_ROW))
+                    .px(px(6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(9.0))
+                    .border_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .hover({
+                        let hover = look.track;
+                        move |row| row.bg(hover)
+                    })
+                    .focus_visible({
+                        let ring = look.fg;
+                        move |style| style.border_color(ring)
+                    })
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(if caps.is_empty() { label.to_string() } else { format!("{label}, {}", caps.join("+")) })
+                    .child(ui::icon(entry.widget.icon).size(px(16.0)).text_color(look.muted))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(div().flex().flex_none().gap(px(3.0)).children(caps.into_iter().map(|cap| key(cap, look))))
+                    .on_click(cx.listener(move |host, _, window, cx| host.leave(Then::Quick(at), window, cx)));
+                reachable(row, self.handles.get(&format!("quick:{at}"), live, cx)).into_any_element()
+            })
+            .collect();
+        if rows.is_empty() {
+            return Body { height: model::EMPTY_BODY, state: None, action: None, content: plain("No quick action on this computer", look) };
+        }
+        let count = rows.len();
+        Body {
+            height: model::stacked(count, model::QUICK_ROW, 0.0),
+            state: None,
+            action: None,
+            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        }
     }
 
     fn machine(&self, look: &Look) -> Body {
         let Some(stats) = self.data.stats else {
-            return Body { height: model::EMPTY_BODY, state: None, content: plain("Reading the machine…", look) };
+            return Body { height: model::EMPTY_BODY, state: None, action: None, content: plain("Reading the machine…", look) };
         };
         let line = |label: &'static str, part: f32, value: String, id: &'static str| {
             let high = part > 0.85;
@@ -796,7 +1211,7 @@ impl Host {
             .child(line("CPU", stats.cpu / 100.0, format!("{} %", model::percent(stats.cpu / 100.0)), "cpu"))
             .child(line("RAM", model::memory_part(stats.mem_used, stats.mem_total), model::memory(stats.mem_used, stats.mem_total), "ram"))
             .child(network);
-        Body { height: model::stacked(3, 22.0, 6.0), state: None, content: body.into_any_element() }
+        Body { height: model::stacked(3, 22.0, 6.0), state: None, action: None, content: body.into_any_element() }
     }
 
     fn privacy(&self, look: &Look) -> Body {
@@ -804,6 +1219,7 @@ impl Host {
             return Body {
                 height: 34.0,
                 state: None,
+                action: None,
                 content: div().text_color(look.muted).child("This system doesn't say who uses the microphone").into_any_element(),
             };
         };
@@ -812,7 +1228,12 @@ impl Host {
         let body = div().h(px(34.0)).flex().items_start().gap(px(10.0)).child(dot).child(
             div().flex_1().min_w_0().line_clamp(2).text_color(if active { look.fg } else { look.muted }).child(SharedString::from(line)),
         );
-        Body { height: 34.0, state: Some(if active { "in use".into() } else { "idle".into() }), content: body.into_any_element() }
+        Body {
+            height: 34.0,
+            state: Some(if active { "in use".into() } else { "idle".into() }),
+            action: None,
+            content: body.into_any_element(),
+        }
     }
 
     /// The keys that work here, under the panels. The last says how to leave with the command's own shortcut.
