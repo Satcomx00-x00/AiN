@@ -3,6 +3,12 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.26.0](https://github.com/Satcomx00-x00/AiN/compare/v0.25.2..v0.26.0) - 2026-12-15
+
+### Features
+
+- **overview:** The agent's chat in the middle, with every harness's commands, skills and MCP ([#90](https://github.com/Satcomx00-x00/AiN/pull/90)) ([a050d74](https://github.com/Satcomx00-x00/AiN/commit/a050d744819640019a6fdfd1a8a0d05198d18db4))
+- **overview:** Notifications, focus, Do now, a month and what was heard ([#93](https://github.com/Satcomx00-x00/AiN/pull/93)) ([720682a](https://github.com/Satcomx00-x00/AiN/commit/720682aaf9dc5b8ae90aa47ece5507c372e89a6c))
 ## [0.25.2](https://github.com/Satcomx00-x00/AiN/compare/v0.25.1..v0.25.2) - 2026-12-14
 
 ### Miscellaneous
