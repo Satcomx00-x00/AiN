@@ -75,7 +75,7 @@ pub enum Voice {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolStatus {
     Pending,
@@ -84,7 +84,7 @@ pub enum ToolStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Entry {
     /// What the user asked.
@@ -103,20 +103,63 @@ pub enum Entry {
     Plan {
         steps: Vec<Step>,
     },
+    /// Something AiN says in the conversation, not the agent: it started over, for one.
+    Note {
+        text: String,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub text: String,
     pub done: bool,
 }
 
+/// What a slash command is. The harness only says its name and what it does; which it is comes
+/// from its own files (`discover`) or from how it is named.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SlashKind {
+    /// A command: the harness's own, or a file of the user's or a plugin's.
+    #[default]
+    Command,
+    /// A skill (a folder with a `SKILL.md`), which the harness lists among its commands.
+    Skill,
+    /// A prompt of an MCP server: `mcp__server__prompt`.
+    Mcp,
+}
+
+/// A command the user can give the agent by typing `/` and its name, as the harness knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Slash {
+    /// Without the slash: `review`, `plugin:command`, `mcp__server__prompt`.
+    pub name: String,
+    pub description: String,
+    /// What it takes after its name, when it takes something: `[message]`.
+    pub hint: Option<String>,
+    pub kind: SlashKind,
+    /// Whether the running harness listed it, which is what says it will run. One only its files
+    /// say is there is still offered: the harness may not have started yet, or load it later.
+    pub advertised: bool,
+}
+
 /// Everything the page draws.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
     pub phase: Phase,
     pub entries: Vec<Entry>,
     /// The harness's id while one is running.
     pub harness: Option<String>,
     pub voice: Voice,
+    /// The commands the harness last listed, kept after its session ends: it lists them again,
+    /// changed, whenever they change (a skill installed, a server connected) and at each start.
+    pub commands: Vec<Slash>,
+    /// Whose `commands` are.
+    pub commands_harness: Option<String>,
+    /// The harness the conversation shown belongs to, when it has one: it goes on with that one
+    /// when the next prompt is asked, though none runs now.
+    pub held: Option<String>,
+    /// Its own id, in the list of kept conversations (empty until the harness has given it a session).
+    pub held_id: Option<String>,
 }

@@ -2,7 +2,7 @@
 //! which side each sits on, how tall each is, and the words and numbers they say. Kept pure so it
 //! can be tested as it is.
 
-use ain_core::features::cockpit::{Phase, View};
+use ain_core::features::cockpit::{Entry, Phase, View};
 
 /// A panel of the overview. Each one answers to a widget of the island, and shows what that
 /// widget knows, in a form that fits a column.
@@ -80,19 +80,32 @@ impl Panel {
     }
 }
 
-/// Whether `panel` is on show, given the ids the settings say are hidden.
-pub fn shown(hidden: &[String], panel: Panel) -> bool {
-    !hidden.iter().any(|id| id == panel.id())
+/// What the settings keep to say the chat in the middle is hidden, as a panel's id says it.
+pub const CHAT_ID: &str = "chat";
+
+/// Whether what is called `id` is on show, given the ids the settings say are hidden.
+pub fn is_shown(hidden: &[String], id: &str) -> bool {
+    !hidden.iter().any(|hidden| hidden == id)
 }
 
-/// The hidden ids once `panel` is toggled: hidden if it was shown, shown if it was hidden. Ids
-/// this version doesn't know are kept, so a newer version's choices survive.
-pub fn toggled(hidden: &[String], panel: Panel) -> Vec<String> {
-    if shown(hidden, panel) {
-        hidden.iter().cloned().chain([panel.id().to_string()]).collect()
+/// The hidden ids once `id` is toggled: hidden if it was shown, shown if it was hidden. Ids this
+/// version doesn't know are kept, so a newer version's choices survive.
+pub fn toggled_id(hidden: &[String], id: &str) -> Vec<String> {
+    if is_shown(hidden, id) {
+        hidden.iter().cloned().chain([id.to_string()]).collect()
     } else {
-        hidden.iter().filter(|id| *id != panel.id()).cloned().collect()
+        hidden.iter().filter(|other| *other != id).cloned().collect()
     }
+}
+
+/// Whether `panel` is on show, given the ids the settings say are hidden.
+pub fn shown(hidden: &[String], panel: Panel) -> bool {
+    is_shown(hidden, panel.id())
+}
+
+/// The hidden ids once `panel` is toggled.
+pub fn toggled(hidden: &[String], panel: Panel) -> Vec<String> {
+    toggled_id(hidden, panel.id())
 }
 
 /// The panels of a column, shown or not, from the top down.
@@ -211,10 +224,11 @@ pub enum Mood {
 /// What the agent panel says in its headline and under it, and how to take it. Without a
 /// harness running, the headline says so rather than repeat the panel's own name.
 pub fn agent_line(view: &View) -> (String, String, Mood) {
-    let who = view.harness.as_deref().map(harness_name);
+    let who = view.harness.as_deref().or(view.held.as_deref()).map(harness_name);
     let name = who.clone().unwrap_or_else(|| "No agent running".into());
     match &view.phase {
         Phase::Idle if who.is_none() => (name, "Ask it something to start one".into(), Mood::Quiet),
+        Phase::Idle if view.harness.is_none() => (name, "Goes on when you write".into(), Mood::Quiet),
         Phase::Idle => (name, "Ready for a request".into(), Mood::Quiet),
         Phase::Starting => (name, "Starting…".into(), Mood::Working),
         Phase::Thinking => (name, "Working on it…".into(), Mood::Working),
@@ -222,6 +236,97 @@ pub fn agent_line(view: &View) -> (String, String, Mood) {
         Phase::Missing { harness, .. } => (harness_name(harness), "Isn't installed".into(), Mood::Wrong),
         Phase::Failed { message } => (name, message.clone(), Mood::Wrong),
     }
+}
+
+/// The widest the agent's chat gets, and the narrowest that is still worth showing.
+const CHAT_MOST: f32 = 840.0;
+const CHAT_LEAST: f32 = 380.0;
+/// With a rail beside it, the narrowest it is still given: the rail is what gives way below it.
+const CHAT_WITH_RAIL: f32 = 600.0;
+/// The room kept between a column and the chat.
+const CHAT_GAP: f32 = 24.0;
+/// The widest the rail of conversations gets, the narrowest that is still worth showing, and the
+/// room kept between it and the chat.
+const RAIL_MOST: f32 = 280.0;
+const RAIL_LEAST: f32 = 220.0;
+const RAIL_GAP: f32 = 20.0;
+/// How tall the chat is for its width, when the window has the room: a page, not a strip.
+const TALL: f32 = 1.35;
+
+/// Where the chat and its rail go: how wide each is, and how tall the chat is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatLayout {
+    pub chat: f32,
+    /// The rail of conversations on its left, when the window has room for it.
+    pub rail: Option<f32>,
+}
+
+/// The chat in a window `viewport` wide, whose columns are `column` wide at `margin` from its
+/// edges: centred between them, as wide as it can be up to `CHAT_MOST`, and with a rail on its left
+/// when what is left of the room beside it is enough (the chat gives up width, down to
+/// `CHAT_WITH_RAIL`, rather than lose the rail). `None` where the columns leave too little room.
+pub fn chat_layout(viewport: f32, column: f32, margin: f32) -> Option<ChatLayout> {
+    let room = viewport - 2.0 * (margin + column + CHAT_GAP);
+    if room < CHAT_LEAST {
+        return None;
+    }
+    let with_rail = room.min(CHAT_MOST).min(room - 2.0 * (RAIL_LEAST + RAIL_GAP));
+    if with_rail >= CHAT_WITH_RAIL {
+        let beside = (room - with_rail) / 2.0 - RAIL_GAP;
+        return Some(ChatLayout { chat: with_rail, rail: Some(beside.min(RAIL_MOST)) });
+    }
+    Some(ChatLayout { chat: room.min(CHAT_MOST), rail: None })
+}
+
+/// How tall the chat is in `room` px of height, for its `width`: the room it has, never more than a
+/// page of that width; and where it starts, centred in what it doesn't use.
+pub fn chat_height(room: f32, width: f32) -> (f32, f32) {
+    let height = room.min(width * TALL).max(320.0_f32.min(room));
+    (height, ((room - height) / 2.0).max(0.0))
+}
+
+/// Whether the agent is at work: nothing new is asked meanwhile.
+pub fn busy(view: &View) -> bool {
+    matches!(view.phase, Phase::Starting | Phase::Thinking | Phase::Asking { .. })
+}
+
+/// What sending `typed` asks of the agent: the text without the space around it. Nothing when
+/// there is none, or while the agent works.
+pub fn to_send(typed: &str, view: &View) -> Option<String> {
+    let text = typed.trim();
+    (!text.is_empty() && !busy(view)).then(|| text.to_string())
+}
+
+/// The last thing the user asked, which "Try again" asks once more.
+pub fn last_prompt(view: &View) -> Option<&str> {
+    view.entries.iter().rev().find_map(|entry| match entry {
+        Entry::User { text } => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+/// What the empty chat offers to ask.
+pub const SUGGESTIONS: [&str; 3] = ["What can you do here?", "What is in your working folder?", "Draft a short to-do list for today"];
+
+/// Whether a transcript `scrolled` px down, of `most` it can, is at its end (a little short of it
+/// counts): what is new then keeps it there, and what is read higher up is left be.
+pub fn at_end(scrolled: f32, most: f32) -> bool {
+    most - scrolled <= 24.0
+}
+
+/// A signature of what the transcript says: how many entries, and how much text they hold in all.
+/// It changes when an entry is added or one grows as the agent writes it.
+pub fn transcript_size(view: &View) -> (usize, usize) {
+    let text = view
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            Entry::User { text } | Entry::Agent { text } | Entry::Note { text } => text.len(),
+            Entry::Tool { title, status, .. } => title.len() + *status as usize,
+            Entry::Plan { steps } => steps.iter().map(|step| step.text.len() + usize::from(step.done)).sum(),
+        })
+        .sum();
+    (view.entries.len(), text)
 }
 
 /// How a timer or a deadline reads: "42 s" under a minute, "3:12" over.
@@ -285,6 +390,17 @@ mod tests {
         assert_eq!(toggled(&hidden, Panel::Music), ids(&["machine", "from-a-newer-version", "music"]));
         assert_eq!(toggled(&hidden, Panel::Machine), ids(&["from-a-newer-version"]));
         assert_eq!(toggled(&toggled(&hidden, Panel::Timer), Panel::Timer), hidden);
+    }
+
+    #[test]
+    fn hides_and_shows_the_chat_with_the_same_list_as_the_panels() {
+        let hidden = ids(&["machine"]);
+        assert!(is_shown(&hidden, CHAT_ID));
+        let without = toggled_id(&hidden, CHAT_ID);
+        assert_eq!(without, ids(&["machine", "chat"]));
+        assert!(!is_shown(&without, CHAT_ID) && shown(&without, Panel::Music), "a panel's id is not the chat's");
+        assert_eq!(toggled_id(&without, CHAT_ID), hidden);
+        assert!(Panel::ALL.iter().all(|panel| panel.id() != CHAT_ID), "no panel takes the chat's id");
     }
 
     #[test]
@@ -384,5 +500,70 @@ mod tests {
         for typed in ["", "abc", "0", "1441", "-5", "5 s", "1h x", "h30", "1h30x", "."] {
             assert_eq!(minutes_in(typed), None, "{typed:?}");
         }
+    }
+
+    #[test]
+    fn centres_the_chat_between_the_columns_with_a_rail_when_there_is_room() {
+        // 2576 px: the columns leave 1856, the chat takes 840 and the rail 280 of what is beside it.
+        assert_eq!(chat_layout(2576.0, 312.0, 24.0), Some(ChatLayout { chat: 840.0, rail: Some(280.0) }));
+        // 1920 px: 1200 left; the chat gives up width (720) rather than lose the rail (220).
+        assert_eq!(chat_layout(1920.0, 312.0, 24.0), Some(ChatLayout { chat: 720.0, rail: Some(220.0) }));
+        // Too narrow for a rail: the chat has the room, up to its widest.
+        assert_eq!(chat_layout(1700.0, 312.0, 24.0), Some(ChatLayout { chat: 840.0, rail: None }));
+        assert_eq!(chat_layout(1440.0, 312.0, 24.0), Some(ChatLayout { chat: 720.0, rail: None }));
+        assert_eq!(chat_layout(1099.0, 312.0, 24.0), None);
+        assert_eq!(chat_layout(1100.0, 312.0, 24.0).map(|layout| layout.chat), Some(380.0));
+    }
+
+    #[test]
+    fn makes_the_chat_a_page_and_centres_it_in_what_it_does_not_use() {
+        // A tall window: a page of the chat's width, the rest split above and below.
+        let (height, top) = chat_height(1268.0, 840.0);
+        assert_eq!((height, top), (1134.0, 67.0));
+        // A short one: all of it, from the top.
+        assert_eq!(chat_height(900.0, 720.0), (900.0, 0.0));
+        assert_eq!(chat_height(200.0, 720.0), (200.0, 0.0), "never taller than the room, though it likes 320");
+    }
+
+    #[test]
+    fn sends_what_was_typed_trimmed_and_never_while_the_agent_works() {
+        let view = |phase| View { phase, ..View::default() };
+        assert_eq!(to_send("  list the files \n", &view(Phase::Idle)), Some("list the files".into()));
+        assert_eq!(to_send(" \n ", &view(Phase::Idle)), None);
+        assert_eq!(to_send("more", &view(Phase::Thinking)), None);
+        assert_eq!(
+            to_send("more", &view(Phase::Failed { message: "no network".into() })),
+            Some("more".into()),
+            "a failure can be tried again"
+        );
+    }
+
+    #[test]
+    fn remembers_the_last_thing_asked_to_ask_it_again() {
+        let mut view = View::default();
+        assert_eq!(last_prompt(&view), None);
+        view.entries = vec![
+            Entry::User { text: "first".into() },
+            Entry::Agent { text: "done".into() },
+            Entry::User { text: "second".into() },
+            Entry::Agent { text: "partly".into() },
+        ];
+        assert_eq!(last_prompt(&view), Some("second"));
+    }
+
+    #[test]
+    fn follows_a_transcript_only_from_its_end() {
+        assert!(at_end(0.0, 0.0) && at_end(500.0, 510.0) && at_end(500.0, 524.0));
+        assert!(!at_end(100.0, 500.0));
+    }
+
+    #[test]
+    fn notices_an_entry_added_or_growing() {
+        let mut view = View { entries: vec![Entry::Agent { text: "he".into() }], ..View::default() };
+        let before = transcript_size(&view);
+        view.entries = vec![Entry::Agent { text: "hello".into() }];
+        assert_ne!(transcript_size(&view), before, "the agent wrote more");
+        view.entries.push(Entry::User { text: "ok".into() });
+        assert_eq!(transcript_size(&view).0, 2);
     }
 }

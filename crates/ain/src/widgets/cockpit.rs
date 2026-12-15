@@ -66,6 +66,8 @@ pub const META: Meta = Meta {
         Field::new("keywords", "Ask for a click when a tool's name has", Kind::List { placeholder: "send" })
             .hint("Other changes take a yes, spoken or clicked.")
             .in_panel(),
+        Field::new("remember", "Keep conversations", Kind::Toggle(true))
+            .hint("Kept on this computer so that one comes back after a restart and can be taken up again from the chat."),
         Field::new("speakReplies", "Read replies aloud when you spoke", Kind::Toggle(true))
             .hint("With Read aloud's voice. Talking or typing stops it."),
         // The MCP servers every harness gets, as JSON (the backend's `mcp::Spec`), edited in the panel.
@@ -215,12 +217,12 @@ fn report(what: &str, result: ain_core::Res<()>) {
 }
 
 /// Allows or refuses the tool call waiting under `id`.
-fn answer(cx: &mut App, id: u32, allow: bool) {
+pub(crate) fn answer(cx: &mut App, id: u32, allow: bool) {
     report("couldn't answer", cx.global::<Ain>().services.cockpit.answer(id, allow));
 }
 
 /// Allows the tool call waiting under `id`, and that tool from now on.
-fn always(cx: &mut App, id: u32) {
+pub(crate) fn always(cx: &mut App, id: u32) {
     let services = cx.global::<Ain>().services.clone();
     report("couldn't allow for good", services.cockpit.always(id));
     // The backend wrote the tool into the settings itself: the app takes them in, or its next
@@ -234,6 +236,7 @@ fn entry_node(entry: &Entry, look: &Look) -> Div {
     match entry {
         Entry::User { text } => line().self_end().opacity(0.7).child(SharedString::from(text.clone())),
         Entry::Agent { text } => line().child(SharedString::from(text.clone())),
+        Entry::Note { text } => line().text_size(px(11.5)).opacity(0.65).child(SharedString::from(text.clone())),
         Entry::Tool { title, status, .. } => line()
             .text_size(px(11.5))
             .opacity(0.75)
@@ -873,7 +876,7 @@ mod tests {
     }
 
     fn view(phase: Phase, entries: Vec<Entry>, voice: Voice) -> View {
-        View { phase, entries, harness: Some("claude".into()), voice }
+        View { phase, entries, harness: Some("claude".into()), voice, ..View::default() }
     }
 
     fn alert(text: &'static str, wide: bool) -> Option<Glance> {

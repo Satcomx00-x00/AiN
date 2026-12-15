@@ -1,14 +1,18 @@
 //! The overview: a shortcut puts every widget over the whole screen at once, on the screen under
 //! the pointer, the way the Xbox Game Bar does. Panels run down the two sides and show what each
 //! widget knows (music and volume, the clipboard, the agent, the timer, the machine, who has the
-//! microphone) with the few things to do about it; the middle is left free for the dialogs a
-//! panel asks for. The shortcut again, Esc, a click beside the panels or looking elsewhere
+//! microphone) with the few things to do about it; the middle holds the chat with the agent, and the
+//! dialogs a panel asks for come over it. The shortcut again, Esc, a click beside the panels or looking elsewhere
 //! takes it away. A new window each time, closed rather than hidden: it holds nothing between.
 
+mod chat;
 mod dialogs;
 mod model;
 mod motion;
 mod panels;
+mod rails;
+mod sessions;
+mod slash;
 
 use std::{
     sync::Arc,
@@ -162,6 +166,8 @@ enum Dialog {
 enum Wanted {
     History,
     Timer,
+    /// The chat's field, which would take the key's own character in.
+    Chat,
 }
 
 /// What the panels show: the widgets' own state, kept up to date while the overview is up.
@@ -209,6 +215,10 @@ pub struct Host {
     mounted: [bool; Panel::ALL.len()],
     /// Which panel was last hidden or shown, as `dialog_turn` does for dialogs.
     mount_turn: [u64; Panel::ALL.len()],
+    /// The agent's chat, in the middle.
+    chat: chat::Chat,
+    /// Whether it is on the screen as of the last frame: what the agent's panel needn't offer again.
+    chat_visible: bool,
     /// Only a window that had the focus can lose it.
     was_active: bool,
 }
@@ -251,6 +261,8 @@ impl Host {
             dialog_listening: None,
             mounted: Panel::ALL.map(|panel| model::shown(&hidden, panel)),
             mount_turn: [0; Panel::ALL.len()],
+            chat: chat::Chat::new(window, cx),
+            chat_visible: false,
             was_active: false,
         };
         host.thumbs.follow(&host.data.clips);
@@ -272,6 +284,7 @@ impl Host {
             cx.notify();
         });
         widget::follow::<ViewChanged, _>(cx, |host, ViewChanged(view), cx| {
+            host.chat_follow(&view);
             host.data.agent = view;
             host.agent_changed(cx);
             cx.notify();
@@ -312,6 +325,8 @@ impl Host {
         })
         .detach();
         window.focus(&host.focus, cx);
+        host.rescan(true, cx);
+        host.reload_sessions(true, cx);
         host
     }
 
@@ -328,6 +343,13 @@ impl Host {
             self.data.clips = clips;
         }
         self.clock.update(cx, |clock, cx| clock.settle(now, cx));
+        self.chat.tick(now);
+        // The harness's files again: a skill installed meanwhile shows with nothing restarted.
+        if self.chat_shown(cx) {
+            self.rescan(false, cx);
+            // The rail beside the chat lists them, and the sheet too.
+            self.reload_sessions(false, cx);
+        }
         cx.notify();
     }
 
@@ -510,6 +532,42 @@ impl Host {
         self.open_dialog(Dialog::Timer(timer), Some(listening), cx);
     }
 
+    /// The "Ask the agent" button: the chat's field when there is room for the chat, else the agent's own window.
+    fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_fits(window) {
+            self.open_chat(window, cx);
+        } else {
+            self.leave(Then::Ask, window, cx);
+        }
+    }
+
+    /// The agent's request, if one waits: in the chat when there is room for it, where the keyboard
+    /// starts on the refusal, else as a dialog.
+    fn review_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.data.agent.phase, Phase::Asking { .. }) {
+            return;
+        }
+        if !self.chat_fits(window) {
+            return self.open_permission(window, cx);
+        }
+        // Hidden, the chat comes first; its card is there a moment later.
+        let was_hidden = !self.chat_shown(cx);
+        if was_hidden {
+            self.open_chat(window, cx);
+        }
+        cx.spawn_in(window, async move |host, cx| {
+            if was_hidden {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+            }
+            let _ = host.update_in(cx, |host, window, cx| {
+                if let Some(refuse) = host.handles.get("chat-refuse", true, cx) {
+                    window.focus(&refuse, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The agent's request, if one waits. Focus goes to its first button, the refusal.
     fn open_permission(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.data.agent.phase, Phase::Asking { .. }) {
@@ -575,6 +633,7 @@ impl Host {
                 match wanted {
                     Wanted::History => host.open_history(window, cx),
                     Wanted::Timer => host.open_timer(window, cx),
+                    Wanted::Chat => host.open_chat(window, cx),
                 }
             });
         })
@@ -588,6 +647,12 @@ impl Host {
         let plain = !keystroke.modifiers.control && !keystroke.modifiers.alt && !keystroke.modifiers.platform;
         if keystroke.key == "escape" {
             cx.stop_propagation();
+            // A dropdown of the chat goes first.
+            if self.dialog.is_none() && self.chat.sessions.menu().is_some() {
+                self.chat.sessions.close_menu();
+                cx.notify();
+                return;
+            }
             match self.dialog {
                 None => self.leave(Then::Nothing, window, cx),
                 Some(Dialog::Permission) => self.close_dialog(window, cx),
@@ -596,10 +661,27 @@ impl Host {
             }
             return;
         }
-        if self.dialog.is_some() || self.closing || !plain {
+        // Alt and the up and down arrows go from one conversation to the next, wherever the keyboard is.
+        if keystroke.modifiers.alt
+            && !keystroke.modifiers.control
+            && matches!(keystroke.key.as_str(), "up" | "down")
+            && self.dialog.is_none()
+            && !self.closing
+            && self.chat_shown(cx)
+            && self.chat_fits(window)
+        {
+            cx.stop_propagation();
+            self.step_conversation(keystroke.key == "up", window, cx);
+            return;
+        }
+        if self.dialog.is_some() || self.closing || !plain || self.chat_focused(window, cx) {
             return;
         }
         match typed {
+            "c" | "C" if self.chat_fits(window) => {
+                cx.stop_propagation();
+                self.open_after_key(Wanted::Chat, window, cx);
+            }
             "/" => {
                 cx.stop_propagation();
                 self.leave(Then::Palette, window, cx);
@@ -649,12 +731,13 @@ impl Render for Host {
                 |veil, value| veil.opacity(motion::clamped(value)),
             );
 
-        let bar = self.bar(&look, &hidden, live, motion::Arrival::at(stage, 1, closing), cx);
-        let columns = div()
-            .absolute()
-            .inset_0()
-            .child(self.column(Side::Left, &hidden, &look, live, stage, closing, window, cx))
-            .child(self.column(Side::Right, &hidden, &look, live, stage, closing, window, cx));
+        let bar = self.bar(&look, &hidden, live, motion::Arrival::at(stage, 1, closing), window, cx);
+        self.chat_visible = self.chat.mounted_and_shown(cx) && self.chat_fits(window);
+        let left = self.column(Side::Left, &hidden, &look, live, stage, closing, window, cx);
+        let chat = self.chat(&look, live, motion::Arrival::at(stage, motion::CHAT_TURN, closing), window, cx);
+        let right = self.column(Side::Right, &hidden, &look, live, stage, closing, window, cx);
+        // In this order Tab goes down the left column, then the chat, then the right column.
+        let columns = div().absolute().inset_0().child(left).children(chat).child(right);
         let hint = self.hint(&look, motion::Arrival::at(stage, 1, closing), cx);
         let dialog = self.dialog.take().map(|dialog| {
             let layer = self.dialog_layer(&dialog, &look, cx);

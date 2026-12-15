@@ -46,6 +46,7 @@ fn dump(v: &View) {
             Entry::Agent { text } => println!("  AGENT {}", text.trim().replace('\n', " | ")),
             Entry::Tool { title, status, .. } => println!("  TOOL  [{status:?}] {title}"),
             Entry::Plan { steps } => println!("  PLAN  {} steps", steps.len()),
+            Entry::Note { text } => println!("  NOTE  {text}"),
         }
     }
 }

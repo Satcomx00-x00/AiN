@@ -177,8 +177,45 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
   known in advance, which is what lets its slot in the column glide open and shut. Every control
   has a `FocusHandle` of its own (`Handles`): only an explicit handle can be a tab stop and show
   the `focus_visible` ring, and none is made while a dialog is up, so Tab stays in the dialog;
-- `dialogs.rs` holds the dialogs of the middle: the history and the new timer are views that say
-  how they ended (`Done`), the agent's request is drawn by `Host` from the cockpit's view.
+- `chat.rs` holds the middle: the agent's chat, drawn by `Host` from the cockpit's `View` (the
+  popup and the pill show the same conversation). The conversation is a scrolling list that follows
+  what is new only while it is read from its end (`model::at_end`); the agent's answers are
+  Markdown (`TextView`, selectable), a request for a yes is a card among them, and the field is a
+  `TextareaState` that grows with what is typed and sends on Enter. The field has the keyboard
+  only when asked (<kbd>C</kbd>, a click, the agent panel's button), and the overview's letter keys
+  are text while it does; Esc gives the keyboard back before it closes anything. Where the columns
+  leave under 380 px (`model::chat_width`) there is no chat and the agent panel opens the popup;
+- `slash.rs` is the chat's commands and extensions sheet, and `ain-core`'s `cockpit/discover.rs`
+  what feeds them, in two ways that need no update when a harness changes. The running harness
+  lists its commands itself (ACP's `available_commands_update`: the whole list each time, skills and
+  MCP prompts among them): the transcript keeps the last list past the session, as `View::commands`,
+  and the chat offers it as it is. Before it has started, and for what only its files know, `discover`
+  reads the harness's own folders (commands, skills, plugins it has installed and enabled, MCP
+  servers in its config), each call afresh, from a table of where each harness keeps them. A command
+  is given by sending `/name args` as the prompt, which is all ACP asks. The chat reads the files
+  again every few seconds while it is up and when a slash is typed, off the main thread, and redraws
+  only when the result changed;
+- `sessions.rs` is the agents and conversations sheet, over `ain-core`'s `cockpit/conversations.rs`:
+  every conversation is handed to a `Keeper` thread as it changes (the last of a burst, after 0.9 s)
+  and kept as one JSON file under `data/cockpit/conversations/`, written whole and renamed over
+  the old, with an index made again from the files if it is lost. A conversation is known by its
+  first session's id and outlives the sessions: a session that idles away or fails leaves the
+  transcript in place and `drive` takes the held session up again at the next prompt (ACP
+  `session/resume`, else `session/load` with the replay not shown twice, else a new session and a
+  note in the conversation). The last one is restored when the app starts. Choosing another harness
+  saves the choice, which resets the cockpit (`Input::Reset`); opening a kept conversation saves its
+  harness, then asks to show it (`Input::Open`), in that order; a change of policy or MCP list only
+  restarts the process (`Input::Restart`) and keeps the conversation;
+- `rails.rs` draws the rail of conversations on the chat's left, and the rows it shares with the
+  dropdown that replaces it where there is no room (`sessions.rs`); Alt+Up and Alt+Down step
+  through the conversations from anywhere in the overview. `model::chat_layout` places everything:
+  the chat is centred between the columns, as wide as 840 px, giving up width down to 600 px rather
+  than lose a rail of 220–280 px, and `chat_height` makes it a page of that width, centred in the
+  height it doesn't use. The agent is chosen in a dropdown under the header's badge, and the agent's
+  panel in the column offers nothing the chat already does;
+- `dialogs.rs` holds the dialogs that come over the chat: the history and the new timer are views
+  that say how they ended (`Done`), and, where the chat has no room, the agent's request is drawn
+  by `Host` from the cockpit's view.
 
 ## Adding a feature
 

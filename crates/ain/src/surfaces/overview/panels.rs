@@ -206,9 +206,32 @@ struct Body {
 
 impl Host {
     /// The bar: the time, a button for each panel to show or hide it, the search, and the way out.
-    pub(super) fn bar(&mut self, look: &Look, hidden: &[String], live: bool, arrival: Arrival, cx: &mut Context<Self>) -> Div {
+    pub(super) fn bar(
+        &mut self,
+        look: &Look,
+        hidden: &[String],
+        live: bool,
+        arrival: Arrival,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let at = local(self.data.now);
         let (locale, twelve) = (Locale::system(), cx.global::<Ain>().settings.text("clock", "format").unwrap_or("auto").to_string());
+        // The chat is the first of them: shown or hidden like a panel, and where it has no room, the agent's window.
+        let chat_shown = model::is_shown(hidden, model::CHAT_ID) && self.chat_fits(window);
+        let chat = icon_button(
+            "show:chat",
+            Panel::Agent.icon(),
+            if chat_shown { "Hide the agent chat" } else { "Open the agent chat" },
+            BUTTON,
+            true,
+            self.handles.get("show:chat", live, cx),
+            look,
+        )
+        .aria_keyshortcuts("C")
+        .when(chat_shown, |button| button.bg(look.track))
+        .aria_toggled(if chat_shown { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+        .on_click(cx.listener(|host, _, window, cx| host.toggle_chat(window, cx)));
         let toggles: Vec<_> = Panel::ALL
             .into_iter()
             .map(|panel| {
@@ -270,6 +293,7 @@ impl Host {
             .aria_label("Overview")
             .child(clock(&at, locale, &twelve, look))
             .child(divider(look))
+            .child(chat)
             .children(toggles)
             .child(divider(look))
             .child(search)
@@ -658,21 +682,28 @@ impl Host {
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
                     .child(div().line_clamp(1).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(line))),
             );
+        // With the chat on the screen, what there is to do is done there: the panel only says how things stand.
+        let chat = self.chat_visible;
         let action = match &self.data.agent.phase {
-            ain_core::features::cockpit::Phase::Asking { .. } => {
+            _ if chat => None,
+            ain_core::features::cockpit::Phase::Asking { .. } => Some({
                 button("agent-review", "Review the request", true, self.handles.get("agent-review", live, cx), look)
-                    .on_click(cx.listener(|host, _, window, cx| host.open_permission(window, cx)))
-            }
-            ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => {
+                    .on_click(cx.listener(|host, _, window, cx| host.review_request(window, cx)))
+            }),
+            ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => Some({
                 button("agent-stop", "Stop", false, self.handles.get("agent-stop", live, cx), look).on_click(cx.listener(|_, _, _, cx| {
                     let _ = cx.global::<Ain>().services.cockpit.cancel();
                 }))
-            }
-            _ => button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
-                .on_click(cx.listener(|host, _, window, cx| host.leave(Then::Ask, window, cx))),
+            }),
+            _ => Some(
+                button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
+                    .aria_keyshortcuts("C")
+                    .on_click(cx.listener(|host, _, window, cx| host.ask_agent(window, cx))),
+            ),
         };
-        let body = div().flex().flex_col().gap(px(12.0)).child(status).child(div().flex().child(action));
-        Body { height: 40.0 + 12.0 + BUTTON, state: None, content: body.into_any_element() }
+        let height = if action.is_some() { 40.0 + 12.0 + BUTTON } else { 40.0 };
+        let body = div().flex().flex_col().gap(px(12.0)).child(status).children(action.map(|action| div().flex().child(action)));
+        Body { height, state: None, content: body.into_any_element() }
     }
 
     fn timer(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
@@ -812,6 +843,7 @@ impl Host {
             .bg(color(look.palette.bg))
             .child(item(vec!["Tab".into()], "next control"))
             .child(item(vec!["/".into()], "search"))
+            .child(item(vec!["C".into()], "chat"))
             .child(item(vec!["Esc".into()], "back"))
             .children(own.map(|own| item(own, "close")));
         let keys = motion::present(keys, "hint", arrival.target, arrival.config, (0.0, 10.0));

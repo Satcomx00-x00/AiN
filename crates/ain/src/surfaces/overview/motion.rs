@@ -12,6 +12,8 @@ pub use crate::motion::{ARRIVE, GLIDE, LEAVE, clamped, present};
 
 /// How long the window stays after it was asked to leave: its springs have settled by then.
 pub const LEAVE_FOR: Duration = Duration::from_millis(180);
+/// The step of the arrival the chat comes in at: with the first row of panels.
+pub const CHAT_TURN: usize = 3;
 /// The time between one panel starting to arrive and the next.
 pub const STAGGER: Duration = Duration::from_millis(38);
 /// The most steps a staggered arrival takes: the veil, the bar, then a row of panels at a time.

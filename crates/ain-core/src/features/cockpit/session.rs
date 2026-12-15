@@ -12,15 +12,16 @@ use agent_client_protocol::{
     Agent, ConnectTo,
     schema::ProtocolVersion,
     v1::schema::{
-        CancelNotification, ContentBlock, InitializeRequest, McpServer, NewSessionRequest, PermissionOption, PermissionOptionKind,
-        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-        SelectedPermissionOutcome, SessionId, SessionModeId, SessionModeState, SessionNotification, SetSessionModeRequest, StopReason,
-        TextContent,
+        CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, McpServer, NewSessionRequest, PermissionOption,
+        PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+        ResumeSessionRequest, SelectedPermissionOutcome, SessionId, SessionModeId, SessionModeState, SessionNotification,
+        SetSessionModeRequest, StopReason, TextContent,
     },
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
 use super::{
+    conversations::{Keeper, Record, Summary, messages_in, title_of},
     mcp,
     model::{Ask, Entry, Phase, View, Voice},
     policy::{Gate, Policy},
@@ -73,6 +74,15 @@ pub enum Input {
     },
     /// Ends the session and the harness; the next prompt starts both afresh.
     Reset,
+    /// Ends the session and the harness but not the conversation: the next prompt goes on with it
+    /// in a new process (another policy or MCP list took effect).
+    Restart,
+    /// Takes a conversation kept on this computer back as the one shown: the next prompt goes on
+    /// with it, in its harness, through the session it had if the harness still has it.
+    Open {
+        harness: String,
+        id: String,
+    },
 }
 
 pub type Inputs = Arc<AsyncMutex<mpsc::UnboundedReceiver<Input>>>;
@@ -108,19 +118,40 @@ pub struct Config {
 }
 
 /// Why a session ended without failing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum End {
     Idle,
     Reset,
+    /// Another conversation was asked for.
+    Open {
+        harness: String,
+        id: String,
+    },
     /// Every sender of inputs is gone: the app is quitting.
     Closed,
 }
 
+/// The conversation the transcript is of, once it has a harness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    harness: String,
+    /// Its own id: its first session's, kept when the harness gives it a new one. Empty until it has a session.
+    id: String,
+    created: u64,
+}
+
 #[derive(Default)]
 struct State {
+    held: Option<Held>,
+    /// What the transcript held when the conversation was last handed to be kept.
+    kept: (usize, usize),
+    /// The harness is replaying a session it loads: that is not news, the transcript has it.
+    replaying: bool,
     phase: Phase,
     transcript: Transcript,
     harness: Option<String>,
+    /// The harness the transcript's commands come from, kept after its session ends.
+    commands_harness: Option<String>,
     pending: HashMap<u32, oneshot::Sender<bool>>,
     next: u32,
     voice: Voice,
@@ -132,11 +163,65 @@ struct State {
 pub struct Shared {
     state: Mutex<State>,
     sink: Arc<dyn Sink>,
+    /// Where conversations are kept, when they are.
+    keeper: Option<Keeper>,
 }
 
 impl Shared {
     pub fn new(sink: Arc<dyn Sink>) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::default(), sink })
+        Arc::new(Self { state: Mutex::default(), sink, keeper: None })
+    }
+
+    /// Like `new`, and every conversation is handed to `keeper` as it changes.
+    pub fn keeping(sink: Arc<dyn Sink>, keeper: Keeper) -> Arc<Self> {
+        Arc::new(Self { state: Mutex::default(), sink, keeper: Some(keeper) })
+    }
+
+    /// Hands the conversation to be kept, if it has a session and has changed since it last was.
+    fn remember(&self) {
+        let Some(keeper) = &self.keeper else { return };
+        let record = {
+            let mut s = self.lock();
+            let size = s.transcript.size();
+            let (Some(held), Some(session)) = (s.held.clone(), s.session.clone()) else { return };
+            if size == s.kept || held.id.is_empty() || messages_in(s.transcript.entries()) == 0 {
+                return;
+            }
+            s.kept = size;
+            let entries = s.transcript.entries().to_vec();
+            let summary = Summary {
+                harness: held.harness,
+                id: held.id,
+                title: title_of(&entries),
+                created: held.created,
+                updated: now_ms() as u64,
+                messages: messages_in(&entries),
+            };
+            Record { summary, session: session.to_string(), entries }
+        };
+        keeper.keep(record);
+    }
+
+    /// Takes a kept conversation as the one shown: its entries, its harness and the session to go on
+    /// with. Nothing runs until the next prompt.
+    pub fn restore(&self, record: Record) {
+        {
+            let mut s = self.lock();
+            s.transcript.restore(record.entries);
+            s.kept = s.transcript.size();
+            s.held = Some(Held { harness: record.summary.harness, id: record.summary.id, created: record.summary.created });
+            s.session = Some(SessionId::new(record.session));
+            s.phase = Phase::Idle;
+            s.harness = None;
+            s.voice = Voice::Off;
+        }
+        self.sink.show(self.view());
+    }
+
+    /// The harness the conversation shown belongs to, and the session it goes on with.
+    pub fn resume(&self) -> Option<(String, SessionId)> {
+        let s = self.lock();
+        Some((s.held.as_ref()?.harness.clone(), s.session.clone()?))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -145,7 +230,16 @@ impl Shared {
 
     pub fn view(&self) -> View {
         let s = self.lock();
-        View { phase: s.phase.clone(), entries: s.transcript.entries().to_vec(), harness: s.harness.clone(), voice: s.voice.clone() }
+        View {
+            phase: s.phase.clone(),
+            entries: s.transcript.entries().to_vec(),
+            harness: s.harness.clone(),
+            voice: s.voice.clone(),
+            commands: s.transcript.commands().to_vec(),
+            commands_harness: s.commands_harness.clone(),
+            held: s.held.as_ref().map(|held| held.harness.clone()),
+            held_id: s.held.as_ref().map(|held| held.id.clone()).filter(|id| !id.is_empty()),
+        }
     }
 
     /// The session's phase.
@@ -154,6 +248,7 @@ impl Shared {
     }
 
     /// The ACP session running, or the last one to run.
+    #[cfg(test)]
     pub fn session(&self) -> Option<SessionId> {
         self.lock().session.clone()
     }
@@ -174,6 +269,7 @@ impl Shared {
     /// Changes the state, then shows the view.
     pub fn update<T>(&self, change: impl FnOnce(&mut StateRef<'_>) -> T) -> T {
         let out = change(&mut StateRef(&mut self.lock()));
+        self.remember();
         self.sink.show(self.view());
         out
     }
@@ -202,6 +298,19 @@ impl StateRef<'_> {
     }
 
     pub fn harness(&mut self, harness: Option<String>) {
+        // The commands listed are one harness's: another one lists its own.
+        if let Some(next) = &harness
+            && self.0.commands_harness.as_ref() != Some(next)
+        {
+            self.0.transcript.forget_commands();
+            self.0.commands_harness = Some(next.clone());
+        }
+        // A conversation is one harness's: another one starts a conversation of its own.
+        if let Some(next) = &harness
+            && self.0.held.as_ref().is_none_or(|held| held.harness != *next)
+        {
+            self.0.held = Some(Held { harness: next.clone(), id: String::new(), created: now_ms() as u64 });
+        }
         self.0.harness = harness;
     }
 
@@ -209,6 +318,13 @@ impl StateRef<'_> {
     pub fn clear(&mut self) {
         self.0.transcript.clear();
         self.0.session = None;
+        self.0.held = None;
+        self.0.kept = (0, 0);
+    }
+
+    /// Says something in the conversation that is not the agent's.
+    pub fn note(&mut self, text: &str) {
+        self.0.transcript.note(text);
     }
 }
 
@@ -231,8 +347,15 @@ pub async fn run(
         .v1()
         .on_receive_notification(
             async move |n: SessionNotification, _cx| {
-                let changed = on_update.lock().transcript.apply(&n.update);
+                let changed = {
+                    let mut s = on_update.lock();
+                    // A session the harness loads says what was said again: the transcript has it.
+                    let replayed =
+                        s.replaying && !matches!(n.update, agent_client_protocol::v1::schema::SessionUpdate::AvailableCommandsUpdate(_));
+                    !replayed && s.transcript.apply(&n.update)
+                };
                 if changed {
+                    on_update.remember();
                     on_update.sink.show(on_update.view());
                 }
                 Ok(())
@@ -294,12 +417,30 @@ pub async fn run(
                     return Err(agent_client_protocol::Error::new(agent_client_protocol::ErrorCode::INVALID_PARAMS, why));
                 }
                 let resumable = agent.agent_capabilities.session_capabilities.resume.is_some();
-                if let Some(id) = config.resume.clone().filter(|_| resumable) {
-                    let resume = ResumeSessionRequest::new(id.clone(), config.cwd.clone()).mcp_servers(config.mcp.clone());
-                    // A session the harness no longer has: a new one, the transcript kept.
-                    if let Ok(resumed) = cx.send_request(resume).block_task().await {
-                        return Ok((id, resumed.modes));
+                let loadable = agent.agent_capabilities.load_session;
+                if let Some(id) = config.resume.clone() {
+                    if resumable {
+                        let resume = ResumeSessionRequest::new(id.clone(), config.cwd.clone()).mcp_servers(config.mcp.clone());
+                        if let Ok(resumed) = cx.send_request(resume).block_task().await {
+                            return Ok((id, resumed.modes));
+                        }
+                    } else if loadable {
+                        // It says the conversation again as it loads it, which is not shown twice.
+                        shared.lock().replaying = true;
+                        let load = LoadSessionRequest::new(id.clone(), config.cwd.clone()).mcp_servers(config.mcp.clone());
+                        let loaded = cx.send_request(load).block_task().await;
+                        shared.lock().replaying = false;
+                        if let Ok(loaded) = loaded {
+                            return Ok((id, loaded.modes));
+                        }
                     }
+                    // A session the harness no longer has, or can't take up again: a new one, the
+                    // conversation kept as it was shown, and said so.
+                    shared.update(|s| {
+                        if !s.0.transcript.entries().is_empty() {
+                            s.note("The agent started a new session: it doesn't remember what is above.");
+                        }
+                    });
                 }
                 let request = NewSessionRequest::new(config.cwd.clone()).mcp_servers(config.mcp.clone());
                 cx.send_request(request).block_task().await.map(|created| (created.session_id, created.modes))
@@ -310,7 +451,14 @@ pub async fn run(
                     format!("no answer within {} s of starting", config.start_within.as_secs()),
                 )
             })??;
-            shared.lock().session = Some(session.clone());
+            {
+                let mut state = shared.lock();
+                state.session = Some(session.clone());
+                // The conversation is known by its first session's id.
+                if let Some(held) = state.held.as_mut().filter(|held| held.id.is_empty()) {
+                    held.id = session.to_string();
+                }
+            }
             // A harness left in a mode that acts without asking would bypass the policy: refused
             // here, the session fails rather than run unguarded.
             if let Some(mode) = switch_to(modes.as_ref(), config.ask_mode.as_deref()) {
@@ -327,6 +475,8 @@ pub async fn run(
                     Err(_) => return Ok(End::Idle),
                     Ok(None) => return Ok(End::Closed),
                     Ok(Some(Input::Reset)) => return Ok(End::Reset),
+                    Ok(Some(Input::Restart)) => return Ok(End::Idle),
+                    Ok(Some(Input::Open { harness, id })) => return Ok(End::Open { harness, id }),
                     Ok(Some(Input::Prompt(asked))) => next = Some(asked),
                     Ok(Some(Input::Cancel | Input::Answer { .. })) => {}
                 }
@@ -366,12 +516,12 @@ async fn prompt(
             }
             input = inputs.recv() => match input {
                 Some(Input::Answer { id, allow }) => { shared.answer(id, allow); }
-                Some(Input::Cancel) | Some(Input::Reset) | None => {
+                Some(Input::Cancel) | Some(Input::Reset) | Some(Input::Restart) | None => {
                     shared.drop_questions();
                     cx.send_notification(CancelNotification::new(session.clone()))?;
                 }
                 // One prompt at a time: the page disables asking while one runs.
-                Some(Input::Prompt(_)) => {}
+                Some(Input::Prompt(_) | Input::Open { .. }) => {}
             },
         }
     }
@@ -421,6 +571,7 @@ mod tests {
         ToolCallUpdateFields, ToolKind,
     };
 
+    use super::super::conversations::Store;
     use super::super::model::{Confirm, Entry};
     use super::*;
 
@@ -601,6 +752,87 @@ mod tests {
         assert_eq!(run(agent, config, "and move it".into(), Arc::new(AsyncMutex::new(rx)), Arc::clone(&shared)).await.unwrap(), End::Idle);
         let seen = started.lock().unwrap().clone();
         (seen, shared.session())
+    }
+
+    fn kept_conversation() -> Record {
+        let entries = vec![Entry::User { text: "plan the week".into() }, Entry::Agent { text: "Monday first.".into() }];
+        let summary = Summary {
+            harness: "claude".into(),
+            id: "c1".into(),
+            title: title_of(&entries),
+            created: 5,
+            updated: 6,
+            messages: messages_in(&entries),
+        };
+        Record { summary, session: "s1".into(), entries }
+    }
+
+    #[tokio::test]
+    async fn goes_on_with_a_kept_conversation_and_says_when_the_harness_no_longer_has_its_session() {
+        // The harness still has it: the conversation goes on in it, with nothing said about it.
+        let started = Modes::default();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let shared = Shared::new(Arc::new(Log::default()));
+        shared.restore(kept_conversation());
+        let config = Config {
+            harness: "claude".into(),
+            resume: shared.resume().map(|(_, session)| session),
+            ..config(Duration::from_secs(5), Duration::from_millis(50))
+        };
+        let agent = resumer(true, false, Arc::clone(&started));
+        run(agent, config.clone(), "and tuesday".into(), Arc::new(AsyncMutex::new(rx)), Arc::clone(&shared)).await.unwrap();
+        assert_eq!(*started.lock().unwrap(), ["resume s1"]);
+        let view = shared.view();
+        assert_eq!(view.entries.len(), 4, "what was said, then the prompt and its answer");
+        assert!(view.entries.iter().all(|entry| !matches!(entry, Entry::Note { .. })));
+        assert_eq!(view.held_id.as_deref(), Some("c1"), "the conversation keeps its own id");
+
+        // It no longer has it: a new session, the conversation kept as it was, and told so.
+        let started = Modes::default();
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let shared = Shared::new(Arc::new(Log::default()));
+        shared.restore(kept_conversation());
+        let agent = resumer(true, true, Arc::clone(&started));
+        run(agent, config, "and tuesday".into(), Arc::new(AsyncMutex::new(rx)), Arc::clone(&shared)).await.unwrap();
+        assert_eq!(*started.lock().unwrap(), ["resume s1", "new"], "it tried, then began again");
+        let view = shared.view();
+        assert!(matches!(&view.entries[2], Entry::Note { text } if text.contains("new session")), "{:?}", view.entries);
+        assert_eq!((view.held_id.as_deref(), view.entries.len()), (Some("c1"), 5));
+    }
+
+    #[tokio::test]
+    async fn hands_each_conversation_to_be_kept_under_its_first_sessions_id() {
+        let root = std::env::temp_dir().join(format!("ain-session-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(root.join("c"));
+        let (_tx, rx) = mpsc::unbounded_channel();
+        let shared = Shared::keeping(Arc::new(Log::default()), Keeper::spawn(store.clone(), || true).unwrap());
+        let agent = resumer(false, false, Modes::default());
+        run(
+            agent,
+            config(Duration::from_secs(5), Duration::from_millis(50)),
+            "list the files".into(),
+            Arc::new(AsyncMutex::new(rx)),
+            Arc::clone(&shared),
+        )
+        .await
+        .unwrap();
+        drop(shared);
+        let mut kept = Vec::new();
+        for _ in 0..100 {
+            kept = store.list();
+            if !kept.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            kept.iter().map(|s| (s.harness.as_str(), s.id.as_str(), s.title.as_str(), s.messages)).collect::<Vec<_>>(),
+            [("fake", "s2", "list the files", 2)]
+        );
+        let record = store.load("fake", "s2").unwrap();
+        assert_eq!(record.session, "s2");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     async fn until(log: &Log, what: impl Fn(&View) -> bool) -> View {
