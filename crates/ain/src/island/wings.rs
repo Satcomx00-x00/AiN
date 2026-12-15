@@ -1,7 +1,7 @@
-//! The island's wings: while it is open, the room on each side of it holds a widget with no card
-//! behind it, the month's calendar on the left and the latest notifications on the right. The text
-//! is white over a dark desktop and dark over a light one (see `wallpaper`), and where that isn't
-//! known, white over a soft veil. Both take the pointer over their whole area, which keeps the island
+//! The island's wings: while it is open, the room on each side of it holds a widget on a dark,
+//! see-through card, the month's calendar on the left and the latest notifications on the right. The
+//! text is white; the card is a little lighter over a dark desktop than over a bright one (see
+//! `wallpaper`), so the wings read the same on any wallpaper. Both take the pointer over their whole area, which keeps the island
 //! open while it is on them: the calendar moves by month and picks a day, a notification does its
 //! first action or goes, and everything says what it is when the pointer rests on it.
 
@@ -31,6 +31,9 @@ pub const HEIGHT: f32 = 204.0;
 const GAP: f32 = 24.0;
 /// What a wing keeps from its own edges.
 const PAD: f32 = 18.0;
+/// The card's distance from the wing's edge, which leaves room for its shadow, and its corners.
+const CARD_INSET: f32 = 6.0;
+const CARD_RADIUS: f32 = 20.0;
 /// How far a wing travels as it arrives, and how many notifications it lists.
 const TRAVEL: f32 = 28.0;
 const LISTED: usize = 4;
@@ -46,28 +49,32 @@ pub fn places(canvas: f32, panel: f32) -> Option<(f32, f32)> {
     (left >= 0.0 && right + WING <= canvas).then_some((left, right))
 }
 
-/// What the text over the desktop is drawn in.
+/// What the wings are drawn in: white text on a dark card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ink {
     pub fg: Hsla,
     pub muted: Hsla,
     /// The text on what is filled with `fg`: today's mark.
     pub on_fg: Hsla,
-    /// A soft dark glow behind the wings, for where the desktop's brightness isn't known or is in between.
-    pub veil: bool,
+    /// How opaque the card behind a wing is, 0–1; none at all with 0.
+    pub card: f32,
 }
 
+/// The card's opacity over a desktop `brightness` bright (0–1), when it is known: the brighter the
+/// desktop, the darker the card has to be for the white text to read on it.
+const CARD_OVER_DARK: f32 = 0.52;
+const CARD_OVER_BRIGHT: f32 = 0.78;
+const CARD_UNKNOWN: f32 = 0.64;
+
 /// The ink for `style` ("auto", "veil" or "none") over a desktop `brightness` bright (0–1), if known.
+/// "auto" fits the card to the desktop, "veil" keeps it the same everywhere, "none" leaves it out.
 pub fn ink(style: &str, brightness: Option<f32>) -> Ink {
-    let white = |veil| Ink { fg: hsla(0.0, 0.0, 1.0, 1.0), muted: hsla(0.0, 0.0, 1.0, 0.72), on_fg: hsla(0.6, 0.6, 0.08, 1.0), veil };
-    let dark = Ink { fg: hsla(0.6, 0.6, 0.1, 1.0), muted: hsla(0.6, 0.6, 0.1, 0.68), on_fg: hsla(0.0, 0.0, 1.0, 1.0), veil: false };
+    let white = |card| Ink { fg: hsla(0.0, 0.0, 1.0, 1.0), muted: hsla(0.0, 0.0, 1.0, 0.72), on_fg: hsla(0.6, 0.6, 0.08, 1.0), card };
     match (style, brightness) {
-        ("none", _) => white(false),
-        ("veil", _) => white(true),
-        // Clearly dark or clearly light: the ink alone says it. In between, or unknown, the veil helps.
-        (_, Some(brightness)) if brightness < 0.38 => white(false),
-        (_, Some(brightness)) if brightness > 0.62 => dark,
-        _ => white(true),
+        ("none", _) => white(0.0),
+        ("veil", _) => white(CARD_UNKNOWN),
+        (_, Some(brightness)) => white(CARD_OVER_DARK + (CARD_OVER_BRIGHT - CARD_OVER_DARK) * brightness.clamp(0.0, 1.0)),
+        _ => white(CARD_UNKNOWN),
     }
 }
 
@@ -194,13 +201,14 @@ fn boxed(id: &'static str, left: f32, wing: impl IntoElement, follows_pointer: b
         .child(wing)
 }
 
-/// A wing's frame: no card, only a soft glow behind the text where it is wanted.
+/// A wing's frame: a dark, see-through card with a thin edge, and a soft shadow that lifts it off the
+/// desktop. The content keeps to its padding, over the card.
 fn wing(content: Div, ink: Ink) -> Div {
-    let glow = BoxShadow {
-        color: hsla(0.62, 0.3, 0.03, 0.5),
-        offset: point(px(0.0), px(0.0)),
-        blur_radius: px(56.0),
-        spread_radius: px(6.0),
+    let shadow = BoxShadow {
+        color: hsla(0.62, 0.3, 0.02, 0.4 * ink.card),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(28.0),
+        spread_radius: px(0.0),
         inset: false,
     };
     div()
@@ -211,16 +219,18 @@ fn wing(content: Div, ink: Ink) -> Div {
         .gap(px(8.0))
         .text_color(ink.fg)
         .text_size(px(12.5))
-        .child(
-            div()
-                .absolute()
-                .top(px(16.0))
-                .left(px(16.0))
-                .right(px(16.0))
-                .bottom(px(16.0))
-                .rounded(px(24.0))
-                .when(ink.veil, |veil| veil.shadow(vec![glow])),
-        )
+        .when(ink.card > 0.0, |wing| {
+            wing.child(
+                div()
+                    .absolute()
+                    .inset(px(CARD_INSET))
+                    .rounded(px(CARD_RADIUS))
+                    .bg(hsla(0.62, 0.28, 0.05, ink.card))
+                    .border_1()
+                    .border_color(hsla(0.0, 0.0, 1.0, 0.09))
+                    .shadow(vec![shadow]),
+            )
+        })
         .child(content)
 }
 
@@ -566,12 +576,14 @@ mod tests {
     }
 
     #[test]
-    fn picks_white_or_dark_text_from_the_desktop_and_a_veil_when_unsure() {
-        assert!(!ink("auto", Some(0.1)).veil && ink("auto", Some(0.1)).fg.l > 0.9);
-        assert!(!ink("auto", Some(0.9)).veil && ink("auto", Some(0.9)).fg.l < 0.2);
-        assert!(ink("auto", Some(0.5)).veil && ink("auto", None).veil);
+    fn draws_white_text_on_a_card_that_follows_the_desktop() {
+        let card = |style, brightness| ink(style, brightness).card;
+        assert!(ink("auto", Some(0.9)).fg.l > 0.9, "white over a bright desktop too: the card is what it reads on");
+        assert!(card("auto", Some(0.1)) < card("auto", Some(0.9)), "the brighter the desktop, the darker the card");
+        assert!(card("auto", Some(0.0)) > 0.4 && card("auto", Some(1.0)) < 0.85, "dark enough to read on, never black");
+        assert_eq!(card("auto", None), CARD_UNKNOWN);
         // The other choices don't look at the desktop.
-        assert!(ink("veil", Some(0.9)).veil && ink("veil", Some(0.9)).fg.l > 0.9);
-        assert!(!ink("none", None).veil && ink("none", Some(0.9)).fg.l > 0.9);
+        assert_eq!(card("veil", Some(0.9)), CARD_UNKNOWN);
+        assert_eq!(card("none", Some(0.9)), 0.0);
     }
 }

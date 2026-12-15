@@ -1,5 +1,5 @@
-//! How bright the desktop wallpaper is where the island's wings go, so that their text can be
-//! white on a dark desktop and dark on a light one. Read from the wallpaper's own file, off the
+//! How bright the desktop wallpaper is where the island's wings go, so that their card can be a
+//! little lighter on a dark desktop and darker on a bright one. Read from the wallpaper's own file, off the
 //! main thread, and again whenever the file or the choice of file changes.
 
 use std::{
