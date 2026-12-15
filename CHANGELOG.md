@@ -3,6 +3,15 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.28.0](https://github.com/Satcomx00-x00/AiN/compare/v0.27.0..v0.28.0) - 2026-12-15
+
+### Features
+
+- **overview:** An update panel, plus debug fixtures, a dnd check and a shot ([#96](https://github.com/Satcomx00-x00/AiN/pull/96)) ([f9b3ca1](https://github.com/Satcomx00-x00/AiN/commit/f9b3ca1ee3a81c8faaba4ed4143b6c2a4832d97b))
+
+### CI
+
+- **release:** Fail the npm job when the registry never serves a published version ([#95](https://github.com/Satcomx00-x00/AiN/pull/95)) ([72fe187](https://github.com/Satcomx00-x00/AiN/commit/72fe18739899f52811d858e1777d523a41289ae6))
 ## [0.27.0](https://github.com/Satcomx00-x00/AiN/compare/v0.26.0..v0.27.0) - 2026-12-15
 
 ### Features
