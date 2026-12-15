@@ -422,3 +422,23 @@ jobs:
             fi
             "$npm" publish "$dir" --access public --provenance
           done < "$RUNNER_TEMP/packages.txt"
+      # `npm publish` succeeding isn't the packages being out: the registry can take a long while
+      # (v0.27.0: about twenty minutes) to serve a version it accepted. Wait for each one to be served,
+      # or fail, so a green run means `bun i -g @satcomx00/ain` finds the version.
+      - name: Check the registry serves every package
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          while read -r dir; do
+            name="$(jq -r .name "$dir/package.json")"
+            url="https://registry.npmjs.org/${name/\//%2f}/$VERSION"
+            for _ in $(seq 1 60); do
+              if curl -fsS -o /dev/null "$url" 2>/dev/null; then
+                echo "$name@$VERSION is served"
+                continue 2
+              fi
+              sleep 15
+            done
+            echo "::error::$name@$VERSION was published, but the registry still doesn't serve it after 15 minutes"
+            exit 1
+          done < "$RUNNER_TEMP/packages.txt"
