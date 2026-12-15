@@ -34,7 +34,7 @@ struct Surfaces {
 impl Global for Surfaces {}
 
 /// The overview's window while it is up, for `AIN_TRY_SHOT` to take a picture of.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, windows))]
 pub fn overview_window(cx: &gpui_kit::App) -> Option<gpui_kit::AnyWindowHandle> {
     match &cx.try_global::<Surfaces>()?.overview {
         overview::State::Open { window, .. } => Some(*window),
