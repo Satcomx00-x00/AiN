@@ -2,7 +2,7 @@
 //! is a view of its own (one file each) that changes the settings through `app::save` and follows
 //! them through the `Ain` global, so what is changed here shows on the island at once.
 
-mod about;
+pub(crate) mod about;
 mod appearance;
 pub(crate) mod controls;
 mod general;

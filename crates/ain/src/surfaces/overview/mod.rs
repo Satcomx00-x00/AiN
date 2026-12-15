@@ -199,9 +199,17 @@ struct Data {
     copied: Option<(usize, u64)>,
     /// How many months from this one the calendar was moved.
     months: i32,
+    /// The updater's state, and whether an install was asked for from here.
+    update: ain_core::updater::State,
+    installing: bool,
     /// The volume slider being dragged: its source and the level it was last set to.
     held: Option<(Option<String>, f32)>,
 }
+
+/// The version of the update put off with "Later", for as long as the app runs.
+struct PutOff(String);
+
+impl gpui_kit::Global for PutOff {}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
@@ -265,6 +273,8 @@ impl Host {
                 heard: services.transcript.lines(),
                 copied: None,
                 months: 0,
+                update: services.updates.report().state,
+                installing: false,
                 held: None,
             },
             clock,
@@ -310,6 +320,10 @@ impl Host {
         });
         widget::follow::<LinesChanged, _>(cx, |host, LinesChanged(lines), cx| {
             host.data.heard = lines;
+            cx.notify();
+        });
+        widget::follow::<ain_core::updater::UpdateChanged, _>(cx, |host, ain_core::updater::UpdateChanged(report), cx| {
+            host.data.update = report.state;
             cx.notify();
         });
         widget::follow::<HistoryChanged, _>(cx, |host, HistoryChanged(history), cx| {
@@ -568,6 +582,29 @@ impl Host {
             self.data.copied = Some((at, now_ms() + model::COPIED_FOR));
             cx.notify();
         }
+    }
+
+    /// Downloads the update that is out, installs it and restarts into it.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        self.data.installing = true;
+        crate::settings::about::About::install(cx);
+        cx.notify();
+    }
+
+    /// Puts the update off until a newer version comes: the panel goes, here and in the next overview.
+    fn put_off_update(&mut self, cx: &mut Context<Self>) {
+        if let ain_core::updater::State::Available { version, .. } = &self.data.update {
+            cx.set_global(PutOff(version.clone()));
+        }
+        // A failed install put off is a failure forgotten.
+        self.data.installing = false;
+        cx.notify();
+    }
+
+    /// The releases page, for an install that didn't go through.
+    fn see_releases(&mut self, cx: &mut Context<Self>) {
+        let updates = std::sync::Arc::clone(&cx.global::<Ain>().services.updates);
+        cx.background_spawn(async move { _ = updates.open_releases() }).detach();
     }
 
     /// Starts or stops listening; where the speech model is missing, goes to where it is set up.

@@ -5,6 +5,7 @@
 //! third second on:
 //! - `notes`: four notifications from three apps, so the overview has something to group;
 //! - `heard`: three lines of transcript, so the overview shows its Heard panel;
+//! - `update` and `updating`: the updater says a newer version is out, or is being downloaded;
 //! - `dnd`: checks, with the real services and no window, that a focus keeps the notifications
 //!   quiet and lets them go again. It prints a line per check and exits 0, or 1 if one failed.
 //!
@@ -33,7 +34,7 @@ mod on {
         let wanted = std::env::var("AIN_TRY_FIXTURES").unwrap_or_default();
         let wanted: Vec<String> = wanted.split(',').map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect();
         for name in &wanted {
-            if !["notes", "heard", "dnd"].contains(&name.as_str()) {
+            if !["notes", "heard", "update", "updating", "dnd"].contains(&name.as_str()) {
                 eprintln!("ain: AIN_TRY_FIXTURES names no fixture: {name}");
             }
         }
@@ -44,6 +45,7 @@ mod on {
                     match name.as_str() {
                         "notes" => cx.update(notes),
                         "heard" => cx.update(heard),
+                        "update" | "updating" => cx.update(|cx| update(cx, name == "updating")),
                         "dnd" => dnd(cx).await,
                         _ => {}
                     }
@@ -88,6 +90,22 @@ mod on {
             Line { at: ago(12), text: "remind me to check the release page".into() },
         ];
         LinesChanged(lines).emit(&cx.global::<Ain>().services.core);
+    }
+
+    /// The updater says a newer version is out (or that it is being downloaded): a debug build
+    /// has its updater off, so this is only told, and an install pressed from here finds nothing.
+    fn update(cx: &mut App, downloading: bool) {
+        use ain_core::updater::{Report, State, UpdateChanged};
+        let version = "0.28.0".to_string();
+        let state = if downloading {
+            State::Downloading { version, received: 17_000_000, total: Some(40_000_000) }
+        } else {
+            let notes = "## Features\n\n* **overview:** notifications by app, a focus timer and a Do now list\n* **island:** a dark card behind each wing";
+            State::Available { version, notes: Some(notes.into()) }
+        };
+        let report =
+            Report { current: env!("CARGO_PKG_VERSION").into(), state, releases: "https://github.com/Satcomx00-x00/AiN/releases".into() };
+        UpdateChanged(report).emit(&cx.global::<Ain>().services.core);
     }
 
     /// A focus keeps the notifications quiet; urgent ones still show; the focus ending lets quiet go.

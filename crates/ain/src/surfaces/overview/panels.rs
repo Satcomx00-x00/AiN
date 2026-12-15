@@ -326,9 +326,10 @@ impl Host {
     ) -> Stateful<Div> {
         let mounted = self.mounted;
         let heard = model::heard_present(&self.data.hearing, &self.data.heard);
+        let update = self.update_view(cx).is_some();
         let panels: Vec<AnyElement> = model::column(side)
             .enumerate()
-            .filter(|(_, panel)| mounted[index_of(*panel)] && (*panel != Panel::Heard || heard))
+            .filter(|(_, panel)| mounted[index_of(*panel)] && (*panel != Panel::Heard || heard) && (*panel != Panel::Update || update))
             .map(|(row, panel)| self.panel(panel, row, model::shown(hidden, panel), look, live, stage, closing, cx))
             .collect();
         let column = div()
@@ -365,6 +366,7 @@ impl Host {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Body { height, state, action, content } = match panel {
+            Panel::Update => self.update(live, look, cx),
             Panel::Music => self.music(live, look, cx),
             Panel::Volume => self.volume(live, look, cx),
             Panel::Clipboard => self.clipboard(live, look, cx),
@@ -1000,6 +1002,50 @@ impl Host {
             state: Some(state.into()),
             action,
             content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        }
+    }
+
+    /// What the update panel says now, if there is anything for it to say.
+    fn update_view(&self, cx: &Context<Self>) -> Option<model::UpdateView> {
+        let put_off = cx.try_global::<super::PutOff>().map(|put_off| put_off.0.as_str());
+        model::update_view(&self.data.update, put_off, self.data.installing)
+    }
+
+    /// A newer version, with the button that installs it and restarts, and one that puts it off.
+    fn update(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
+        let Some(view) = self.update_view(cx) else {
+            // Folding away, with nothing left to say: the frame's height is what is drawn.
+            return Body { height: model::UPDATE_BODY, state: None, action: None, content: div().into_any_element() };
+        };
+        let notes = div()
+            .h(px(model::UPDATE_NOTES))
+            .mt(px(-2.0))
+            .overflow_hidden()
+            .text_size(px(12.0))
+            .line_height(px(17.0))
+            .text_color(if view.action == model::UpdateAction::Releases { look.fg } else { look.muted })
+            .line_clamp(2)
+            .child(SharedString::from(view.text.clone()));
+        let main =
+            button("update-main", view.label, view.action == model::UpdateAction::Install, self.handles.get("update-main", live, cx), look)
+                .flex_1();
+        let main = match view.action {
+            model::UpdateAction::Install => main.on_click(cx.listener(|host, _, _, cx| host.install_update(cx))),
+            model::UpdateAction::Releases => main.on_click(cx.listener(|host, _, _, cx| host.see_releases(cx))),
+            model::UpdateAction::Busy => main.opacity(0.6),
+        };
+        let mut buttons = div().flex().gap(px(8.0)).child(main);
+        if view.later {
+            buttons = buttons.child(
+                button("update-later", "Later", false, self.handles.get("update-later", live, cx), look)
+                    .on_click(cx.listener(|host, _, _, cx| host.put_off_update(cx))),
+            );
+        }
+        Body {
+            height: model::UPDATE_BODY,
+            state: Some(view.state.into()),
+            action: None,
+            content: div().flex().flex_col().gap(px(6.0)).child(notes).child(buttons).into_any_element(),
         }
     }
 
