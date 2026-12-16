@@ -5,6 +5,10 @@
 # On GNOME's Wayland that is AiN's GNOME Shell extension at work: it says a window is being moved,
 # where the pointer is, and moves the window at the drop.
 ensure_app
+if zones_skipped; then
+  skip Z01 "zones by dragging, through AiN's GNOME Shell extension" "a direct VM never gets the extension, its extensions are its user's own: run a cloned target (--targets f44) for zones"
+  return 0
+fi
 check Z01 "AiN's GNOME Shell extension for zones is running" 'zones_helper' \
   "enabled: $(gsettings get org.gnome.shell enabled-extensions); $(gnome-extensions info ain-zones@satcom.dev 2>&1 | grep -iE "state|error" | tr '\n' ' ')"
 if ! pointer_ready; then

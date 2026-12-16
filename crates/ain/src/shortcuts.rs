@@ -247,6 +247,61 @@ mod tests {
         WIDGET.commands.iter().map(|command| Entry { widget: &WIDGET, command }).collect()
     }
 
+    /// The text between the quote after `marker` and its twin (dconf quotes with either kind).
+    fn quoted(text: &str, marker: &str) -> String {
+        let rest = &text[text.find(marker).unwrap_or_else(|| panic!("no {marker} in {text}")) + marker.len()..];
+        let quote = rest.chars().next().expect("a quote");
+        rest[1..].split(quote).next().expect("a closing quote").to_string()
+    }
+
+    /// A shortcut as dconf spells it ("<Shift><Super>b") and as the catalogue does ("Super+Shift+KeyB"),
+    /// told apart from the order of its modifiers: (modifiers, key).
+    fn canonical(shortcut: &str, dconf: bool) -> (Vec<String>, String) {
+        let parts: Vec<String> = if dconf {
+            let key = shortcut.rsplit('>').next().unwrap_or_default().to_string();
+            shortcut.split('>').filter_map(|part| part.strip_prefix('<')).map(str::to_string).chain([key]).collect()
+        } else {
+            shortcut.split('+').map(str::to_string).collect()
+        };
+        let (key, modifiers) = parts.split_last().expect("a key");
+        let name = |part: &str| if part == "Ctrl" { "Control".to_string() } else { part.to_string() };
+        let mut modifiers: Vec<String> = modifiers.iter().map(|m| name(m)).collect();
+        modifiers.sort();
+        let key = match key.as_str() {
+            "Space" => "space".into(),
+            "ArrowLeft" => "Left".into(),
+            "ArrowRight" => "Right".into(),
+            code => code.strip_prefix("Key").map_or_else(|| code.to_string(), str::to_lowercase),
+        };
+        (modifiers, key)
+    }
+
+    /// The VM tests grant the shortcuts the app binds beforehand (`vmtest/guest/shortcuts.dconf`):
+    /// when one is missing, the portal shows its "Add Keyboard Shortcuts" dialog at every start,
+    /// nothing is bound and nine of the desktop checks fail (it happened with `overview.show`).
+    #[test]
+    fn the_vm_tests_grant_every_shortcut_the_app_binds() {
+        let fixture = include_str!("../../../vmtest/guest/shortcuts.dconf");
+        let line = fixture.lines().find(|line| line.starts_with("shortcuts=")).expect("the shortcuts line");
+        let granted: BTreeMap<String, (String, (Vec<String>, String))> = line["shortcuts=[(".len()..]
+            .split("}), (")
+            .map(|entry| {
+                // Each piece starts with the quoted id ("'palette.open', {…").
+                let id = entry[1..].split('\'').next().unwrap_or_default().to_string();
+                let accelerator = quoted(entry, "<[");
+                (id, (quoted(entry, "'description': <"), canonical(&accelerator, true)))
+            })
+            .collect();
+        let wanted: BTreeMap<String, (String, (Vec<String>, String))> = bindings(&entries(), &BTreeMap::new())
+            .into_iter()
+            .map(|(id, binding)| (id, (binding.label, canonical(&binding.shortcut, false))))
+            .collect();
+        assert_eq!(
+            granted, wanted,
+            "vmtest/guest/shortcuts.dconf is out of date: answer the portal's dialog once on a test VM and save `dconf dump /org/gnome/settings-daemon/global-shortcuts/` (vmtest/README.md)"
+        );
+    }
+
     #[test]
     fn the_users_choice_wins_over_the_default() {
         let entries = demo();

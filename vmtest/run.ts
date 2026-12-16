@@ -240,7 +240,9 @@ async function runTest(t: Target, guest: Guest, file: string, dir: string, log: 
   // A file may ask for longer than the default when it runs a soak: `# timeout: 900` at its top.
   const asked = Number(/^#\s*timeout:\s*(\d+)\s*$/m.exec(readFileSync(join(here, "guest", "tests", file), "utf8"))?.[1]);
   const timeout = Number.isFinite(asked) && asked > 0 ? asked : 300;
-  const r = await guest.exec(`timeout ${timeout} bash ${REMOTE}/guest/run.sh tests/${file}`, {
+  // VMTEST_DIRECT: a desktop tested in place, where the runner installs nothing into the session.
+  const direct = t.direct ? "VMTEST_DIRECT=1 " : "";
+  const r = await guest.exec(`${direct}timeout ${timeout} bash ${REMOTE}/guest/run.sh tests/${file}`, {
     onLine: (line, child) => {
       appendFileSync(join(dir, "run.log"), `${file}: ${line}\n`);
       const shot = /^@@shot (\S+)$/.exec(line)?.[1];

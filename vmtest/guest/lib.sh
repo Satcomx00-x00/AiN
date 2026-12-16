@@ -43,6 +43,8 @@ PYTHON=${PYTHON:-python3}
 check() {
   if eval "$3"; then echo "PASS $1 $2"; else echo "FAIL $1 $2 (${4:-})"; fi
 }
+# skip ID WHAT WHY: a check that can't apply on this target (not a failure, not a pass).
+skip() { echo "SKIP $1 $2 ($3)"; }
 # look ID WHAT SHOT: a result only a screenshot shows (taken with `shot SHOT` just before).
 look() { echo "LOOK $1 $2 [$3]"; }
 # shot NAME: the runner saves the VM's screen as NAME.png, then lets the test go on.
@@ -816,6 +818,9 @@ allow_screenshots() {
 # ---------- zones ----------
 # Zones act on the window the user is in, which on GNOME's Wayland only GNOME Shell can name and
 # move: AiN's extension does (the runner installs it, as Settings → Zones would), over D-Bus.
+# zones_skipped: zones need AiN's GNOME Shell extension, which the runner never installs on a direct
+# VM (its extensions are its user's own, VMTEST_DIRECT=1): there the zones checks are skipped, not failed.
+zones_skipped() { [ -n "${VMTEST_DIRECT:-}" ] && ! zones_helper; }
 # zones_helper: whether the extension answers.
 zones_helper() {
   timeout 3 gdbus call --session --dest dev.satcom.AiN.Zones --object-path /dev/satcom/AiN/Zones \

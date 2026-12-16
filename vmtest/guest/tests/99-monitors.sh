@@ -11,11 +11,12 @@
 MONITORS_SH=~/vmtest/guest/monitors.sh
 [ -x "$MONITORS_SH" ] || MONITORS_SH="$(dirname "${BASH_SOURCE[0]}")/../monitors.sh"
 
-# monitors NAME MONITORS [SETTINGS]: runs monitors.sh and keeps its answer in $OUT.
+# monitors NAME MONITORS [SETTINGS [OPTION...]]: runs monitors.sh (its options after the settings) and
+# keeps its answer in $OUT.
 monitors() {
   local envs=() e
   for e in "${OFFLINE_ENV[@]}"; do envs+=(--env "$e"); done
-  OUT=$("$MONITORS_SH" --bin "$BIN" --monitors "$2" --settings "${3:-}" "${envs[@]}" 2>&1)
+  OUT=$("$MONITORS_SH" --bin "$BIN" --monitors "$2" --settings "${3:-}" "${envs[@]}" "${@:4}" 2>&1)
 }
 # monitor INDEX: sets MX MY MW MH to that monitor's rectangle.
 monitor() { read -r MX MY MW MH < <(awk -v i="$1" '$1 == "MONITOR" && $2 == i { print $3, $4, $5, $6 }' <<<"$OUT"); }
@@ -49,6 +50,31 @@ if runs; then
   else
     check M04 "second monitor picked: the overview is exactly that monitor" false "$(why)"
   fi
+fi
+
+# A toast sits in the top right corner of the screen the pill is on, not of the whole desktop. It
+# is the only 324-wide window (TOASTS_W); the sample lasts fifteen seconds from about the third.
+toast() { read -r TX TY TW TH TM < <(awk -v c="$APP_CLASS" -v w="$TOASTS_W" '$1 == "WINDOW" && $2 == c && $5 == w { print $3, $4, $5, $6, $7; exit }' <<<"$OUT"); }
+toasts() {
+  monitors "$1" "1600x900,1280x720" "$2" --env AIN_TRY_NOTIFICATION=1 --command "" --wait 8
+}
+toasts toast-primary '{"notifications":{"format":"toast","seconds":15}}'
+if runs; then
+  monitor 0; toast
+  check M07 "two monitors: a toast is in the top right corner of the primary monitor" \
+    '[ -n "$TX" ] && [ "$TM" = 0 ] && [ $((TX + TW)) -le $((MX + MW)) ] && [ $((TX + TW)) -ge $((MX + MW - 40)) ] && [ "$TY" -le $((MY + 60)) ]' \
+    "toast ${TW:-none}x${TH:-} at ${TX:-},${TY:-} on monitor ${TM:-?}, the monitor is $MX $MY $MW $MH"
+else
+  check M07 "two monitors: a toast is in the top right corner of the primary monitor" false "$(why)"
+fi
+toasts toast-second '{"general":{"screen":"Meta-1"},"notifications":{"format":"toast","seconds":15}}'
+if runs; then
+  monitor 1; toast
+  check M08 "second monitor picked: the toast is in the top right corner of that monitor" \
+    '[ -n "$TX" ] && [ "$TM" = 1 ] && [ $((TX + TW)) -le $((MX + MW)) ] && [ $((TX + TW)) -ge $((MX + MW - 40)) ] && [ "$TY" -le $((MY + 60)) ]' \
+    "toast ${TW:-none}x${TH:-} at ${TX:-},${TY:-} on monitor ${TM:-?}, the monitor is $MX $MY $MW $MH"
+else
+  check M08 "second monitor picked: the toast is in the top right corner of that monitor" false "$(why)"
 fi
 
 # One monitor: nothing to cut, the overview is the screen as before.

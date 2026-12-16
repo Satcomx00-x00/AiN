@@ -54,56 +54,60 @@ look X16-shown "the cockpit's popup, or why it can't ask (no agent set up)" shor
 
 # Zones act on the window the user is in, which only GNOME Shell can name: AiN's extension does,
 # installed by the runner as Settings → Zones would. The picker covers the screen's work area.
-check X12H "AiN's GNOME Shell extension for zones is running" 'zones_helper' \
-  "enabled: $(gsettings get org.gnome.shell enabled-extensions); $(gnome-extensions info ain-zones@satcom.dev 2>&1 | grep -iE "state|error" | tr '\n' ' ')"
-editor_open
-before=$(focused_frame)
-check X12F "a window has the focus for zones to move" '[ -n "$before" ]' "the extension names no focused window"
-z=
-for _ in 1 2; do
-  snapshot_windows
-  NEW_WINDOW=
-  chord "$KEY_Z" "$KEY_CTRL" "$KEY_ALT" "$KEY_SUPER"
-  if wait_new_window 8; then z=$NEW_WINDOW; break; fi
-done
-if [ -n "$z" ]; then
-  wgeom "$z"
-  check X12 "Ctrl+Alt+Super+Z opens the zones picker" '[ "$(window_role "$z")" = cover ]' "a window ${WW}x$WH at $WX,$WY ($(window_role "$z"))"
-  check X13 "the zones picker covers the screen's work area" '[ "$WW" -ge $((SW - 2)) ] && [ "$WH" -ge $((SH - 80)) ]' "${WW}x$WH on ${SW}x${SH}"
-  sleep 1
-  shot zones-picker
-  look X13-shown "the zones picker: numbered zones over the dimmed screen, and how to pick one" zones-picker
-  keys "$KEY_ESC"
-  wait_window_gone 8 "$z" || true
-  check X14 "Esc closes the zones picker" '! window_visible "$z"' "still visible"
-  check X14B "and leaves the window where it was" '[ "$(focused_frame)" = "$before" ]' "before: $before, now: $(focused_frame)"
-
-  # Again, picking the first zone: the window in focus moves there.
-  snapshot_windows
-  NEW_WINDOW=
-  chord "$KEY_Z" "$KEY_CTRL" "$KEY_ALT" "$KEY_SUPER"
-  if wait_new_window 8; then
-    z=$NEW_WINDOW
-    sleep 0.6
-    keys "$KEY_1"
-    wait_window_gone 8 "$z" || true
-    sleep 1
-    after=$(focused_frame)
-    check X14C "picking zone 1 closes the picker" '! window_visible "$z"' "still visible"
-    check X14D "and moves the window into the zone" '[ -n "$after" ] && [ "$after" != "$before" ]' "before: $before, now: ${after:-no focused window}"
-    shot zones-snapped
-    look X14E "the text editor fills a zone of the screen (the first of the layout)" zones-snapped
-    chord "$KEY_RIGHT" "$KEY_CTRL" "$KEY_ALT" "$KEY_SUPER"
-    sleep 1.5
-    next=$(focused_frame)
-    check X14F "Ctrl+Alt+Super+Right moves it to the next zone" '[ -n "$next" ] && [ "$next" != "$after" ]' "zone 1: $after, now: ${next:-no focused window}"
-  else
-    check X14C "picking zone 1 closes the picker" 'false' "the picker didn't open a second time"
-  fi
+if zones_skipped; then
+  skip X12 "the zones picker and moving a window, through AiN's GNOME Shell extension" "a direct VM never gets the extension, its extensions are its user's own: run a cloned target (--targets f44) for zones"
 else
-  check X12 "Ctrl+Alt+Super+Z opens the zones picker" 'false' "no zone window after the shortcut: $(app_log | grep -i zone | tail -2 | tr '\n' ' ')"
+  check X12H "AiN's GNOME Shell extension for zones is running" 'zones_helper' \
+    "enabled: $(gsettings get org.gnome.shell enabled-extensions); $(gnome-extensions info ain-zones@satcom.dev 2>&1 | grep -iE "state|error" | tr '\n' ' ')"
+  editor_open
+  before=$(focused_frame)
+  check X12F "a window has the focus for zones to move" '[ -n "$before" ]' "the extension names no focused window"
+  z=
+  for _ in 1 2; do
+    snapshot_windows
+    NEW_WINDOW=
+    chord "$KEY_Z" "$KEY_CTRL" "$KEY_ALT" "$KEY_SUPER"
+    if wait_new_window 8; then z=$NEW_WINDOW; break; fi
+  done
+  if [ -n "$z" ]; then
+    wgeom "$z"
+    check X12 "Ctrl+Alt+Super+Z opens the zones picker" '[ "$(window_role "$z")" = cover ]' "a window ${WW}x$WH at $WX,$WY ($(window_role "$z"))"
+    check X13 "the zones picker covers the screen's work area" '[ "$WW" -ge $((SW - 2)) ] && [ "$WH" -ge $((SH - 80)) ]' "${WW}x$WH on ${SW}x${SH}"
+    sleep 1
+    shot zones-picker
+    look X13-shown "the zones picker: numbered zones over the dimmed screen, and how to pick one" zones-picker
+    keys "$KEY_ESC"
+    wait_window_gone 8 "$z" || true
+    check X14 "Esc closes the zones picker" '! window_visible "$z"' "still visible"
+    check X14B "and leaves the window where it was" '[ "$(focused_frame)" = "$before" ]' "before: $before, now: $(focused_frame)"
+
+    # Again, picking the first zone: the window in focus moves there.
+    snapshot_windows
+    NEW_WINDOW=
+    chord "$KEY_Z" "$KEY_CTRL" "$KEY_ALT" "$KEY_SUPER"
+    if wait_new_window 8; then
+      z=$NEW_WINDOW
+      sleep 0.6
+      keys "$KEY_1"
+      wait_window_gone 8 "$z" || true
+      sleep 1
+      after=$(focused_frame)
+      check X14C "picking zone 1 closes the picker" '! window_visible "$z"' "still visible"
+      check X14D "and moves the window into the zone" '[ -n "$after" ] && [ "$after" != "$before" ]' "before: $before, now: ${after:-no focused window}"
+      shot zones-snapped
+      look X14E "the text editor fills a zone of the screen (the first of the layout)" zones-snapped
+      chord "$KEY_RIGHT" "$KEY_CTRL" "$KEY_ALT" "$KEY_SUPER"
+      sleep 1.5
+      next=$(focused_frame)
+      check X14F "Ctrl+Alt+Super+Right moves it to the next zone" '[ -n "$next" ] && [ "$next" != "$after" ]' "zone 1: $after, now: ${next:-no focused window}"
+    else
+      check X14C "picking zone 1 closes the picker" 'false' "the picker didn't open a second time"
+    fi
+  else
+    check X12 "Ctrl+Alt+Super+Z opens the zones picker" 'false' "no zone window after the shortcut: $(app_log | grep -i zone | tail -2 | tr '\n' ' ')"
+  fi
+  editor_close
 fi
-editor_close
 
 # The action shortcuts open no window: each one must reach the app without killing it.
 for entry in "X20:Ctrl+Alt+D:dictation:$KEY_D" "X21:Ctrl+Alt+R:read aloud:$KEY_R" \
