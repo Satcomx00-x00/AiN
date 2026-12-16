@@ -8,7 +8,8 @@ cd "$(dirname "$0")" || exit 1
 source ./lib.sh
 # An absolute pointer, when the helper can be built and started (see lib.sh); otherwise the tests
 # use ydotool's relative pointer.
-start_pointer || true
+# VMTEST_NO_POINTER=1 leaves it out, for a test that drives no pointer (it needs root and a compiler).
+[ -n "${VMTEST_NO_POINTER:-}" ] || start_pointer || true
 # shellcheck disable=SC1090
 source "$1"
 # Results are the PASS/FAIL/LOOK lines, not the status of whatever command came last.

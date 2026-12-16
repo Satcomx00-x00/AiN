@@ -50,6 +50,9 @@ target needs a desktop user reachable over SSH (here `satcom`), a GNOME Wayland 
 and `ydotool`'s daemon with its socket in that user's runtime folder; see
 [A direct VM](#a-direct-vm).
 
+The zones checks (`Z*`, `X12*`) need AiN's GNOME Shell extension, which the runner never installs on a
+direct VM: they are **skipped** there (⏭️), and run on the cloned targets (`--targets f44`).
+
 The templates are Silverblue desktops prepared for AiN: auto-login, no lock screen, a compiler and
 the libraries' headers, `ydotool` usable by the user. Their Proxmox notes say how. What a template
 lacks for the revision under test, the runner brings (see [Offline guests](#offline-guests)): the
@@ -68,7 +71,7 @@ dev desktop is set up once, as root:
 ```sh
 # The tools the tests drive the desktop with, and the build's system libraries (those of
 # .github/scripts/fedora-deps.sh).
-dnf install -y ydotool xdotool python3-gobject pulseaudio-utils gcc gcc-c++ cmake \
+dnf install -y ydotool xdotool python3-gobject pulseaudio-utils dbus-daemon gcc gcc-c++ cmake \
   pkgconf-pkg-config clang clang-devel file patchelf openssl-devel alsa-lib-devel dbus-devel \
   pipewire-devel wayland-devel mesa-libgbm-devel mesa-libEGL-devel libxcb-devel libXrandr-devel \
   libX11-devel libX11-xcb libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel \
@@ -147,6 +150,9 @@ mnemonic and position vary with gnome-control-center. When a command gets or los
 shortcut, the fixture no longer matches and the dialog shows at every start: answer it once on a
 test VM (`reset_shortcut_grant`, start the app, click Add) and save
 `dconf dump /org/gnome/settings-daemon/global-shortcuts/` as the new fixture.
+A unit test (`shortcuts::tests::the_vm_tests_grant_every_shortcut_the_app_binds`) compares the fixture
+with the commands the app binds, so a command added without its entry fails `cargo test` before it
+fails nine checks here.
 `answer_shortcuts_dialog` handles the dialog when nothing is stored at all (clicking the header's
 Add, then the keyboard). The runner backs up and restores the desktop's own grant after the run.
 
@@ -168,11 +174,44 @@ The suite is more than one check per feature; it also runs the app hard and meas
 | `96-environment` | the desktop itself: GNOME on seat0, XWayland, ydotool, and the GlobalShortcuts / RemoteDesktop / Screenshot portals |
 | `97-window-rules` | how the windows stand with GNOME: the island unmanaged (above, on every workspace, in no list) with shaped input; Settings an ordinary window, under the island |
 | `98-notifications` | the sample notification in the pill, as a bubble and as a toast: shown, taking the pointer only where drawn, gone when its time is up |
+| `99-monitors` | several monitors: the overview covers the one it belongs to (the primary, or the one picked in Settings), the island and a toast are on it, not stretched over all as GPUI's one X11 display would have it; on a throw-away desktop with virtual monitors (see [Several monitors](#several-monitors)) |
 
 Numbers are reported with `metric ID NAME VALUE` and collected in the summary's **Metrics** table
 (and in `results.json`), so a leak shows as a trend across runs even while the checks still pass.
 The stability files ask for more time with `# timeout: 900` at the top of the file; the runner
 reads that directive (300 s otherwise).
+
+## Several monitors
+
+The test desktops have one screen (Proxmox's `virtio` display has one head), and GNOME can't add a
+monitor to a running session. [guest/monitors.sh](guest/monitors.sh) builds the second one: a
+throw-away GNOME Shell (`gnome-shell --headless --virtual-monitor 1600x900 --virtual-monitor
+1280x720`), on its own D-Bus session, Wayland socket, XWayland and dconf, apart from the user's
+session; AiN runs in it as it runs on GNOME (through XWayland, the environment `windowing()`
+asks for), and the shell says where each window went. `99-monitors` asserts on that; the script
+also stands alone, to look at any change on N monitors:
+
+```sh
+# on the desktop VM, as its user (ssh satcom@192.168.1.181)
+guest/monitors.sh --bin ~/vmtest/ain --monitors 1600x900,1280x720 --shot /tmp/two.png
+#   MONITOR 0 0 0 1600 900
+#   MONITOR 1 1600 0 1280 720
+#   WINDOW dev.satcom.ain 98 32 1404 404 0      <- the island
+#   WINDOW dev.satcom.ain 0 0 1600 900 0        <- the overview: x y width height monitor
+guest/monitors.sh --settings '{"general":{"screen":"Meta-1"}}'   # the second monitor picked in Settings
+guest/monitors.sh --command palette.open                       # any AIN_TRY_COMMAND, instead of the overview
+BIN=~/ain/target/debug/ain VMTEST_NO_POINTER=1 guest/run.sh guest/tests/99-monitors.sh   # the test alone, on another build
+```
+
+`--shot` saves the test shell's own desktop (never the user's screen). It needs `dbus-run-session`
+(`dnf install dbus-daemon`, in the setup above) and exits 2 with an `ERROR` line when it can't run.
+It stops what it started and touches nothing else on the machine: its files are under `/tmp` (and
+its XWayland's authority file, which it removes), its units are `vmtest-monitors-*`. The monitors are named `Meta-0`, `Meta-1`… (the id Settings saves).
+The test fails on the build before the fix of the overview that covered both monitors
+(2880×900 on 1600×900 + 1280×720) and passes after.
+
+The workflow around it (reproduce, mutation check, cleanup) and the pitfalls are in
+[docs/verifying-changes.md](../docs/verifying-changes.md).
 
 ## What this machine needs
 
@@ -247,6 +286,9 @@ fold_island
 
 - `check ID WHAT CONDITION DETAIL`: PASS or FAIL; DETAIL says what was seen.
 - `look ID WHAT SHOT`: a result only a screenshot shows; listed in the summary to check.
+- `skip ID WHAT WHY`: a check that can't apply on this target: shown as ⏭️ and listed in the summary's
+  "Skipped" section, neither a pass nor a failure. The runner exports `VMTEST_DIRECT=1` to the guest of a
+  direct VM; `zones_skipped` (lib.sh) is true there when AiN's GNOME Shell extension isn't installed.
 - `metric ID NAME VALUE`: a number for the summary's Metrics table.
 - `wait_for SECONDS CONDITION` rather than `sleep`: GNOME and the app take their time,
   more on a busy host.

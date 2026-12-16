@@ -75,7 +75,8 @@ driven with the kernel's input devices (uinput) and read through XWayland. It co
 Xvfb launch check cannot: hover and fold, tabs, click-through, text and pictures copied between
 Wayland and X11, typing into a native Wayland app, the popups taking the keyboard, notifications
 in the pill, as bubbles and as toasts, zones moving a window through AiN's GNOME Shell extension,
-how the windows stand with GNOME, and the desktop's global-shortcut portal. Its
+how the windows stand with GNOME, several monitors (a throw-away GNOME Shell with virtual
+monitors, `vmtest/guest/monitors.sh`), and the desktop's global-shortcut portal. Its
 stability files soak the island and measure memory, file descriptors and threads over time; its
 shortcut file presses the real default shortcuts and checks the window or action each opens. See
 [vmtest/README.md](../vmtest/README.md) for the targets (Fedora 43/44 clones, and the
@@ -87,6 +88,10 @@ bun run vmtest --targets f44dev --tests stability,rapid,restart,shortcuts
 ```
 
 These need the Proxmox host and its VMs, so they run on demand, not in CI.
+
+The workflow for proving a change (reproduce, fix, add the check, mutation check, clean up), the
+dev VM's commands and the several-monitors technique are in
+[verifying-changes.md](verifying-changes.md).
 
 ## Writing tests
 

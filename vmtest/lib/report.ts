@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export type Status = "PASS" | "FAIL" | "LOOK" | "ERROR";
+export type Status = "PASS" | "FAIL" | "LOOK" | "SKIP" | "ERROR";
 
 export interface Check {
   readonly file: string;
@@ -34,10 +34,10 @@ export interface TargetResult {
 
 /** A result line from a test (see guest/lib.sh), or undefined for any other output. */
 export function parseLine(file: string, line: string): Check | undefined {
-  const m = /^(PASS|FAIL|LOOK) (\S+) (.*)$/.exec(line);
+  const m = /^(PASS|FAIL|LOOK|SKIP) (\S+) (.*)$/.exec(line);
   if (!m) return undefined;
   const [, status, id, rest] = m as unknown as [string, Status, string, string];
-  if (status === "FAIL") {
+  if (status === "FAIL" || status === "SKIP") {
     const f = /^(.*?) \((.*)\)$/.exec(rest);
     return f ? { file, id, what: f[1]!, status, detail: f[2]! } : { file, id, what: rest, status };
   }
@@ -54,7 +54,7 @@ export function parseMetric(file: string, line: string): Metric | undefined {
   return m ? { file, id: m[1]!, name: m[2]!, value: m[3]! } : undefined;
 }
 
-const ICON: Record<Status, string> = { PASS: "✅", FAIL: "❌", LOOK: "👀", ERROR: "💥" };
+const ICON: Record<Status, string> = { PASS: "✅", FAIL: "❌", LOOK: "👀", SKIP: "⏭️", ERROR: "💥" };
 
 export function failed(results: readonly TargetResult[]): boolean {
   return results.some((r) => r.error || r.checks.some((c) => c.status === "FAIL" || c.status === "ERROR"));
@@ -94,6 +94,8 @@ export function writeReports(dir: string, title: string, results: readonly Targe
     ...r.checks.filter((c) => c.status === "FAIL" || c.status === "ERROR").map((c) => `- **${r.target}** \`${c.id}\` ${c.what}: ${c.detail ?? ""}`),
   ]);
   if (problems.length) md.push("", "## Failures", "", ...problems);
+  const skipped = results.flatMap((r) => r.checks.filter((c) => c.status === "SKIP").map((c) => `- **${r.target}** \`${c.id}\` ${c.what}: ${c.detail ?? ""}`));
+  if (skipped.length) md.push("", "## Skipped (not applicable on that target)", "", ...skipped);
   const looks = results.flatMap((r) => r.checks.filter((c) => c.status === "LOOK").map((c) => `- **${r.target}** \`${c.id}\` ${c.what}: \`${r.target}/shots/${c.shot}.png\``));
   if (looks.length) md.push("", "## To check on the screenshots", "", ...looks);
   const text = md.join("\n") + "\n";
@@ -109,6 +111,7 @@ export function writeReports(dir: string, title: string, results: readonly Targe
       const name = `${r.target}.${c.file.replace(/\.sh$/, "")}`;
       xml.push(`    <testcase name="${esc(`${c.id} ${c.what}`)}" classname="${esc(name)}">`);
       if (c.status === "FAIL") xml.push(`      <failure message="${esc(c.detail ?? "")}"/>`);
+      if (c.status === "SKIP") xml.push(`      <skipped message="${esc(c.detail ?? "")}"/>`);
       if (c.status === "LOOK") xml.push(`      <skipped message="${esc(`check ${r.target}/shots/${c.shot}.png`)}"/>`);
       xml.push("    </testcase>");
     }

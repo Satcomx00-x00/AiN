@@ -16,12 +16,16 @@
 # each have their own size and place.
 
 XDG_RUNTIME_DIR=/run/user/$(id -u)
-XAUTHORITY=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name ".mutter-Xwaylandauth.*" 2>/dev/null | head -1)
+# The authority file of the Xwayland serving :0: the runtime folder can hold others (a nested or
+# headless shell's, monitors.sh), and the first one found is not necessarily this session's.
+XAUTHORITY=$(pgrep -a -x Xwayland | sed -n 's/^[0-9]* [^ ]* :0 .*-auth \([^ ]*\).*/\1/p' | head -1)
+[ -n "$XAUTHORITY" ] || XAUTHORITY=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name ".mutter-Xwaylandauth.*" 2>/dev/null | head -1)
 export XDG_RUNTIME_DIR XAUTHORITY WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 # ydotool's client looks for the daemon's socket in the runtime folder; templates and the dev VM
 # run `ydotoold --socket-path=$XDG_RUNTIME_DIR/.ydotool_socket` for the desktop user.
 export YDOTOOL_SOCKET=$XDG_RUNTIME_DIR/.ydotool_socket
-BIN=~/vmtest/ain
+# BIN: the app under test; overridable to try a build without replacing the runner's.
+BIN=${BIN:-~/vmtest/ain}
 UNIT=vmtest-ain
 # The X11 class of every window of the app: its application id (`app_id` in the window options).
 # shellcheck disable=SC2034  # used by the tests
@@ -39,6 +43,8 @@ PYTHON=${PYTHON:-python3}
 check() {
   if eval "$3"; then echo "PASS $1 $2"; else echo "FAIL $1 $2 (${4:-})"; fi
 }
+# skip ID WHAT WHY: a check that can't apply on this target (not a failure, not a pass).
+skip() { echo "SKIP $1 $2 ($3)"; }
 # look ID WHAT SHOT: a result only a screenshot shows (taken with `shot SHOT` just before).
 look() { echo "LOOK $1 $2 [$3]"; }
 # shot NAME: the runner saves the VM's screen as NAME.png, then lets the test go on.
@@ -812,6 +818,9 @@ allow_screenshots() {
 # ---------- zones ----------
 # Zones act on the window the user is in, which on GNOME's Wayland only GNOME Shell can name and
 # move: AiN's extension does (the runner installs it, as Settings → Zones would), over D-Bus.
+# zones_skipped: zones need AiN's GNOME Shell extension, which the runner never installs on a direct
+# VM (its extensions are its user's own, VMTEST_DIRECT=1): there the zones checks are skipped, not failed.
+zones_skipped() { [ -n "${VMTEST_DIRECT:-}" ] && ! zones_helper; }
 # zones_helper: whether the extension answers.
 zones_helper() {
   timeout 3 gdbus call --session --dest dev.satcom.AiN.Zones --object-path /dev/satcom/AiN/Zones \
