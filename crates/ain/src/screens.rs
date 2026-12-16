@@ -8,7 +8,7 @@ use ain_core::{
     Event,
     island::screens::{Monitor, Screen, ScreensChanged, describe, pick},
 };
-use gpui_kit::{App, BorrowAppContext, Global, PlatformDisplay};
+use gpui_kit::{App, BorrowAppContext, Bounds, Global, Pixels, PlatformDisplay, point, px, size};
 
 use crate::app::Ain;
 
@@ -85,6 +85,49 @@ pub fn display(cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
         })
     });
     chosen.or_else(|| cx.primary_display()).or_else(|| cx.displays().into_iter().next())
+}
+
+/// Where the screen at `chosen` is inside `whole`, the size of a GPUI display (in its units), when
+/// that display is every screen at once: an X11 display is the whole X screen, so a window sized
+/// to it stretches over all the monitors. `None` where `whole` already is one screen: the screens
+/// are listed one by one (Wayland, Windows), or there is only one.
+fn cut(whole: (f32, f32), screens: &[Rect], chosen: Rect) -> Option<(f32, f32, f32, f32)> {
+    if screens.len() < 2 || whole.0 <= 0.0 || whole.1 <= 0.0 {
+        return None;
+    }
+    let right = screens.iter().map(|screen| screen.0 + screen.2 as i32).max()?;
+    let bottom = screens.iter().map(|screen| screen.1 + screen.3 as i32).max()?;
+    // Device pixels per GPUI unit; the display is all the screens only if both sides agree on it.
+    let unit = right as f32 / whole.0;
+    if unit <= 0.0 || (bottom as f32 / whole.1 - unit).abs() > 0.02 * unit {
+        return None;
+    }
+    Some((chosen.0 as f32 / unit, chosen.1 as f32 / unit, chosen.2 as f32 / unit, chosen.3 as f32 / unit))
+}
+
+/// Whether the app talks to an X server, whose one display is every monitor at once.
+#[cfg(target_os = "linux")]
+fn x11() -> bool {
+    crate::island::x11()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11() -> bool {
+    false
+}
+
+/// The chosen screen as a window should cover it, in GPUI's units, out of `whole` (the bounds of
+/// the display opened on). On an X11 desktop with several monitors that display is all of them, and
+/// the chosen screen is cut out of it; elsewhere it is `whole` itself.
+pub fn area(cx: &App, whole: Bounds<Pixels>) -> Bounds<Pixels> {
+    let (true, Some(screens), Some(place)) = (x11(), cx.try_global::<Screens>(), place(cx)) else { return whole };
+    let listed: Vec<Rect> =
+        screens.0.iter().map(|found| (found.screen.x, found.screen.y, found.screen.width, found.screen.height)).collect();
+    let whole_size = (f32::from(whole.size.width), f32::from(whole.size.height));
+    match cut(whole_size, &listed, place.bounds) {
+        Some((x, y, width, height)) => Bounds::new(point(px(x), px(y)), size(px(width), px(height))),
+        None => whole,
+    }
 }
 
 /// Lists the screens, then keeps the list current.
@@ -421,6 +464,31 @@ mod tests {
     fn saves_the_primary_as_no_screen() {
         assert_eq!(setting(PRIMARY), None);
         assert_eq!(setting("DELL U2720Q"), Some("DELL U2720Q".into()));
+    }
+
+    #[test]
+    fn cuts_the_chosen_monitor_out_of_an_x11_display_that_spans_them_all() {
+        // Two monitors side by side: the X screen is 1600 + 1280 wide, 900 high, and GPUI's one display is all of it.
+        let (left, right) = ((0, 0, 1600, 900), (1600, 0, 1280, 720));
+        let screens = [left, right];
+        assert_eq!(cut((2880.0, 900.0), &screens, left), Some((0.0, 0.0, 1600.0, 900.0)));
+        assert_eq!(cut((2880.0, 900.0), &screens, right), Some((1600.0, 0.0, 1280.0, 720.0)));
+        // At 200% the display counts half as many units: the monitor's rectangle shrinks the same.
+        assert_eq!(cut((1440.0, 450.0), &screens, right), Some((800.0, 0.0, 640.0, 360.0)));
+        // One above the other.
+        let stacked = [(0, 0, 1920, 1080), (0, 1080, 1920, 1080)];
+        assert_eq!(cut((1920.0, 2160.0), &stacked, stacked[1]), Some((0.0, 1080.0, 1920.0, 1080.0)));
+    }
+
+    #[test]
+    fn leaves_a_display_that_already_is_one_screen_alone() {
+        let screens = [(0, 0, 1600, 900), (1600, 0, 1280, 720)];
+        // Wayland and Windows list the screens one by one: this display is the left monitor only.
+        assert_eq!(cut((1600.0, 900.0), &screens, screens[0]), None);
+        assert_eq!(cut((1280.0, 720.0), &screens, screens[1]), None);
+        // A single monitor, and a display that says nothing.
+        assert_eq!(cut((1920.0, 1080.0), &[(0, 0, 1920, 1080)], (0, 0, 1920, 1080)), None);
+        assert_eq!(cut((0.0, 0.0), &screens, screens[0]), None);
     }
 
     #[test]

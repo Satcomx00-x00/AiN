@@ -106,7 +106,8 @@ fn open(cx: &mut App) {
         Theme::change(ThemeMode::Dark, None, cx);
     }
     let display = native::display_under_pointer(cx);
-    let bounds = display.as_ref().map(|display| display.bounds());
+    // On X11 the display is every monitor at once: the overview covers the chosen one only.
+    let bounds = display.as_ref().map(|display| crate::screens::area(cx, display.bounds()));
     let options = WindowOptions {
         titlebar: None,
         focus: true,
