@@ -28,7 +28,8 @@ pub fn pointer(cx: &App) -> (i32, i32) {
 /// system tells which one that is, else on the screen the pill sits on.
 pub fn popup_bounds(cx: &App, width: f32, height: f32) -> Bounds<Pixels> {
     let screen = os::screen_under_pointer().or_else(|| {
-        let screen = crate::screens::display(cx)?.bounds();
+        let display = crate::screens::display(cx)?;
+        let screen = crate::screens::area(cx, display.bounds());
         Some((f32::from(screen.origin.x), f32::from(screen.origin.y), f32::from(screen.size.width), f32::from(screen.size.height)))
     });
     let (left, top) = screen.map_or((0.0, 0.0), |screen| launcher_origin(screen, width));
