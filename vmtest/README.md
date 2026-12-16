@@ -204,6 +204,9 @@ its XWayland's authority file, which it removes), its units are `vmtest-monitors
 The test fails on the build before the fix of the overview that covered both monitors
 (2880×900 on 1600×900 + 1280×720) and passes after.
 
+The workflow around it (reproduce, mutation check, cleanup) and the pitfalls are in
+[docs/verifying-changes.md](../docs/verifying-changes.md).
+
 ## What this machine needs
 
 - `git`, `bun`, `cargo`, `ssh` and `tar` on PATH.

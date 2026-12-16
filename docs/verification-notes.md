@@ -1,7 +1,8 @@
 # Verification notes: proving a change works, on two monitors
 
 Working notes of the session that built the multi-monitor check. The how-to is in
-`vmtest/README.md` ("Several monitors"); this file keeps the reasoning and every attempt.
+[verifying-changes.md](verifying-changes.md) and `vmtest/README.md` ("Several monitors"); this file
+keeps the reasoning and every attempt.
 
 ## Assumptions (made without asking)
 

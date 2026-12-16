@@ -89,6 +89,10 @@ bun run vmtest --targets f44dev --tests stability,rapid,restart,shortcuts
 
 These need the Proxmox host and its VMs, so they run on demand, not in CI.
 
+The workflow for proving a change (reproduce, fix, add the check, mutation check, clean up), the
+dev VM's commands and the several-monitors technique are in
+[verifying-changes.md](verifying-changes.md).
+
 ## Writing tests
 
 - Name tests after behavior: "reads the last text again, or stops a reading".
