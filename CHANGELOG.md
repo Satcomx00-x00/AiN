@@ -3,6 +3,15 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.28.1](https://github.com/Satcomx00-x00/AiN/compare/v0.28.0..v0.28.1) - 2026-12-16
+
+### Bug fixes
+
+- **overview:** Cover the chosen monitor, not every monitor of an X11 desktop ([#98](https://github.com/Satcomx00-x00/AiN/pull/98)) ([6da8e5f](https://github.com/Satcomx00-x00/AiN/commit/6da8e5f07b964fe61ca6519947b3f112fe7573c5))
+
+### Tests
+
+- **vmtest:** Several-monitor harness, a skip status and a shortcuts fixture guard ([#99](https://github.com/Satcomx00-x00/AiN/pull/99)) ([489f7fb](https://github.com/Satcomx00-x00/AiN/commit/489f7fb439a5c2d8d1345d3909704d0dce3becb2))
 ## [0.28.0](https://github.com/Satcomx00-x00/AiN/compare/v0.27.0..v0.28.0) - 2026-12-15
 
 ### Features
