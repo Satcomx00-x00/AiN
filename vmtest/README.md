@@ -68,7 +68,7 @@ dev desktop is set up once, as root:
 ```sh
 # The tools the tests drive the desktop with, and the build's system libraries (those of
 # .github/scripts/fedora-deps.sh).
-dnf install -y ydotool xdotool python3-gobject pulseaudio-utils gcc gcc-c++ cmake \
+dnf install -y ydotool xdotool python3-gobject pulseaudio-utils dbus-daemon gcc gcc-c++ cmake \
   pkgconf-pkg-config clang clang-devel file patchelf openssl-devel alsa-lib-devel dbus-devel \
   pipewire-devel wayland-devel mesa-libgbm-devel mesa-libEGL-devel libxcb-devel libXrandr-devel \
   libX11-devel libX11-xcb libxkbcommon-devel libxkbcommon-x11-devel fontconfig-devel \
@@ -168,11 +168,41 @@ The suite is more than one check per feature; it also runs the app hard and meas
 | `96-environment` | the desktop itself: GNOME on seat0, XWayland, ydotool, and the GlobalShortcuts / RemoteDesktop / Screenshot portals |
 | `97-window-rules` | how the windows stand with GNOME: the island unmanaged (above, on every workspace, in no list) with shaped input; Settings an ordinary window, under the island |
 | `98-notifications` | the sample notification in the pill, as a bubble and as a toast: shown, taking the pointer only where drawn, gone when its time is up |
+| `99-monitors` | several monitors: the overview covers the one it belongs to (the primary, or the one picked in Settings), the island is on it, not stretched over all as GPUI's one X11 display would have it; on a throw-away desktop with virtual monitors (see [Several monitors](#several-monitors)) |
 
 Numbers are reported with `metric ID NAME VALUE` and collected in the summary's **Metrics** table
 (and in `results.json`), so a leak shows as a trend across runs even while the checks still pass.
 The stability files ask for more time with `# timeout: 900` at the top of the file; the runner
 reads that directive (300 s otherwise).
+
+## Several monitors
+
+The test desktops have one screen (Proxmox's `virtio` display has one head), and GNOME can't add a
+monitor to a running session. [guest/monitors.sh](guest/monitors.sh) builds the second one: a
+throw-away GNOME Shell (`gnome-shell --headless --virtual-monitor 1600x900 --virtual-monitor
+1280x720`), on its own D-Bus session, Wayland socket, XWayland and dconf, apart from the user's
+session; AiN runs in it as it runs on GNOME (through XWayland, the environment `windowing()`
+asks for), and the shell says where each window went. `99-monitors` asserts on that; the script
+also stands alone, to look at any change on N monitors:
+
+```sh
+# on the desktop VM, as its user (ssh satcom@192.168.1.181)
+guest/monitors.sh --bin ~/vmtest/ain --monitors 1600x900,1280x720 --shot /tmp/two.png
+#   MONITOR 0 0 0 1600 900
+#   MONITOR 1 1600 0 1280 720
+#   WINDOW dev.satcom.ain 98 32 1404 404 0      <- the island
+#   WINDOW dev.satcom.ain 0 0 1600 900 0        <- the overview: x y width height monitor
+guest/monitors.sh --settings '{"general":{"screen":"Meta-1"}}'   # the second monitor picked in Settings
+guest/monitors.sh --command palette.open                       # any AIN_TRY_COMMAND, instead of the overview
+BIN=~/ain/target/debug/ain VMTEST_NO_POINTER=1 guest/run.sh guest/tests/99-monitors.sh   # the test alone, on another build
+```
+
+`--shot` saves the test shell's own desktop (never the user's screen). It needs `dbus-run-session`
+(`dnf install dbus-daemon`, in the setup above) and exits 2 with an `ERROR` line when it can't run.
+It stops what it started and touches nothing else on the machine: its files are under `/tmp` (and
+its XWayland's authority file, which it removes), its units are `vmtest-monitors-*`. The monitors are named `Meta-0`, `Meta-1`… (the id Settings saves).
+The test fails on the build before the fix of the overview that covered both monitors
+(2880×900 on 1600×900 + 1280×720) and passes after.
 
 ## What this machine needs
 
