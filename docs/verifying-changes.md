@@ -109,6 +109,13 @@ behaviour, as `tests/99-monitors.sh` does.
 - **The shortcuts portal's dialog** ("Add Keyboard Shortcuts") takes the focus and closes the
   overview. Grant the build's shortcuts first (`vmtest/guest/shortcuts.dconf`, loaded into the
   test shell's own dconf). When a command gains or loses a default shortcut, regenerate the file.
+- **The dconf fixture goes stale silently.** A command added without its entry in
+  `vmtest/guest/shortcuts.dconf` makes the portal show its dialog at every start (nine checks fail:
+  every popup shortcut). `cargo test` now catches it
+  (`the_vm_tests_grant_every_shortcut_the_app_binds`); the fix is the entry, or a fresh
+  `dconf dump /org/gnome/settings-daemon/global-shortcuts/`.
+- **A direct VM can't run the zones checks**: the runner never installs AiN's GNOME Shell
+  extension there. They report `SKIP`, not `FAIL`; run `--targets f44` for them.
 - **`pgrep -f` matches the command that runs it**, and a wait loop built on it never ends. Use
   `pgrep -x`, or `systemctl --user is-active`.
 - **GNOME Shell opens on its Activities view**, over every window: `Main.overview.hide()` before

@@ -50,6 +50,9 @@ target needs a desktop user reachable over SSH (here `satcom`), a GNOME Wayland 
 and `ydotool`'s daemon with its socket in that user's runtime folder; see
 [A direct VM](#a-direct-vm).
 
+The zones checks (`Z*`, `X12*`) need AiN's GNOME Shell extension, which the runner never installs on a
+direct VM: they are **skipped** there (⏭️), and run on the cloned targets (`--targets f44`).
+
 The templates are Silverblue desktops prepared for AiN: auto-login, no lock screen, a compiler and
 the libraries' headers, `ydotool` usable by the user. Their Proxmox notes say how. What a template
 lacks for the revision under test, the runner brings (see [Offline guests](#offline-guests)): the
@@ -147,6 +150,9 @@ mnemonic and position vary with gnome-control-center. When a command gets or los
 shortcut, the fixture no longer matches and the dialog shows at every start: answer it once on a
 test VM (`reset_shortcut_grant`, start the app, click Add) and save
 `dconf dump /org/gnome/settings-daemon/global-shortcuts/` as the new fixture.
+A unit test (`shortcuts::tests::the_vm_tests_grant_every_shortcut_the_app_binds`) compares the fixture
+with the commands the app binds, so a command added without its entry fails `cargo test` before it
+fails nine checks here.
 `answer_shortcuts_dialog` handles the dialog when nothing is stored at all (clicking the header's
 Add, then the keyboard). The runner backs up and restores the desktop's own grant after the run.
 
@@ -168,7 +174,7 @@ The suite is more than one check per feature; it also runs the app hard and meas
 | `96-environment` | the desktop itself: GNOME on seat0, XWayland, ydotool, and the GlobalShortcuts / RemoteDesktop / Screenshot portals |
 | `97-window-rules` | how the windows stand with GNOME: the island unmanaged (above, on every workspace, in no list) with shaped input; Settings an ordinary window, under the island |
 | `98-notifications` | the sample notification in the pill, as a bubble and as a toast: shown, taking the pointer only where drawn, gone when its time is up |
-| `99-monitors` | several monitors: the overview covers the one it belongs to (the primary, or the one picked in Settings), the island is on it, not stretched over all as GPUI's one X11 display would have it; on a throw-away desktop with virtual monitors (see [Several monitors](#several-monitors)) |
+| `99-monitors` | several monitors: the overview covers the one it belongs to (the primary, or the one picked in Settings), the island and a toast are on it, not stretched over all as GPUI's one X11 display would have it; on a throw-away desktop with virtual monitors (see [Several monitors](#several-monitors)) |
 
 Numbers are reported with `metric ID NAME VALUE` and collected in the summary's **Metrics** table
 (and in `results.json`), so a leak shows as a trend across runs even while the checks still pass.
@@ -280,6 +286,9 @@ fold_island
 
 - `check ID WHAT CONDITION DETAIL`: PASS or FAIL; DETAIL says what was seen.
 - `look ID WHAT SHOT`: a result only a screenshot shows; listed in the summary to check.
+- `skip ID WHAT WHY`: a check that can't apply on this target: shown as ⏭️ and listed in the summary's
+  "Skipped" section, neither a pass nor a failure. The runner exports `VMTEST_DIRECT=1` to the guest of a
+  direct VM; `zones_skipped` (lib.sh) is true there when AiN's GNOME Shell extension isn't installed.
 - `metric ID NAME VALUE`: a number for the summary's Metrics table.
 - `wait_for SECONDS CONDITION` rather than `sleep`: GNOME and the app take their time,
   more on a busy host.

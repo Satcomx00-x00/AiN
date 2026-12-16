@@ -80,6 +80,24 @@ Verdict of the existing suite on the reported bug: it cannot see it (green on a 
     (island) and M06 (one monitor) PASS, as they should: they don't depend on the bug. Fix restored:
     7/7 PASS, three runs in a row, no process or file left behind.
 
+14. **Full pipeline on the dev VM** (`bun run vmtest --targets f44dev`, 34 min, 202 checks):
+    163 PASS, 14 FAIL, 25 LOOK. Nine failures (every popup shortcut) came from one cause, found on
+    the run's own screenshot: three stacked "Add Keyboard Shortcuts" dialogs listing "Overview",
+    the command added without its entry in `shortcuts.dconf`. With the entry the nine pass.
+15. **Guard**: a unit test compares the fixture with the commands the app binds; it fails on the
+    old fixture and passes on the new one (so the next omission stops at `cargo test`).
+16. **Zones checks on a direct VM** (5 failures): by design, not a regression: the runner never
+    installs the extension there. Added a `SKIP` status (`skip ID WHAT WHY`, ⏭️, a "Skipped"
+    section, JUnit `<skipped>`), `VMTEST_DIRECT=1` exported by the runner, and `zones_skipped`.
+17. **Hypothesis refuted**: "the toasts' corner is computed on the whole X screen". Measured: the
+    toast is 324 wide, 12 px from the right edge of the chosen monitor, on that monitor (both
+    cases). Code unchanged; M07/M08 now guard it. The first M07 run failed once (the reading
+    came before the toast); a longer toast (15 s) and a later reading fixed the timing, 3 runs green.
+18. **"Panel cut at the bottom on a 720-pixel monitor"** is the column scrolling
+    (`max_h(column_height)` + `overflow_y_scroll`), by design. Not changed.
+19. **Pointer-following on X11** is unavailable where AiN runs on GNOME: under XWayland no client
+    sees the pointer outside its own windows. Only a pure X11 session could, and no test target is one.
+
 ## Result
 
 | | before | after |
