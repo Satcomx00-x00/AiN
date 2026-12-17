@@ -55,6 +55,8 @@ stop() {
   while read -r f; do
     grep -qxF "$f" <<<"$keep" || rm -f "$f"
   done < <(find "$RT" -maxdepth 1 -name '.mutter-Xwaylandauth.*' -newer "$started" 2>/dev/null)
+  # The shell's Wayland socket and its lock stay behind it as well.
+  rm -f "$RT/$NAME" "$RT/$NAME.lock"
   rm -rf "$home" "$started"
 }
 trap stop EXIT
@@ -82,6 +84,10 @@ done
 [ -n "$pid" ] || fail "the test shell did not start (journalctl --user -u $NAME-shell)"
 bus=$(tr '\0' '\n' </proc/"$pid"/environ | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
 [ -n "$bus" ] || fail "the test shell has no session bus"
+
+# A shell with no history greets with "Welcome to Fedora" and its tour, over everything the app
+# shows: the tour is marked as seen (the shell checks as it settles, so this goes first).
+DBUS_SESSION_BUS_ADDRESS=$bus XDG_CONFIG_HOME="$home/xdg" dconf write /org/gnome/shell/welcome-dialog-last-shown-version "'99.0'"
 
 js() {
   DBUS_SESSION_BUS_ADDRESS=$bus gdbus call --session --dest org.gnome.Shell \
