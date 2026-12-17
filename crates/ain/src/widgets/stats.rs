@@ -7,6 +7,8 @@ use crate::{
     app::Ain,
     draw,
     options::{Field, Kind},
+    panel::{PanelBody, PanelCx, meter},
+    surfaces::overview::model::{memory, memory_part, percent, rate, stacked},
     theme::Palette,
     ui::{self, Look, color},
     widget::{Glance, Meta, Tick, Widget, mount},
@@ -83,6 +85,49 @@ impl Widget for StatsView {
         if tick.visible {
             cx.notify();
         }
+    }
+
+    /// Three slim rows: the load, the memory, the network. It reads the latest sample itself, so the
+    /// panel is right when the widget is on no pill and is never ticked.
+    fn panel(&mut self, panel: &mut PanelCx, cx: &mut Context<Self>) -> Option<PanelBody> {
+        let look = panel.look;
+        let Some(stats) = cx.global::<Ain>().services.stats.latest() else {
+            return Some(PanelBody::plain("Reading the machine…", look));
+        };
+        let line = |label: &'static str, part: f32, value: String, id: &'static str| {
+            let high = part > 0.85;
+            div()
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(div().w(px(32.0)).flex_none().text_size(px(12.0)).text_color(look.muted).child(label))
+                .child(meter(id, part, if high { look.warn } else { look.fg }, look))
+                .child(div().w(px(84.0)).flex_none().text_size(px(12.0)).text_right().child(SharedString::from(value)))
+        };
+        let network = div()
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(div().w(px(32.0)).flex_none().text_size(px(12.0)).text_color(look.muted).child("Net"))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(12.0))
+                    .child(SharedString::from(format!("↓ {}", rate(stats.rx_per_sec))))
+                    .child(SharedString::from(format!("↑ {}", rate(stats.tx_per_sec)))),
+            );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(line("CPU", stats.cpu / 100.0, format!("{} %", percent(stats.cpu / 100.0)), "cpu"))
+            .child(line("RAM", memory_part(stats.mem_used, stats.mem_total), memory(stats.mem_used, stats.mem_total), "ram"))
+            .child(network);
+        Some(PanelBody { height: stacked(3, 22.0, 6.0), state: None, action: None, content: body.into_any_element() })
     }
 }
 

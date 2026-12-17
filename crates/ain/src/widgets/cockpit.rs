@@ -29,10 +29,17 @@ use crate::{
     app::{self, Ain},
     config::Settings,
     options::{Field, Kind, listed, typed_list},
+    panel::{BUTTON, PanelBody, PanelCx, Wish, button, wish},
     settings::controls::{Edit, TextBox},
-    ui::{Look, faded},
+    surfaces::overview::model::{self, Mood},
+    ui::{self, Look, faded},
     widget::{self, Command, Glance, Mark, Meta, Tick, Tone, Widget, mount},
 };
+
+const QUIET: &str = r#"<circle cx="8" cy="8" r="5.5"/>"#;
+const WORKING: &str = r#"<path d="M13.5 8A5.5 5.5 0 1 1 8 2.5"/>"#;
+const ASKING: &str = r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 11.25v.01"/>"#;
+const WRONG: &str = r#"<circle cx="8" cy="8" r="5.5"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"/>"#;
 
 /// Tool names that need a click, as the backend's default (`policy::KEYWORDS`).
 pub const KEYWORDS: &[&str] = backend::KEYWORDS;
@@ -344,6 +351,55 @@ impl Widget for Cockpit {
         if tick.visible && matches!(self.view.phase, Phase::Asking { .. }) {
             cx.notify();
         }
+    }
+
+    /// Where the agent stands, and the one thing to do about it: stop it, answer it, or ask it
+    /// something. With the chat on the screen the panel only says how things stand.
+    fn panel(&mut self, panel: &mut PanelCx, cx: &mut Context<Self>) -> Option<PanelBody> {
+        let look = panel.look;
+        let (name, line, mood) = model::agent_line(&self.view);
+        let (icon, tint) = match mood {
+            Mood::Quiet => (QUIET, look.muted),
+            Mood::Working => (WORKING, look.accent),
+            Mood::Asking => (ASKING, look.warn),
+            Mood::Wrong => (WRONG, look.hot),
+        };
+        let status = div()
+            .h(px(40.0))
+            .flex()
+            .items_start()
+            .gap(px(10.0))
+            .child(div().pt(px(2.0)).child(ui::icon(icon).size(px(18.0)).text_color(tint)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                    .child(div().line_clamp(1).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(line))),
+            );
+        let action = match &self.view.phase {
+            _ if panel.chat => None,
+            Phase::Asking { .. } => Some(
+                button("agent-review", "Review the request", true, panel.focus("agent-review", cx), look)
+                    .on_click(cx.listener(|_, _, _, cx| wish(cx, Wish::Review))),
+            ),
+            Phase::Starting | Phase::Thinking => {
+                Some(button("agent-stop", "Stop", false, panel.focus("agent-stop", cx), look).on_click(cx.listener(|_, _, _, cx| {
+                    report("couldn't stop", cx.global::<Ain>().services.cockpit.cancel());
+                })))
+            }
+            _ => Some(
+                button("agent-ask", "Ask the agent", false, panel.focus("agent-ask", cx), look)
+                    .aria_keyshortcuts("C")
+                    .on_click(cx.listener(|_, _, _, cx| wish(cx, Wish::Ask))),
+            ),
+        };
+        let height = if action.is_some() { 40.0 + 12.0 + BUTTON } else { 40.0 };
+        let body = div().flex().flex_col().gap(px(12.0)).child(status).children(action.map(|action| div().flex().child(action)));
+        Some(PanelBody { height, state: None, action: None, content: body.into_any_element() })
     }
 }
 

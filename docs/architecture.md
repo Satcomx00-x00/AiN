@@ -229,7 +229,14 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
    `glance` and `tab` for the pill, `overview: Some("<panel id>")` for a panel in the overview, any
    mix of them (a tool with none of the three has only its commands). A test keeps the overview's
    panels and the widgets that declare them in step; Settings → Widgets says where each one shows
-   and switches its overview panel.
+   and switches its overview panel. A widget draws its own panel by implementing `Widget::panel`
+   (the body, from its own state; the overview supplies the frame): the island and the overview
+   share one set-up widget (`widget::instance`), and `panel::PanelCx` hands it the look and the
+   focus handles of its controls. Stats, Mic & camera, Clock, Notifications, Timer, Agent and
+   Transcript do so; the panels of the others are still drawn by `surfaces/overview/panels.rs`, which asks the widget
+   first. What only the overview can do, such as a dialog, a panel asks for with `panel::wish`
+   (a `Wish`); the overview grants it if it is up. A widget that notifies often (the transcript's
+   level) redraws the overview at most five times a second.
 3. **Tests**: logic in plain functions beside the code, under `#[cfg(test)]`.
 
 ## Third-party plugins
@@ -237,5 +244,5 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
 Suspended: the web-based plugin API (JavaScript files drawing in the island's page) went away with
 the web frontend, and AiN ships its built-in widgets only. When plugins come back they declare the
 same surfaces a built-in widget does (the pill, the overview, or both), so that is the contract
-to keep stable; today the overview's panels are still drawn by `surfaces/overview/panels.rs`, and
-a widget only declares which one is its own.
+to keep stable. A panel is drawn by the widget that gives it (`Widget::panel`) where that has been
+done, and by `surfaces/overview/panels.rs` otherwise.

@@ -16,7 +16,7 @@ mod slash;
 
 use std::{
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use ain_core::{
@@ -24,12 +24,10 @@ use ain_core::{
         clipboard::Clip,
         cockpit::{Phase, View, ViewChanged},
         media::{Control, Track, TrackChanged},
-        privacy::{Usage, UsageChanged},
-        stats::Stats,
+        privacy::UsageChanged,
         transcript::{Line, LinesChanged, Phase as Hearing, PhaseChanged},
         volume::{Output, OutputChanged, Source, SourcesChanged},
     },
-    notifications::{HistoryChanged, Notification},
     popup::{ActionKind, Surface},
 };
 use gpui_kit::{
@@ -189,17 +187,9 @@ struct Data {
     sources: Vec<Source>,
     clips: Vec<Clip>,
     agent: View,
-    stats: Option<Stats>,
-    usage: Option<Usage>,
-    /// What the notification center keeps, newest first.
-    history: Vec<Notification>,
-    /// What the transcript has heard, and whether it listens.
+    /// Whether the transcript listens and what it has heard: all the column needs to know is whether its panel is there.
     hearing: Hearing,
     heard: Vec<Line>,
-    /// The line last copied, and until when it says so.
-    copied: Option<(usize, u64)>,
-    /// How many months from this one the calendar was moved.
-    months: i32,
     /// The updater's state, and whether an install was asked for from here.
     update: ain_core::updater::State,
     installing: bool,
@@ -243,6 +233,11 @@ pub struct Host {
     chat_visible: bool,
     /// Only a window that had the focus can lose it.
     was_active: bool,
+    /// The widgets that draw a panel, once one has: it is drawn again when one of them has something new.
+    widgets: Vec<(&'static str, Subscription)>,
+    /// When a widget last had the overview drawn again, and whether one is already waiting its turn.
+    redrawn: Instant,
+    redraw_waits: bool,
 }
 
 impl Host {
@@ -255,6 +250,22 @@ impl Host {
         cx.observe(&clock, |_, _, cx| cx.notify()).detach();
         // The colors and the options follow the settings, whoever changes them.
         cx.observe_global::<Ain>(|_, cx| cx.notify()).detach();
+        // What a widget's panel can't do from where it stands: a dialog, which the overview hosts.
+        // Wishes made while no overview was up are not this window's to grant.
+        crate::panel::Wishes::take(cx);
+        cx.observe_global_in::<crate::panel::Wishes>(window, |host, window, cx| {
+            for wish in crate::panel::Wishes::take(cx) {
+                if host.dialog.is_some() || host.closing {
+                    continue;
+                }
+                match wish {
+                    crate::panel::Wish::Timer => host.open_timer(window, cx),
+                    crate::panel::Wish::Ask => host.ask_agent(window, cx),
+                    crate::panel::Wish::Review => host.review_request(window, cx),
+                }
+            }
+        })
+        .detach();
         let mut host = Self {
             focus: cx.focus_handle(),
             data: Data {
@@ -267,13 +278,8 @@ impl Host {
                 sources: services.volume.sources(),
                 clips: services.clipboard.items(),
                 agent: services.cockpit.state(),
-                stats: services.stats.latest(),
-                usage: services.privacy.state(),
-                history: services.notifications.list(),
                 hearing: services.transcript.state(),
                 heard: services.transcript.lines(),
-                copied: None,
-                months: 0,
                 update: services.updates.report().state,
                 installing: false,
                 held: None,
@@ -293,6 +299,9 @@ impl Host {
             chat: chat::Chat::new(window, cx),
             chat_visible: false,
             was_active: false,
+            widgets: Vec::new(),
+            redrawn: Instant::now(),
+            redraw_waits: false,
         };
         host.thumbs.follow(&host.data.clips);
         host.show_track(services.media.state(), cx);
@@ -308,27 +317,26 @@ impl Host {
             host.data.sources = sources;
             cx.notify();
         });
-        widget::follow::<UsageChanged, _>(cx, |host, UsageChanged(usage), cx| {
-            host.data.usage = usage;
+        // The microphone and camera panel is the widget's, which keeps what it reports: the overview only redraws.
+        widget::follow::<UsageChanged, _>(cx, |_, _, cx| {
             cx.notify();
         });
         widget::follow::<PhaseChanged, _>(cx, |host, PhaseChanged(phase), cx| {
-            // The level moves twenty times a second and isn't drawn: only a change of the second is worth a frame.
-            if model::hearing_key(&phase) != model::hearing_key(&host.data.hearing) {
+            // The level moves twenty times a second and isn't drawn: only a change of the panel's being there is worth a frame.
+            if model::heard_present(&phase, &host.data.heard) != model::heard_present(&host.data.hearing, &host.data.heard) {
                 cx.notify();
             }
             host.data.hearing = phase;
         });
         widget::follow::<LinesChanged, _>(cx, |host, LinesChanged(lines), cx| {
+            let was = model::heard_present(&host.data.hearing, &host.data.heard);
             host.data.heard = lines;
-            cx.notify();
+            if model::heard_present(&host.data.hearing, &host.data.heard) != was {
+                cx.notify();
+            }
         });
         widget::follow::<ain_core::updater::UpdateChanged, _>(cx, |host, ain_core::updater::UpdateChanged(report), cx| {
             host.data.update = report.state;
-            cx.notify();
-        });
-        widget::follow::<HistoryChanged, _>(cx, |host, HistoryChanged(history), cx| {
-            host.data.history = history;
             cx.notify();
         });
         widget::follow::<ViewChanged, _>(cx, |host, ViewChanged(view), cx| {
@@ -378,12 +386,32 @@ impl Host {
         host
     }
 
+    /// A widget that draws a panel has something new. One that says so twenty times a second (the
+    /// transcript's level) gets the overview drawn at most five times, the last word included.
+    fn widget_changed(&mut self, cx: &mut Context<Self>) {
+        const EVERY: Duration = Duration::from_millis(200);
+        let since = self.redrawn.elapsed();
+        if since >= EVERY {
+            self.redrawn = Instant::now();
+            cx.notify();
+        } else if !std::mem::replace(&mut self.redraw_waits, true) {
+            cx.spawn(async move |host, cx| {
+                cx.background_executor().timer(EVERY - since).await;
+                let _ = host.update(cx, |host, cx| {
+                    host.redraw_waits = false;
+                    host.redrawn = Instant::now();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// The beat: what changes without being told.
     fn tick(&mut self, cx: &mut Context<Self>) {
         let services = Arc::clone(&cx.global::<Ain>().services);
         let now = now_ms();
         self.data.now = now;
-        self.data.stats = services.stats.latest();
         services.volume.watch();
         let clips = services.clipboard.items();
         if clips.iter().map(|clip| clip.id).ne(self.data.clips.iter().map(|clip| clip.id)) {
@@ -571,20 +599,6 @@ impl Host {
         cx.notify();
     }
 
-    /// Moves the calendar by `by` months.
-    fn browse(&mut self, by: i32, cx: &mut Context<Self>) {
-        self.data.months = self.data.months.saturating_add(by);
-        cx.notify();
-    }
-
-    /// Copies a line of what was heard, and says so for a moment where its time was.
-    fn copy_heard(&mut self, at: usize, text: String, cx: &mut Context<Self>) {
-        if cx.global::<Ain>().services.clipboard.copy(text).is_ok() {
-            self.data.copied = Some((at, now_ms() + model::COPIED_FOR));
-            cx.notify();
-        }
-    }
-
     /// Downloads the update that is out, installs it and restarts into it.
     fn install_update(&mut self, cx: &mut Context<Self>) {
         self.data.installing = true;
@@ -606,16 +620,6 @@ impl Host {
     fn see_releases(&mut self, cx: &mut Context<Self>) {
         let updates = std::sync::Arc::clone(&cx.global::<Ain>().services.updates);
         cx.background_spawn(async move { _ = updates.open_releases() }).detach();
-    }
-
-    /// Starts or stops listening; where the speech model is missing, goes to where it is set up.
-    fn listen(&mut self, cx: &mut Context<Self>) {
-        match self.data.hearing {
-            Hearing::NeedsModel => app::open_settings(cx, Some("widgets:transcript")),
-            _ => {
-                let _ = cx.global::<Ain>().services.transcript.control(ain_core::features::transcript::Command::Toggle);
-            }
-        }
     }
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
