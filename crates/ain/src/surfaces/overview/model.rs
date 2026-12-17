@@ -333,18 +333,6 @@ pub fn latest_lines(lines: &[Line]) -> Vec<&Line> {
     lines.iter().rev().take(HEARD_LINES).collect()
 }
 
-/// The listening as the panel tracks it: what changes how it reads. The level moves twenty times a
-/// second and is not drawn, so only a change of the phase or of the whole second is one.
-pub fn hearing_key(phase: &Hearing) -> (u8, u32) {
-    match phase {
-        Hearing::Idle => (0, 0),
-        Hearing::NeedsModel => (1, 0),
-        Hearing::Listening { seconds, .. } => (2, seconds.max(0.0) as u32),
-        Hearing::Finishing => (3, 0),
-        Hearing::Error { .. } => (4, 0),
-    }
-}
-
 /// What the settings keep to say the chat in the middle is hidden, as a panel's id says it.
 pub const CHAT_ID: &str = "chat";
 
@@ -729,13 +717,10 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_newest_lines_first_and_counts_a_second_not_a_level() {
+    fn lists_the_newest_lines_first() {
         let lines = [heard("a"), heard("b"), heard("c")];
         assert_eq!(latest_lines(&lines).iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["c", "b"]);
         assert!(latest_lines(&[]).is_empty());
-        let at = |level, seconds| hearing_key(&Hearing::Listening { level, seconds });
-        assert_eq!(at(0.1, 3.1), at(0.9, 3.9));
-        assert_ne!(at(0.1, 3.9), at(0.1, 4.0));
     }
 
     #[test]

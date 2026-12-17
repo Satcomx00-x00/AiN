@@ -9,7 +9,7 @@ use ain_core::{
     popup::Surface,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -23,6 +23,8 @@ use super::{
 use crate::{
     app::Ain,
     options::{Field, Kind},
+    panel::{PanelBody, PanelCx, button, plain, reachable},
+    surfaces::overview::model,
     ui::Look,
     widget::{self, Command, Glance, Mark, Meta, Tone, Widget, mount},
 };
@@ -119,6 +121,8 @@ pub struct Transcript {
     since: u64,
     lines: Vec<Line>,
     list: ScrollHandle,
+    /// The line of the overview's panel last copied, and until when it says so.
+    copied: Option<(usize, u64)>,
 }
 
 impl Transcript {
@@ -134,7 +138,7 @@ impl Transcript {
         let transcript = &cx.global::<Ain>().services.transcript;
         let list = ScrollHandle::new();
         list.scroll_to_bottom();
-        Self { phase: transcript.state(), since: 0, lines: transcript.lines(), list }
+        Self { phase: transcript.state(), since: 0, lines: transcript.lines(), list, copied: None }
     }
 
     fn take(&mut self, next: Phase) {
@@ -157,6 +161,22 @@ impl Transcript {
             eprintln!("ain: transcript: {e}");
         }
     }
+
+    /// Starts or stops listening; where the speech model is missing, goes to where it is set up.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        match self.phase {
+            Phase::NeedsModel => crate::app::open_settings(cx, Some("widgets:transcript")),
+            _ => Self::control(backend::Command::Toggle, cx),
+        }
+    }
+
+    /// Copies a line of what was heard, and says so for a moment where its time was.
+    fn copy(&mut self, at: usize, text: String, cx: &mut Context<Self>) {
+        if cx.global::<Ain>().services.clipboard.copy(text).is_ok() {
+            self.copied = Some((at, now_ms() + model::COPIED_FOR));
+            cx.notify();
+        }
+    }
 }
 
 impl Widget for Transcript {
@@ -166,6 +186,74 @@ impl Widget for Transcript {
 
     fn ambient(&self) -> Option<u32> {
         matches!(self.phase, Phase::Listening { .. }).then_some(LISTENING)
+    }
+
+    /// What the computer just heard: the newest two lines, a click copies one, and a button starts
+    /// or stops the listening.
+    fn panel(&mut self, panel: &mut PanelCx, cx: &mut Context<Self>) -> Option<PanelBody> {
+        let look = panel.look;
+        let now = now_ms();
+        let state = model::heard_state(&self.phase);
+        let action = model::heard_button(&self.phase).map(|label| {
+            let main = !matches!(self.phase, Phase::Listening { .. });
+            button("heard-toggle", label, main && label == "Listen", panel.focus("heard-toggle", cx), look)
+                .h(px(26.0))
+                .px(px(10.0))
+                .my(px(-3.0))
+                .on_click(cx.listener(|view, _, _, cx| view.listen(cx)))
+                .into_any_element()
+        });
+        let lines = model::latest_lines(&self.lines);
+        if lines.is_empty() {
+            let text = match &self.phase {
+                Phase::Error { message } => message.clone(),
+                Phase::NeedsModel => "Dictation's speech model isn't downloaded".into(),
+                _ => "Nothing heard yet".into(),
+            };
+            return Some(PanelBody { height: model::EMPTY_BODY, state: Some(state.into()), action, content: plain(text, look) });
+        }
+        let rows: Vec<AnyElement> = lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let text = line.text.clone();
+                let copied = self.copied.is_some_and(|(at, until)| at == index && until > now);
+                let when = if copied { "Copied".to_string() } else { time_of(line.at) };
+                let row = div()
+                    .id(("heard", index))
+                    .h(px(model::HEARD_ROW))
+                    .px(px(6.0))
+                    .mx(px(-6.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .rounded(px(9.0))
+                    .border_2()
+                    .border_color(gpui_kit::transparent_black())
+                    .hover({
+                        let hover = look.track;
+                        move |row| row.bg(hover)
+                    })
+                    .focus_visible({
+                        let ring = look.fg;
+                        move |style| style.border_color(ring)
+                    })
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label(format!("Copy: {text}"))
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text.clone())))
+                    .child(div().flex_none().text_size(px(11.0)).text_color(look.muted).child(SharedString::from(when)))
+                    .on_click(cx.listener(move |view, _, _, cx| view.copy(index, text.clone(), cx)));
+                reachable(row, panel.focus(&format!("heard:{index}"), cx)).into_any_element()
+            })
+            .collect();
+        let count = rows.len();
+        Some(PanelBody {
+            height: model::stacked(count, model::HEARD_ROW, 0.0),
+            state: Some(state.into()),
+            action,
+            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        })
     }
 }
 
@@ -314,14 +402,14 @@ mod tests {
 
     #[test]
     fn tints_the_island_only_while_listening() {
-        let view = |phase| Transcript { phase, since: 0, lines: Vec::new(), list: ScrollHandle::new() };
+        let view = |phase| Transcript { phase, since: 0, lines: Vec::new(), list: ScrollHandle::new(), copied: None };
         assert_eq!(view(Phase::Idle).ambient(), None);
         assert_eq!(view(Phase::Listening { level: 0.0, seconds: 0.0 }).ambient(), Some(0xff453a));
     }
 
     #[test]
     fn a_new_phase_starts_its_clock_and_a_new_level_does_not() {
-        let mut view = Transcript { phase: Phase::Idle, since: 0, lines: Vec::new(), list: ScrollHandle::new() };
+        let mut view = Transcript { phase: Phase::Idle, since: 0, lines: Vec::new(), list: ScrollHandle::new(), copied: None };
         view.take(Phase::Listening { level: 0.4, seconds: 3.0 });
         let began = view.since;
         assert!(began > 0);

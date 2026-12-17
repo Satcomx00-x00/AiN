@@ -16,12 +16,14 @@ use crate::{
 pub struct PanelCx<'a> {
     pub look: &'a Look,
     pub live: bool,
+    /// Whether the overview's chat is on the screen: what there is to do with the agent is done there.
+    pub chat: bool,
     handles: &'a mut Handles,
 }
 
 impl<'a> PanelCx<'a> {
-    pub fn new(look: &'a Look, live: bool, handles: &'a mut Handles) -> Self {
-        Self { look, live, handles }
+    pub fn new(look: &'a Look, live: bool, chat: bool, handles: &'a mut Handles) -> Self {
+        Self { look, live, chat, handles }
     }
 
     /// The focus handle of the control called `key`, when the panels are live.
@@ -36,6 +38,10 @@ impl<'a> PanelCx<'a> {
 pub enum Wish {
     /// A new countdown, of any length.
     Timer,
+    /// The agent's chat, or its own window where there is no room for the chat.
+    Ask,
+    /// The request the agent waits on an answer for.
+    Review,
 }
 
 /// The wishes made and not yet heard. The overview takes them as they come; a widget never knows whether it did.

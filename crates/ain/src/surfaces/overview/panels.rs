@@ -2,7 +2,7 @@
 //! same frame (an icon, a name, a state in words) around a body of a height known in advance,
 //! which is what lets a panel glide open and shut: its slot in the column follows a spring.
 
-use ain_core::features::{media::Control, transcript::Phase as Hearing};
+use ain_core::features::media::Control;
 use gpui_kit::{
     AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, FocusHandle, FontWeight, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role,
@@ -13,12 +13,12 @@ use jiff::Zoned;
 
 use super::{
     Host, Then,
-    model::{self, Mood, Panel, Side},
+    model::{self, Panel, Side},
     motion::{self, Arrival},
 };
 use crate::{
     app::Ain,
-    locale::{Locale, local, time_of},
+    locale::{Locale, local},
     panel::{PanelBody as Body, PanelCx, meter, plain},
     shortcuts,
     ui::{self, Look, color, faded},
@@ -33,10 +33,6 @@ use crate::{
 const SEARCH: &str = r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>"#;
 const CLOSE: &str = r#"<path d="M4 4l8 8M12 4l-8 8"/>"#;
 const HISTORY: &str = r#"<path d="M3.25 8a4.75 4.75 0 1 0 1.4-3.36M3.25 2.75v2.5h2.5M8 5.5V8l1.75 1.25"/>"#;
-const QUIET: &str = r#"<circle cx="8" cy="8" r="5.5"/>"#;
-const WORKING: &str = r#"<path d="M13.5 8A5.5 5.5 0 1 1 8 2.5"/>"#;
-const ASKING: &str = r#"<path d="M8 2.25 14.25 13H1.75z"/><path d="M8 6.5v3M8 11.25v.01"/>"#;
-const WRONG: &str = r#"<circle cx="8" cy="8" r="5.5"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"/>"#;
 
 /// A source of the volume panel: its name above its slider.
 const SOURCE: f32 = 40.0;
@@ -220,9 +216,9 @@ impl Host {
             Panel::Volume => self.volume(live, look, cx),
             Panel::Clipboard => self.clipboard(live, look, cx),
             Panel::Quick => self.quick(live, look, cx),
-            Panel::Today | Panel::Machine | Panel::Privacy | Panel::Notifications | Panel::Timer => self.given(panel, live, look, cx),
-            Panel::Heard => self.heard(live, look, cx),
-            Panel::Agent => self.agent(live, look, cx),
+            Panel::Today | Panel::Machine | Panel::Privacy | Panel::Notifications | Panel::Timer | Panel::Agent | Panel::Heard => {
+                self.given(panel, live, look, cx)
+            }
         };
         let natural = model::framed(height);
         let target = if shown && !closing { 1.0 } else { 0.0 };
@@ -519,122 +515,6 @@ impl Host {
         Body { height: (count + 1) as f32 * model::ROW, state: None, action: None, content: body.into_any_element() }
     }
 
-    fn agent(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
-        let (name, line, mood) = model::agent_line(&self.data.agent);
-        let (icon, tint) = match mood {
-            Mood::Quiet => (QUIET, look.muted),
-            Mood::Working => (WORKING, look.accent),
-            Mood::Asking => (ASKING, look.warn),
-            Mood::Wrong => (WRONG, look.hot),
-        };
-        let status = div()
-            .h(px(40.0))
-            .flex()
-            .items_start()
-            .gap(px(10.0))
-            .child(div().pt(px(2.0)).child(ui::icon(icon).size(px(18.0)).text_color(tint)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-                    .child(div().line_clamp(1).text_size(px(12.0)).text_color(look.muted).child(SharedString::from(line))),
-            );
-        // With the chat on the screen, what there is to do is done there: the panel only says how things stand.
-        let chat = self.chat_visible;
-        let action = match &self.data.agent.phase {
-            _ if chat => None,
-            ain_core::features::cockpit::Phase::Asking { .. } => Some({
-                button("agent-review", "Review the request", true, self.handles.get("agent-review", live, cx), look)
-                    .on_click(cx.listener(|host, _, window, cx| host.review_request(window, cx)))
-            }),
-            ain_core::features::cockpit::Phase::Starting | ain_core::features::cockpit::Phase::Thinking => Some({
-                button("agent-stop", "Stop", false, self.handles.get("agent-stop", live, cx), look).on_click(cx.listener(|_, _, _, cx| {
-                    let _ = cx.global::<Ain>().services.cockpit.cancel();
-                }))
-            }),
-            _ => Some(
-                button("agent-ask", "Ask the agent", false, self.handles.get("agent-ask", live, cx), look)
-                    .aria_keyshortcuts("C")
-                    .on_click(cx.listener(|host, _, window, cx| host.ask_agent(window, cx))),
-            ),
-        };
-        let height = if action.is_some() { 40.0 + 12.0 + BUTTON } else { 40.0 };
-        let body = div().flex().flex_col().gap(px(12.0)).child(status).children(action.map(|action| div().flex().child(action)));
-        Body { height, state: None, action: None, content: body.into_any_element() }
-    }
-
-    /// What the computer just heard: the newest two lines, a click copies one, and a button starts
-    /// or stops the listening.
-    fn heard(&mut self, live: bool, look: &Look, cx: &mut Context<Self>) -> Body {
-        let phase = self.data.hearing.clone();
-        let now = self.data.now;
-        let state = model::heard_state(&phase);
-        let action = model::heard_button(&phase).map(|label| {
-            let main = !matches!(phase, Hearing::Listening { .. });
-            button("heard-toggle", label, main && label == "Listen", self.handles.get("heard-toggle", live, cx), look)
-                .h(px(26.0))
-                .px(px(10.0))
-                .my(px(-3.0))
-                .on_click(cx.listener(|host, _, _, cx| host.listen(cx)))
-                .into_any_element()
-        });
-        let lines = model::latest_lines(&self.data.heard);
-        if lines.is_empty() {
-            let text = match &phase {
-                Hearing::Error { message } => message.clone(),
-                Hearing::NeedsModel => "Dictation's speech model isn't downloaded".into(),
-                _ => "Nothing heard yet".into(),
-            };
-            return Body { height: model::EMPTY_BODY, state: Some(state.into()), action, content: plain(text, look) };
-        }
-        let rows: Vec<AnyElement> = lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| {
-                let text = line.text.clone();
-                let copied = self.data.copied.is_some_and(|(at, until)| at == index && until > now);
-                let when = if copied { "Copied".to_string() } else { time_of(line.at) };
-                let row = div()
-                    .id(("heard", index))
-                    .h(px(model::HEARD_ROW))
-                    .px(px(6.0))
-                    .mx(px(-6.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .rounded(px(9.0))
-                    .border_2()
-                    .border_color(gpui_kit::transparent_black())
-                    .hover({
-                        let hover = look.track;
-                        move |row| row.bg(hover)
-                    })
-                    .focus_visible({
-                        let ring = look.fg;
-                        move |style| style.border_color(ring)
-                    })
-                    .cursor_pointer()
-                    .role(Role::Button)
-                    .aria_label(format!("Copy: {text}"))
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(text.clone())))
-                    .child(div().flex_none().text_size(px(11.0)).text_color(look.muted).child(SharedString::from(when)))
-                    .on_click(cx.listener(move |host, _, _, cx| host.copy_heard(index, text.clone(), cx)));
-                reachable(row, self.handles.get(&format!("heard:{index}"), live, cx)).into_any_element()
-            })
-            .collect();
-        let count = rows.len();
-        Body {
-            height: model::stacked(count, model::HEARD_ROW, 0.0),
-            state: Some(state.into()),
-            action,
-            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
-        }
-    }
-
     /// What the update panel says now, if there is anything for it to say.
     fn update_view(&self, cx: &Context<Self>) -> Option<model::UpdateView> {
         let put_off = cx.try_global::<super::PutOff>().map(|put_off| put_off.0.as_str());
@@ -737,10 +617,10 @@ impl Host {
         let widget = widget::instance(cx, meta);
         if !self.widgets.iter().any(|(id, _)| *id == meta.id) {
             let this = cx.weak_entity();
-            let watching = widget.on_change(cx, Box::new(move |cx| _ = this.update(cx, |_, cx| cx.notify())));
+            let watching = widget.on_change(cx, Box::new(move |cx| _ = this.update(cx, |host, cx| host.widget_changed(cx))));
             self.widgets.push((meta.id, watching));
         }
-        let mut with = PanelCx::new(look, live, &mut self.handles);
+        let mut with = PanelCx::new(look, live, self.chat_visible, &mut self.handles);
         widget.panel(&mut with, cx).unwrap_or_else(|| Body::plain("", look))
     }
 
