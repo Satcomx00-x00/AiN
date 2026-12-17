@@ -232,8 +232,10 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
    and switches its overview panel. A widget draws its own panel by implementing `Widget::panel`
    (the body, from its own state; the overview supplies the frame): the island and the overview
    share one set-up widget (`widget::instance`), and `panel::PanelCx` hands it the look and the
-   focus handles of its controls. Stats, Mic & camera and Clock do so; the panels of the others
-   are still drawn by `surfaces/overview/panels.rs`, which asks the widget first.
+   focus handles of its controls. Stats, Mic & camera, Clock, Notifications and Timer do so; the
+   panels of the others are still drawn by `surfaces/overview/panels.rs`, which asks the widget
+   first. What only the overview can do, such as a dialog, a panel asks for with `panel::wish`
+   (a `Wish`); the overview grants it if it is up.
 3. **Tests**: logic in plain functions beside the code, under `#[cfg(test)]`.
 
 ## Third-party plugins

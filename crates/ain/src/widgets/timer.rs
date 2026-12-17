@@ -3,14 +3,16 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
     app::Ain,
     draw,
     options::{Field, Kind},
+    panel::{PanelBody, PanelCx, Wish, button, reachable, wish},
+    surfaces::overview::model,
     ui::{self, Look, mix},
     widget::{Glance, Meta, Tick, Tone, Widget, mount},
 };
@@ -260,6 +262,134 @@ impl Widget for Timer {
             cx.notify();
         }
     }
+
+    /// The countdown as a focus session: a ring with the time in it, the buttons beside it, and the
+    /// two things a session does while it runs.
+    fn panel(&mut self, panel: &mut PanelCx, cx: &mut Context<Self>) -> Option<PanelBody> {
+        let look = panel.look;
+        let now = now_ms();
+        let state = settle(self.state(cx), now);
+        let (fill_color, main) = match state {
+            State::Running { .. } => (look.accent, "Pause"),
+            State::Paused { .. } => (look.muted, "Resume"),
+            State::Done { .. } => (look.done, "Dismiss"),
+            State::Idle { .. } => (look.accent, "Start"),
+        };
+        let time = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(16.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(SharedString::from(time_text(state, now)));
+        // The ring is also the way to a countdown of any length: a click asks for one.
+        let ring = div()
+            .id("focus-ring")
+            .relative()
+            .size(px(model::FOCUS_RING))
+            .flex_none()
+            .rounded_full()
+            .border_2()
+            .border_color(gpui_kit::transparent_black())
+            .focus_visible({
+                let ring = look.fg;
+                move |style| style.border_color(ring)
+            })
+            .cursor_pointer()
+            .role(Role::Button)
+            .aria_label("Set a new countdown")
+            .aria_keyshortcuts("N")
+            .child(div().absolute().inset(px(-2.0)).child(draw::ring(progress(state, now), model::FOCUS_RING, 5.0, look.track, fill_color)))
+            .child(time)
+            .on_click(cx.listener(|_, _, _, cx| wish(cx, Wish::Timer)));
+        let ring = reachable(ring, panel.focus("focus-ring", cx));
+        let main = button("focus-main", main, !matches!(state, State::Running { .. }), panel.focus("focus-main", cx), look)
+            .w_full()
+            .on_click(cx.listener(|timer, _, _, cx| {
+                let now = now_ms();
+                timer.set(toggle(settle(timer.state(cx), now), now), cx);
+            }));
+        let more =
+            button("focus-add", "+5 min", false, panel.focus("focus-add", cx), look).flex_1().on_click(cx.listener(|timer, _, _, cx| {
+                let now = now_ms();
+                timer.set(add(settle(timer.state(cx), now), 5 * MIN, now), cx);
+            }));
+        // Back to the duration a countdown begins with, whatever was added or asked for since.
+        let reset = button("focus-reset", "Reset", false, panel.focus("focus-reset", cx), look).flex_1().on_click(cx.listener(
+            |timer, _, _, cx| {
+                let duration = starting(cx);
+                timer.set(State::Idle { duration }, cx);
+            },
+        ));
+        let buttons =
+            div().flex_1().min_w_0().flex().flex_col().gap(px(8.0)).child(main).child(div().flex().gap(px(8.0)).child(more).child(reset));
+        let top = div().h(px(model::FOCUS_RING)).flex().items_center().gap(px(14.0)).child(ring).child(buttons);
+        let (quiet, pause) = {
+            let settings = &cx.global::<Ain>().settings;
+            (settings.flag(META.id, crate::focus::QUIET, true), settings.flag(META.id, crate::focus::PAUSE, true))
+        };
+        let switches = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(switch("focus-quiet", "Quiet notifications", crate::focus::QUIET, quiet, panel, cx))
+            .child(switch("focus-pause", "Pause the music", crate::focus::PAUSE, pause, panel, cx));
+        let body = div().flex().flex_col().gap(px(12.0)).child(top).child(switches);
+        Some(PanelBody {
+            height: model::FOCUS_BODY,
+            state: Some(model::focus_line(state).into()),
+            action: None,
+            content: body.into_any_element(),
+        })
+    }
+}
+
+/// A row with a switch at its end, bound to one of the timer's options.
+fn switch(
+    id: &'static str,
+    label: &'static str,
+    option: &'static str,
+    on: bool,
+    panel: &mut PanelCx,
+    cx: &mut Context<Timer>,
+) -> AnyElement {
+    let look = panel.look;
+    let knob = div().absolute().top(px(2.0)).left(px(if on { 16.0 } else { 2.0 })).size(px(16.0)).rounded_full().bg(gpui_kit::white());
+    let track =
+        div().relative().w(px(34.0)).h(px(20.0)).flex_none().rounded(px(10.0)).bg(if on { look.accent } else { look.hover }).child(knob);
+    let row = div()
+        .id(id)
+        .h(px(model::SWITCH_ROW))
+        .px(px(6.0))
+        .mx(px(-6.0))
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .rounded(px(9.0))
+        .border_2()
+        .border_color(gpui_kit::transparent_black())
+        .hover({
+            let hover = look.track;
+            move |row| row.bg(hover)
+        })
+        .focus_visible({
+            let ring = look.fg;
+            move |style| style.border_color(ring)
+        })
+        .cursor_pointer()
+        .role(Role::Switch)
+        .aria_label(label)
+        .aria_toggled(if on { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(track)
+        .on_click(cx.listener(move |_, _, _, cx| {
+            crate::app::save(cx, |settings| settings.set_option(META.id, option, serde_json::Value::Bool(!on)));
+            // The session takes it up, or lets go, now rather than at the next beat.
+            crate::focus::reconcile(cx);
+        }));
+    reachable(row, panel.focus(id, cx)).into_any_element()
 }
 
 /// A pill-shaped choice under the main buttons; `pressed` marks the one in effect.

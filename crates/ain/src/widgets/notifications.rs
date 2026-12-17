@@ -4,14 +4,16 @@ use std::sync::Arc;
 
 use ain_core::notifications::{BELL, HistoryChanged, Notification, Notifications};
 use gpui_kit::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::clipboard::ago;
 use crate::{
     app::Ain,
     notices::{self, now_ms},
+    panel::{PanelBody, PanelCx, button, icon_button, reachable},
+    surfaces::overview::model,
     ui::{self, Look},
     widget::{Meta, Tick, Widget, follow, mount},
 };
@@ -35,6 +37,8 @@ pub const META: Meta = Meta {
 /// The tallest the list gets in the tab, in px: past it, it scrolls.
 const LIST: f32 = 150.0;
 const CLOSE: &str = r#"<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>"#;
+/// The cross of the overview's rows, which is a little larger.
+const CROSS: &str = r#"<path d="M4 4l8 8M12 4l-8 8"/>"#;
 
 pub struct History {
     center: Arc<Notifications>,
@@ -65,6 +69,123 @@ impl Widget for History {
             self.center.mark_seen();
         }
         cx.notify();
+    }
+
+    /// The notifications of each app, newest first: pressing a row does what the notification offers
+    /// (or takes it away where it offers nothing), the cross takes the whole row away.
+    fn panel(&mut self, panel: &mut PanelCx, cx: &mut Context<Self>) -> Option<PanelBody> {
+        let look = panel.look;
+        let groups = model::grouped(&self.history);
+        let state = model::unread_line(&self.history);
+        if groups.is_empty() {
+            return Some(PanelBody::plain("Nothing new", look));
+        }
+        let now = now_ms();
+        let rows: Vec<AnyElement> =
+            groups
+                .iter()
+                .take(model::MOST_ROWS)
+                .enumerate()
+                .map(|(index, group)| {
+                    let (for_row, for_cross) = (Arc::clone(&self.center), Arc::clone(&self.center));
+                    let (newest, action) =
+                        (group.ids.first().cloned().unwrap_or_default(), group.action.as_ref().map(|action| action.0.clone()));
+                    let (ids, label) = (group.ids.clone(), group.label.clone());
+                    let name = div()
+                        .truncate()
+                        .flex()
+                        .gap(px(5.0))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(group.label.clone()))
+                        .when(group.count > 1, |name| {
+                            name.child(
+                                div()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(look.muted)
+                                    .child(SharedString::from(format!("· {}", group.count))),
+                            )
+                        });
+                    let text =
+                        div().flex_1().min_w_0().flex().flex_col().child(name).child(
+                            div().truncate().text_size(px(12.0)).text_color(look.muted).child(SharedString::from(group.latest.clone())),
+                        );
+                    let tile = div()
+                        .size(px(28.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(8.0))
+                        .bg(look.track)
+                        .child(notices::icon(&group.icon).size(px(15.0)).text_color(look.fg));
+                    let row = div()
+                        .id(("note", index))
+                        .h(px(model::NOTE_ROW))
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .rounded(px(9.0))
+                        .border_2()
+                        .border_color(gpui_kit::transparent_black())
+                        .hover({
+                            let hover = look.track;
+                            move |row| row.bg(hover)
+                        })
+                        .focus_visible({
+                            let ring = look.fg;
+                            move |style| style.border_color(ring)
+                        })
+                        .cursor_pointer()
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(format!("{label}: {}", group.latest)))
+                        .child(tile)
+                        .child(text)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.0))
+                                .text_color(look.muted)
+                                .child(SharedString::from(ago(now.saturating_sub(group.at)))),
+                        )
+                        .on_click(move |_, _, _| match &action {
+                            Some(action) => for_row.act(&newest, action),
+                            None => for_row.remove(&newest),
+                        });
+                    let row = reachable(row, panel.focus(&format!("note:{index}"), cx));
+                    let cross = icon_button(
+                        ("note-dismiss", index),
+                        CROSS,
+                        "Dismiss",
+                        28.0,
+                        true,
+                        panel.focus(&format!("note-dismiss:{index}"), cx),
+                        look,
+                    )
+                    .on_click(move |_, _, _| {
+                        for id in &ids {
+                            for_cross.remove(id);
+                        }
+                    });
+                    div().flex().items_center().gap(px(2.0)).child(row).child(cross).into_any_element()
+                })
+                .collect();
+        let count = rows.len();
+        let center = Arc::clone(&self.center);
+        let clear = button("notes-clear", "Clear", false, panel.focus("notes-clear", cx), look)
+            .h(px(26.0))
+            .px(px(10.0))
+            .my(px(-3.0))
+            .on_click(move |_, _, _| center.clear());
+        Some(PanelBody {
+            height: model::stacked(count, model::NOTE_ROW, 0.0),
+            state: (!state.is_empty()).then(|| state.into()),
+            action: Some(clear.into_any_element()),
+            content: div().flex().flex_col().mt(px(-4.0)).children(rows).into_any_element(),
+        })
     }
 }
 

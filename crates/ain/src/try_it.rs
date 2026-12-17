@@ -6,6 +6,8 @@
 //! - `notes`: four notifications from three apps, so the overview has something to group;
 //! - `heard`: three lines of transcript, so the overview shows its Heard panel;
 //! - `update` and `updating`: the updater says a newer version is out, or is being downloaded;
+//! - `wish-timer`: the Focus panel's ring asks for a new countdown, as a click on it would: the
+//!   overview, if it is up, opens its dialog for one;
 //! - `dnd`: checks, with the real services and no window, that a focus keeps the notifications
 //!   quiet and lets them go again. It prints a line per check and exits 0, or 1 if one failed.
 //!
@@ -34,7 +36,7 @@ mod on {
         let wanted = std::env::var("AIN_TRY_FIXTURES").unwrap_or_default();
         let wanted: Vec<String> = wanted.split(',').map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect();
         for name in &wanted {
-            if !["notes", "heard", "update", "updating", "dnd"].contains(&name.as_str()) {
+            if !["notes", "heard", "update", "updating", "wish-timer", "dnd"].contains(&name.as_str()) {
                 eprintln!("ain: AIN_TRY_FIXTURES names no fixture: {name}");
             }
         }
@@ -46,6 +48,7 @@ mod on {
                         "notes" => cx.update(notes),
                         "heard" => cx.update(heard),
                         "update" | "updating" => cx.update(|cx| update(cx, name == "updating")),
+                        "wish-timer" => cx.update(|cx| crate::panel::wish(cx, crate::panel::Wish::Timer)),
                         "dnd" => dnd(cx).await,
                         _ => {}
                     }

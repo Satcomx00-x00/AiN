@@ -28,7 +28,6 @@ use ain_core::{
         transcript::{Line, LinesChanged, Phase as Hearing, PhaseChanged},
         volume::{Output, OutputChanged, Source, SourcesChanged},
     },
-    notifications::{HistoryChanged, Notification},
     popup::{ActionKind, Surface},
 };
 use gpui_kit::{
@@ -188,8 +187,6 @@ struct Data {
     sources: Vec<Source>,
     clips: Vec<Clip>,
     agent: View,
-    /// What the notification center keeps, newest first.
-    history: Vec<Notification>,
     /// What the transcript has heard, and whether it listens.
     hearing: Hearing,
     heard: Vec<Line>,
@@ -252,6 +249,20 @@ impl Host {
         cx.observe(&clock, |_, _, cx| cx.notify()).detach();
         // The colors and the options follow the settings, whoever changes them.
         cx.observe_global::<Ain>(|_, cx| cx.notify()).detach();
+        // What a widget's panel can't do from where it stands: a dialog, which the overview hosts.
+        // Wishes made while no overview was up are not this window's to grant.
+        crate::panel::Wishes::take(cx);
+        cx.observe_global_in::<crate::panel::Wishes>(window, |host, window, cx| {
+            for wish in crate::panel::Wishes::take(cx) {
+                if host.dialog.is_some() || host.closing {
+                    continue;
+                }
+                match wish {
+                    crate::panel::Wish::Timer => host.open_timer(window, cx),
+                }
+            }
+        })
+        .detach();
         let mut host = Self {
             focus: cx.focus_handle(),
             data: Data {
@@ -264,7 +275,6 @@ impl Host {
                 sources: services.volume.sources(),
                 clips: services.clipboard.items(),
                 agent: services.cockpit.state(),
-                history: services.notifications.list(),
                 hearing: services.transcript.state(),
                 heard: services.transcript.lines(),
                 copied: None,
@@ -320,10 +330,6 @@ impl Host {
         });
         widget::follow::<ain_core::updater::UpdateChanged, _>(cx, |host, ain_core::updater::UpdateChanged(report), cx| {
             host.data.update = report.state;
-            cx.notify();
-        });
-        widget::follow::<HistoryChanged, _>(cx, |host, HistoryChanged(history), cx| {
-            host.data.history = history;
             cx.notify();
         });
         widget::follow::<ViewChanged, _>(cx, |host, ViewChanged(view), cx| {

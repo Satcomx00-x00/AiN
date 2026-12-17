@@ -30,6 +30,36 @@ impl<'a> PanelCx<'a> {
     }
 }
 
+/// What a panel's widget asks of the overview, for what only the overview can do: a dialog in the
+/// middle of the screen, which it hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    /// A new countdown, of any length.
+    Timer,
+}
+
+/// The wishes made and not yet heard. The overview takes them as they come; a widget never knows whether it did.
+#[derive(Default)]
+pub struct Wishes(Vec<Wish>);
+
+impl gpui_kit::Global for Wishes {}
+
+impl Wishes {
+    /// The wishes made since the last time, oldest first.
+    pub fn take(cx: &mut App) -> Vec<Wish> {
+        if !cx.has_global::<Self>() || cx.global::<Self>().0.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut cx.global_mut::<Self>().0)
+    }
+}
+
+/// Asks the overview for `wish`. Nothing happens when the overview is not up: a panel only
+/// exists in it, so there is nobody to ask from.
+pub fn wish(cx: &mut App, wish: Wish) {
+    cx.default_global::<Wishes>().0.push(wish);
+}
+
 /// How tall a panel's body is when it has only a line to say.
 pub use crate::surfaces::overview::model::EMPTY_BODY;
 
