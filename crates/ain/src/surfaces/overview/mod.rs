@@ -7,7 +7,7 @@
 
 mod chat;
 mod dialogs;
-mod model;
+pub(crate) mod model;
 mod motion;
 mod panels;
 mod rails;
@@ -809,6 +809,21 @@ fn run_quick(cx: &mut App, at: usize) {
 fn hidden_panels(cx: &App) -> Vec<String> {
     let saved = cx.global::<Ain>().settings.option(META.id, "hidden").and_then(serde_json::Value::as_array);
     saved.map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Whether the panel `id` is on show in the overview (a panel the user hid is not).
+pub(crate) fn panel_shown(cx: &App, id: &str) -> bool {
+    model::is_shown(&hidden_panels(cx), id)
+}
+
+/// Shows or hides the panel `id` and keeps the choice, from Settings: the overview, if it is up,
+/// folds the panel away or brings it back on its next frame.
+pub(crate) fn set_panel_shown(cx: &mut App, id: &str, shown: bool) {
+    let hidden = hidden_panels(cx);
+    if model::is_shown(&hidden, id) != shown {
+        let hidden = model::toggled_id(&hidden, id);
+        app::save(cx, |settings| settings.set_option(META.id, "hidden", serde_json::json!(hidden)));
+    }
 }
 
 /// What the overview draws, `closing` or not: the target of each of its springs.

@@ -155,6 +155,10 @@ pub struct Meta {
     pub glance: bool,
     /// Whether it has a tab.
     pub tab: bool,
+    /// The overview panel it gives (`surfaces::overview::model::Panel::id`), when it has one. A
+    /// widget lives on the pill (`glance`, `tab`), in the overview, or on both; the user's choice of
+    /// panels to hide is kept under this id, so it never changes once shipped.
+    pub overview: Option<&'static str>,
     /// How tall the open panel is while its tab is shown; the usual 156 px when `None`.
     pub panel_height: Option<f32>,
     /// What the user can set, drawn in Settings under the widget.
@@ -177,6 +181,7 @@ impl Meta {
             icon,
             glance: false,
             tab: false,
+            overview: None,
             panel_height: None,
             options: &[],
             commands: &[],
@@ -237,16 +242,39 @@ mod tests {
     use super::*;
     use crate::config::is_id;
 
+    /// The widget that gives the overview panel `panel`, if one does.
+    fn of_panel(panel: &str) -> Option<&'static Meta> {
+        CATALOGUE.iter().find(|meta| meta.overview == Some(panel))
+    }
+
     #[test]
     fn every_widget_has_a_valid_unique_id_and_somewhere_to_show() {
         for (i, meta) in CATALOGUE.iter().enumerate() {
             assert!(is_id(meta.id), "{}", meta.id);
             assert!(CATALOGUE[..i].iter().all(|other| other.id != meta.id), "{} twice", meta.id);
             assert!(
-                meta.glance || meta.tab || !meta.commands.is_empty() || !meta.options.is_empty(),
+                meta.glance || meta.tab || meta.overview.is_some() || !meta.commands.is_empty() || !meta.options.is_empty(),
                 "{} shows nowhere and does nothing",
                 meta.id
             );
+        }
+    }
+
+    /// The overview's panels are drawn by the overview, but each one answers to the widget that
+    /// declares it: none twice, none unknown, and every panel that isn't the app's own has one.
+    #[test]
+    fn every_overview_panel_has_exactly_one_widget_unless_it_is_the_apps_own() {
+        use crate::surfaces::overview::model::Panel;
+        const APP_OWN: [Panel; 2] = [Panel::Update, Panel::Quick];
+        let ids: Vec<&str> = Panel::ALL.iter().map(|panel| panel.id()).collect();
+        for meta in CATALOGUE {
+            if let Some(panel) = meta.overview {
+                assert!(ids.contains(&panel), "{} gives a panel, {panel}, that the overview doesn't draw", meta.id);
+                assert_eq!(CATALOGUE.iter().filter(|other| other.overview == Some(panel)).count(), 1, "{panel} given twice");
+            }
+        }
+        for panel in Panel::ALL {
+            assert_eq!(of_panel(panel.id()).is_none(), APP_OWN.contains(&panel), "{}", panel.id());
         }
     }
 }

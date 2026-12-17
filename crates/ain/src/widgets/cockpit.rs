@@ -43,6 +43,7 @@ const DICTATION_MODEL: Own = Own { label: "On this computer", detail: "Dictation
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
+    overview: Some("agent"),
     options: &[
         Field::new(
             "harness",

@@ -26,6 +26,7 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
+    overview: Some("music"),
     options: &[
         Field::new("wide", "Expand the pill while playing", Kind::Toggle(true)),
         Field::new("tint", "Tint with the album art", Kind::Toggle(true)),

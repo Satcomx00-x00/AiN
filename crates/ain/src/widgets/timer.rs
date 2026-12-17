@@ -18,6 +18,7 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
+    overview: Some("timer"),
     options: &[
         Field::new(
             "minutes",

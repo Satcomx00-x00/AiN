@@ -21,6 +21,7 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
+    overview: Some("volume"),
     // The pinned sources ("pinned", a list of names) are chosen in the tab itself, under "Sources".
     options: &[Field::new("popup", "Pop-up on volume changes", Kind::Toggle(true))],
     ..Meta::new(

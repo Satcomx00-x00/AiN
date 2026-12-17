@@ -14,6 +14,7 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
+    overview: Some("privacy"),
     options: &[Field::new("ignore", "Ignored apps", Kind::List { placeholder: "App name" })
         .hint("One app name per line: these never show up here.")],
     ..Meta::new(
