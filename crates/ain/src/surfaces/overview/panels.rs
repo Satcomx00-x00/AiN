@@ -327,9 +327,10 @@ impl Host {
         let mounted = self.mounted;
         let heard = model::heard_present(&self.data.hearing, &self.data.heard);
         let update = self.update_view(cx).is_some();
+        // The rows are counted among the panels on show: one that isn't there takes no turn of the arrival.
         let panels: Vec<AnyElement> = model::column(side)
+            .filter(|panel| mounted[index_of(*panel)] && (*panel != Panel::Heard || heard) && (*panel != Panel::Update || update))
             .enumerate()
-            .filter(|(_, panel)| mounted[index_of(*panel)] && (*panel != Panel::Heard || heard) && (*panel != Panel::Update || update))
             .map(|(row, panel)| self.panel(panel, row, model::shown(hidden, panel), look, live, stage, closing, cx))
             .collect();
         let column = div()
