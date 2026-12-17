@@ -24,8 +24,7 @@ use ain_core::{
         clipboard::Clip,
         cockpit::{Phase, View, ViewChanged},
         media::{Control, Track, TrackChanged},
-        privacy::{Usage, UsageChanged},
-        stats::Stats,
+        privacy::UsageChanged,
         transcript::{Line, LinesChanged, Phase as Hearing, PhaseChanged},
         volume::{Output, OutputChanged, Source, SourcesChanged},
     },
@@ -189,8 +188,6 @@ struct Data {
     sources: Vec<Source>,
     clips: Vec<Clip>,
     agent: View,
-    stats: Option<Stats>,
-    usage: Option<Usage>,
     /// What the notification center keeps, newest first.
     history: Vec<Notification>,
     /// What the transcript has heard, and whether it listens.
@@ -198,8 +195,6 @@ struct Data {
     heard: Vec<Line>,
     /// The line last copied, and until when it says so.
     copied: Option<(usize, u64)>,
-    /// How many months from this one the calendar was moved.
-    months: i32,
     /// The updater's state, and whether an install was asked for from here.
     update: ain_core::updater::State,
     installing: bool,
@@ -243,6 +238,8 @@ pub struct Host {
     chat_visible: bool,
     /// Only a window that had the focus can lose it.
     was_active: bool,
+    /// The widgets that draw a panel, once one has: it is drawn again when one of them has something new.
+    widgets: Vec<(&'static str, Subscription)>,
 }
 
 impl Host {
@@ -267,13 +264,10 @@ impl Host {
                 sources: services.volume.sources(),
                 clips: services.clipboard.items(),
                 agent: services.cockpit.state(),
-                stats: services.stats.latest(),
-                usage: services.privacy.state(),
                 history: services.notifications.list(),
                 hearing: services.transcript.state(),
                 heard: services.transcript.lines(),
                 copied: None,
-                months: 0,
                 update: services.updates.report().state,
                 installing: false,
                 held: None,
@@ -293,6 +287,7 @@ impl Host {
             chat: chat::Chat::new(window, cx),
             chat_visible: false,
             was_active: false,
+            widgets: Vec::new(),
         };
         host.thumbs.follow(&host.data.clips);
         host.show_track(services.media.state(), cx);
@@ -308,8 +303,8 @@ impl Host {
             host.data.sources = sources;
             cx.notify();
         });
-        widget::follow::<UsageChanged, _>(cx, |host, UsageChanged(usage), cx| {
-            host.data.usage = usage;
+        // The microphone and camera panel is the widget's, which keeps what it reports: the overview only redraws.
+        widget::follow::<UsageChanged, _>(cx, |_, _, cx| {
             cx.notify();
         });
         widget::follow::<PhaseChanged, _>(cx, |host, PhaseChanged(phase), cx| {
@@ -383,7 +378,6 @@ impl Host {
         let services = Arc::clone(&cx.global::<Ain>().services);
         let now = now_ms();
         self.data.now = now;
-        self.data.stats = services.stats.latest();
         services.volume.watch();
         let clips = services.clipboard.items();
         if clips.iter().map(|clip| clip.id).ne(self.data.clips.iter().map(|clip| clip.id)) {
@@ -568,12 +562,6 @@ impl Host {
         self.dialog_listening = listening;
         self.dialog = Some(dialog);
         self.dialog_open = true;
-        cx.notify();
-    }
-
-    /// Moves the calendar by `by` months.
-    fn browse(&mut self, by: i32, cx: &mut Context<Self>) {
-        self.data.months = self.data.months.saturating_add(by);
         cx.notify();
     }
 

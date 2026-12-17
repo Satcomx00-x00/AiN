@@ -3,7 +3,12 @@
 use ain_core::{Event, popup::Surface};
 use gpui_kit::{AnyView, App, AppContext, Context, Entity, Render, SharedString, Subscription};
 
-use crate::{app::Ain, options::Field, widgets};
+use crate::{
+    app::Ain,
+    options::Field,
+    panel::{PanelBody, PanelCx},
+    widgets,
+};
 
 /// How a glance asks to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +94,12 @@ pub trait Widget: Render + Sized + 'static {
     fn ambient(&self) -> Option<u32> {
         None
     }
+
+    /// The body of its overview panel (`Meta::overview`), drawn here, from the widget's own state.
+    /// `None` when there is nothing to put in it. The overview supplies the frame.
+    fn panel(&mut self, _panel: &mut PanelCx, _cx: &mut Context<Self>) -> Option<PanelBody> {
+        None
+    }
 }
 
 /// A set-up widget, whatever its type: how the island holds them.
@@ -97,6 +108,10 @@ pub trait Mounted {
     fn tick(&self, tick: Tick, cx: &mut App);
     fn ambient(&self, cx: &App) -> Option<u32>;
     fn view(&self) -> AnyView;
+    /// Its overview panel's body, see `Widget::panel`.
+    fn panel(&self, panel: &mut PanelCx, cx: &mut App) -> Option<PanelBody>;
+    /// Another hold on the same widget: the island and the overview share one.
+    fn share(&self) -> Box<dyn Mounted>;
     /// Calls `changed` whenever the widget has something new to show, until the subscription is dropped.
     fn on_change(&self, cx: &mut App, changed: Box<dyn Fn(&mut App)>) -> Subscription;
 }
@@ -116,6 +131,14 @@ impl<W: Widget> Mounted for Entity<W> {
 
     fn view(&self) -> AnyView {
         self.clone().into()
+    }
+
+    fn panel(&self, panel: &mut PanelCx, cx: &mut App) -> Option<PanelBody> {
+        self.update(cx, |widget, cx| widget.panel(panel, cx))
+    }
+
+    fn share(&self) -> Box<dyn Mounted> {
+        Box::new(self.clone())
     }
 
     fn on_change(&self, cx: &mut App, changed: Box<dyn Fn(&mut App)>) -> Subscription {
@@ -191,6 +214,24 @@ impl Meta {
     }
 }
 
+/// The widgets that are set up, one of each: the island's pill and the overview's panels show the
+/// same widget, with the state it keeps.
+#[derive(Default)]
+struct Instances(Vec<(&'static str, Box<dyn Mounted>)>);
+
+impl gpui_kit::Global for Instances {}
+
+/// The set-up widget `meta` describes: the one already running, or a new one.
+pub fn instance(cx: &mut App, meta: &'static Meta) -> Box<dyn Mounted> {
+    if let Some((_, widget)) = cx.default_global::<Instances>().0.iter().find(|(id, _)| *id == meta.id) {
+        return widget.share();
+    }
+    let widget = (meta.mount)(cx);
+    let held = widget.share();
+    cx.global_mut::<Instances>().0.push((meta.id, held));
+    widget
+}
+
 /// Sets up the widget `new` builds.
 pub fn mount<W: Widget>(cx: &mut App, new: impl FnOnce(&mut Context<W>) -> W) -> Box<dyn Mounted> {
     Box::new(cx.new(new))
@@ -233,6 +274,11 @@ pub const CATALOGUE: &[Meta] = &[
     widgets::notifications::META,
 ];
 
+/// The widget that gives the overview panel `panel`, if one does.
+pub fn of_panel(panel: &str) -> Option<&'static Meta> {
+    CATALOGUE.iter().find(|meta| meta.overview == Some(panel))
+}
+
 pub fn by_id(id: &str) -> Option<&'static Meta> {
     CATALOGUE.iter().find(|meta| meta.id == id)
 }
@@ -241,11 +287,6 @@ pub fn by_id(id: &str) -> Option<&'static Meta> {
 mod tests {
     use super::*;
     use crate::config::is_id;
-
-    /// The widget that gives the overview panel `panel`, if one does.
-    fn of_panel(panel: &str) -> Option<&'static Meta> {
-        CATALOGUE.iter().find(|meta| meta.overview == Some(panel))
-    }
 
     #[test]
     fn every_widget_has_a_valid_unique_id_and_somewhere_to_show() {

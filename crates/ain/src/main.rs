@@ -14,6 +14,7 @@ mod locale;
 mod motion;
 mod notices;
 mod options;
+mod panel;
 mod screens;
 mod settings;
 mod shortcuts;

@@ -345,7 +345,7 @@ impl Island {
         self.mounted.retain(|slot| placed.iter().any(|id| id == slot.meta.id));
         for meta in widget::CATALOGUE {
             if placed.iter().any(|id| id == meta.id) && !self.mounted.iter().any(|slot| slot.meta.id == meta.id) {
-                let widget = (meta.mount)(cx);
+                let widget = widget::instance(cx, meta);
                 let island = cx.entity().downgrade();
                 let changed = widget.on_change(cx, Box::new(move |cx| _ = island.update(cx, |island, cx| island.refresh(cx))));
                 self.mounted.push(Slot { meta, widget, _changed: changed });

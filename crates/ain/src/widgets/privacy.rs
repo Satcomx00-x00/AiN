@@ -7,6 +7,8 @@ use serde_json::Value;
 use crate::{
     app::Ain,
     options::{Field, Kind, listed},
+    panel::{PanelBody, PanelCx},
+    surfaces::overview::model::privacy_line,
     ui::{self, Look, faded},
     widget::{self, Glance, Mark, Meta, Tick, Widget, mount},
 };
@@ -102,6 +104,31 @@ impl Widget for Privacy {
         if tick.visible {
             cx.notify();
         }
+    }
+
+    /// Who uses the microphone and the camera, in a line; every app the system reports, the
+    /// ignored ones too.
+    fn panel(&mut self, panel: &mut PanelCx, _: &mut Context<Self>) -> Option<PanelBody> {
+        let look = panel.look;
+        let Some(usage) = &self.raw else {
+            return Some(PanelBody {
+                height: 34.0,
+                state: None,
+                action: None,
+                content: div().text_color(look.muted).child("This system doesn't say who uses the microphone").into_any_element(),
+            });
+        };
+        let (line, active) = privacy_line(&usage.mic, &usage.camera);
+        let dot = div().mt(px(5.0)).size(px(8.0)).flex_none().rounded_full().bg(if active { look.warn } else { look.track });
+        let body = div().h(px(34.0)).flex().items_start().gap(px(10.0)).child(dot).child(
+            div().flex_1().min_w_0().line_clamp(2).text_color(if active { look.fg } else { look.muted }).child(SharedString::from(line)),
+        );
+        Some(PanelBody {
+            height: 34.0,
+            state: Some(if active { "in use".into() } else { "idle".into() }),
+            action: None,
+            content: body.into_any_element(),
+        })
     }
 }
 
