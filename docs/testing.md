@@ -26,7 +26,7 @@ All x64 (64-bit).
 | --- | --- | --- | --- |
 | **Windows 11** | `windows-2025` | Rust (MSVC), with coverage | NSIS installer, silent, per user; the installed `AiN.exe` launched, its window found; uninstalled |
 | **Linux (Ubuntu 24.04)** | `ubuntu-24.04` | Rust, with coverage | AppImage on Xvfb: the island's window must be on screen |
-| **Fedora 43, 44** | `fedora:43`, `fedora:44` containers | Rust, against Fedora's own PipeWire, Wayland and Vulkan | `.rpm` built (`cargo generate-rpm`), installed with `dnf`, the installed binary launched on Xvfb |
+| **Fedora 43, 44, 45** | `fedora:43`, `fedora:44`, `fedora:45` containers | Rust, against Fedora's own PipeWire, Wayland and Vulkan | `.rpm` built (`cargo generate-rpm`), installed with `dnf`, the installed binary launched on Xvfb |
 
 GitHub offers no hosted Windows 11 x64 runner. Windows Server 2025 is built from the same release
 as Windows 11 24H2 (build 26100): the same kernel, Win32, WinRT media controls, Core Audio and

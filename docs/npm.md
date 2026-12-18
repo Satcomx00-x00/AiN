@@ -10,7 +10,7 @@
 | `@satcomx00/ain` | the `ain` command ([`npm/ain/bin/ain.js`](../npm/ain/bin/ain.js)), and one optional dependency per platform |
 | `@satcomx00/ain-win32-x64` | `ain.exe`, and the resources it looks for beside it (`personaplex/`) |
 | `@satcomx00/ain-linux-x64` | `AiN.AppImage` |
-| `@satcomx00/ain-fedora43`, `@satcomx00/ain-fedora44` | `ain` and its resources, built on that Fedora against its own libraries; never picked automatically |
+| `@satcomx00/ain-fedora43`, `-fedora44`, `-fedora45` | `ain` and its resources, built on that Fedora against its own libraries; never picked automatically |
 
 Each platform package declares its `os` and `cpu`, so npm and bun install only the one matching the
 machine, as esbuild or Biome do. npm can't tell distros apart, so the Fedora packages are not among
@@ -37,7 +37,7 @@ installer's copy exists: `%LOCALAPPDATA%\AiN` or `%ProgramFiles%\AiN` (Windows),
    carries and uploads it as an `npm-<platform>` artifact: on Windows the plain executable
    (`target/release/ain.exe`) with the app's resources, on Linux the AppImage `cargo packager` made.
    A container job builds the plain binary on each Fedora (`cargo build --release -p ain`) as
-   `npm-fedora43` and `npm-fedora44`.
+   `npm-fedora43`, `npm-fedora44` and `npm-fedora45`.
 2. Once the GitHub release is public, the `npm` job runs [`npm/build.ts`](../npm/build.ts), which
    writes the packages for that version, then publishes the platform packages and the main package
    last.
@@ -54,6 +54,6 @@ Publishing is off until the repository variable `NPM_PUBLISH` is `true`.
    secret. npm only lets a package that already exists use trusted publishing, so the first
    release needs this token.
 3. Set `NPM_PUBLISH` to `true` (Settings › Secrets and variables › Actions › Variables) and release.
-4. For each of the five packages, add a trusted publisher on npmjs.com (package › Settings): GitHub
+4. For each of the six packages, add a trusted publisher on npmjs.com (package › Settings): GitHub
    Actions, repository `Satcomx00-x00/AiN`, workflow `release.yml`. Then delete the `NPM_TOKEN`
    secret. From then on the job publishes through OIDC, with provenance, and no token is stored.

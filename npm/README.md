@@ -15,6 +15,7 @@ Only the build for your machine is downloaded. To pick one yourself, install it 
 | Linux x64 (AppImage, any distro) | `@satcomx00/ain-linux-x64` |
 | Fedora 43 x64 (built on Fedora, uses its libraries) | `@satcomx00/ain-fedora43` |
 | Fedora 44 x64 (built on Fedora, uses its libraries) | `@satcomx00/ain-fedora44` |
+| Fedora 45 x64 (built on Fedora, uses its libraries) | `@satcomx00/ain-fedora45` |
 
 Remove it with `ain uninstall` (`ain uninstall --purge` also deletes the settings and downloaded
 speech models): it turns off launching at login first, which `bun rm -g` alone would leave behind.
@@ -30,7 +31,7 @@ by name, with its libraries from dnf (a Workstation install already has them):
 
 ```sh
 sudo dnf install alsa-lib pipewire-libs libxkbcommon-x11 libxcb libwayland-client vulkan-loader fontconfig freetype
-bun i -g @satcomx00/ain-fedora44   # or ain-fedora43
+bun i -g @satcomx00/ain-fedora44   # or ain-fedora43, ain-fedora45
 ```
 
 Installers, features and docs: https://github.com/Satcomx00-x00/AiN

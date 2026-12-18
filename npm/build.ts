@@ -52,6 +52,7 @@ const PLATFORMS = {
   // Built on each Fedora against its own libraries. npm can't tell distros apart, so never automatic.
   fedora43: fedora(43),
   fedora44: fedora(44),
+  fedora45: fedora(45),
 } as const satisfies Record<string, Platform>;
 
 type PlatformId = keyof typeof PLATFORMS;

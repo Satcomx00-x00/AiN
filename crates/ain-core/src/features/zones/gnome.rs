@@ -178,6 +178,7 @@ mod tests {
         assert_eq!(metadata["uuid"], UUID);
         let versions: Vec<&str> = metadata["shell-version"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
         assert!(versions.contains(&"50"), "GNOME 50, as Fedora 44 has");
+        assert!(versions.contains(&"51"), "GNOME 51, as Fedora 45 has");
         assert!(EXTENSION.contains(&format!("const VERSION = {VERSION};")), "the extension and this build speak the same version");
         assert!(EXTENSION.contains(NAME) && EXTENSION.contains(PATH));
     }
