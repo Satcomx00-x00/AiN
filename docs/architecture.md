@@ -225,10 +225,17 @@ exception, since two views must drive one timer: `widgets::timer::clock` is the 
    `init(core)` that `ain_core::start` calls. OS-specific code goes behind a trait, as above.
 2. **Widget**: add `crates/ain/src/widgets/<id>.rs` with its `META` and a view implementing
    `Widget`; register it in `widgets/mod.rs` and in `widget::CATALOGUE`, and place it in
-   `config::default_layout()` if it should show by default.
+   `config::default_layout()` if it should show by default. Where it lives is declared in `META`:
+   `glance` and `tab` for the pill, `overview: Some("<panel id>")` for a panel in the overview, any
+   mix of them (a tool with none of the three has only its commands). A test keeps the overview's
+   panels and the widgets that declare them in step; Settings → Widgets says where each one shows
+   and switches its overview panel.
 3. **Tests**: logic in plain functions beside the code, under `#[cfg(test)]`.
 
 ## Third-party plugins
 
 Suspended: the web-based plugin API (JavaScript files drawing in the island's page) went away with
-the web frontend, and AiN ships its built-in widgets only.
+the web frontend, and AiN ships its built-in widgets only. When plugins come back they declare the
+same surfaces a built-in widget does (the pill, the overview, or both), so that is the contract
+to keep stable; today the overview's panels are still drawn by `surfaces/overview/panels.rs`, and
+a widget only declares which one is its own.

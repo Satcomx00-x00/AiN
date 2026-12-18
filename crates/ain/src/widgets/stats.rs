@@ -15,6 +15,7 @@ use crate::{
 pub const META: Meta = Meta {
     glance: true,
     tab: true,
+    overview: Some("machine"),
     options: &[Field::new(
         "show",
         "On the pill",

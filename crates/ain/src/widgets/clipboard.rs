@@ -23,6 +23,7 @@ use crate::{
 
 pub const META: Meta = Meta {
     tab: true,
+    overview: Some("clipboard"),
     options: &[Field::new("paste", "Paste after choosing", Kind::Toggle(true))],
     commands: &[Command {
         id: "history",

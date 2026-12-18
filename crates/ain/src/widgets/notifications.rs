@@ -18,6 +18,7 @@ use crate::{
 
 pub const META: Meta = Meta {
     tab: true,
+    overview: Some("notifications"),
     ..Meta::new("notifications", "Notification history", "What your apps and plugins told you, newest first.", BELL, |cx| {
         mount(cx, |cx| {
             follow(cx, |view: &mut History, HistoryChanged(history): HistoryChanged, cx| {

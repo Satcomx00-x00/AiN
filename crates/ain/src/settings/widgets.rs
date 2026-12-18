@@ -30,6 +30,7 @@ use crate::{
     app::{self, Ain},
     config,
     options::{Field, Kind, listed, number_problem, typed_list},
+    surfaces::overview,
     ui,
     widget::{CATALOGUE, Meta},
 };
@@ -39,6 +40,16 @@ const CHEVRON: &str = r#"<path d="M6.5 4 10.5 8l-4 4"/>"#;
 /// Where the layout shows a widget, by its places' names ("Left", "Right", "Tabs").
 pub fn places_of(layout: &config::Layout, id: &str) -> Vec<&'static str> {
     zones_of(layout, id).into_iter().map(|zone| zone.name()).collect()
+}
+
+/// Where a widget shows, in words: its places on the pill, then the overview when it gives a panel
+/// there and the panel isn't hidden.
+pub fn shows_of(layout: &config::Layout, meta: &Meta, in_overview: bool) -> Vec<&'static str> {
+    let mut places = places_of(layout, meta.id);
+    if meta.overview.is_some() && in_overview {
+        places.push("Overview");
+    }
+    places
 }
 
 /// A typed number as the field takes it, or what is wrong with it.
@@ -80,7 +91,7 @@ impl Render for List {
         let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.secondary.opacity(0.6));
         let layout = cx.global::<Ain>().settings.layout.clone();
         let rows = CATALOGUE.iter().enumerate().map(|(at, meta)| {
-            let places = places_of(&layout, meta.id);
+            let places = shows_of(&layout, meta, meta.overview.is_some_and(|panel| overview::panel_shown(cx, panel)));
             h_flex()
                 .id(meta.id)
                 .items_center()
@@ -97,13 +108,17 @@ impl Render for List {
                 .child(badge(if places.is_empty() { "Not placed".to_string() } else { places.join(" · ") }, cx))
                 .child(ui::icon(CHEVRON).text_color(muted))
         });
-        page("Widgets", "Everything the island can show. Open one to set it up; choose where it shows in Pill.", cx)
-            .child(card(cx).children(rows))
-            .child(
-                h_flex()
-                    .justify_end()
-                    .child(Button::new("edit-pill").label("Edit in Pill").small().on_click(|_, _, cx| super::go(cx, "layout"))),
-            )
+        page(
+            "Widgets",
+            "Everything the island can show, on the pill, in the overview or on both. Open one to set it up; place it on the pill in Pill.",
+            cx,
+        )
+        .child(card(cx).children(rows))
+        .child(
+            h_flex()
+                .justify_end()
+                .child(Button::new("edit-pill").label("Edit in Pill").small().on_click(|_, _, cx| super::go(cx, "layout"))),
+        )
     }
 }
 
@@ -504,6 +519,33 @@ impl Page {
     }
 }
 
+impl Page {
+    /// Where the widget shows: its places on the pill, and a switch for its panel in the overview.
+    /// Nothing for a widget that has neither (a tool that only has a shortcut).
+    fn surfaces(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let meta = self.meta;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if meta.glance || meta.tab {
+            let places = places_of(&cx.global::<Ain>().settings.layout, meta.id);
+            let places = if places.is_empty() { "Not placed".to_string() } else { places.join(" · ") };
+            let edit = Button::new("edit-pill").label("Edit in Pill").small().on_click(|_, _, cx| super::go(cx, "layout"));
+            rows.push(row(
+                "Pill",
+                "Its glance beside the island, and its tab when the island is open.",
+                h_flex().items_center().gap_2().child(badge(places, cx)).child(edit),
+                cx,
+            ));
+        }
+        if let Some(panel) = meta.overview {
+            let shown = overview::panel_shown(cx, panel);
+            let switch =
+                Switch::new("show-in-overview").checked(shown).on_click(move |on: &bool, _, cx| overview::set_panel_shown(cx, panel, *on));
+            rows.push(row("In the overview", "A panel in the overview's columns. Hide it here or from the overview's bar.", switch, cx));
+        }
+        (!rows.is_empty()).then(|| group(Some("Where it shows"), rows, cx))
+    }
+}
+
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let meta = self.meta;
@@ -539,6 +581,7 @@ impl Render for Page {
             .gap_5()
             .child(v_flex().gap_2().child(crumbs).child(head))
             .children(self.shortcuts.clone().map(|shortcuts| card(cx).px_4().py_3().child(shortcuts)))
+            .children(self.surfaces(cx))
             .child(self.options.clone())
             .children(self.panel.clone())
     }
@@ -556,6 +599,16 @@ mod tests {
         assert_eq!(places_of(&layout, "clipboard"), ["Tabs"]);
         assert_eq!(places_of(&layout, "media"), ["Right", "Tabs"]);
         assert!(places_of(&config::Layout::default(), "clock").is_empty());
+    }
+
+    #[test]
+    fn says_the_overview_among_the_places_a_widget_shows() {
+        let layout = default_layout();
+        let clock = crate::widget::by_id("clock").unwrap();
+        assert_eq!(shows_of(&layout, clock, true), ["Left", "Tabs", "Overview"]);
+        assert_eq!(shows_of(&layout, clock, false), ["Left", "Tabs"], "its panel hidden: not there");
+        let zones = crate::widget::by_id("zones").unwrap();
+        assert!(shows_of(&layout, zones, true).is_empty(), "a widget with no panel never says Overview");
     }
 
     #[test]

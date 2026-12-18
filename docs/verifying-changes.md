@@ -104,7 +104,8 @@ behaviour, as `tests/99-monitors.sh` does.
   `/run/user/<uid>/.mutter-Xwaylandauth.*` made since a marker file created before the shell.
 - **Authority files outlive a killed shell.** The guest helpers (`lib.sh`) used to take the first
   one found; stale ones made them fail with `Invalid MIT-MAGIC-COOKIE-1 key`. They now use the
-  file of the Xwayland serving `:0`, and `monitors.sh` removes what it made. After any
+  file of the Xwayland serving `:0`, and `monitors.sh` removes what it made (those files, and the
+  shell's Wayland socket and lock). After any
   experiment: `pgrep -a Xwayland`, `ls -A /run/user/<uid> | grep Xwaylandauth`.
 - **The shortcuts portal's dialog** ("Add Keyboard Shortcuts") takes the focus and closes the
   overview. Grant the build's shortcuts first (`vmtest/guest/shortcuts.dconf`, loaded into the
@@ -118,6 +119,12 @@ behaviour, as `tests/99-monitors.sh` does.
   extension there. They report `SKIP`, not `FAIL`; run `--targets f44` for them.
 - **`pgrep -f` matches the command that runs it**, and a wait loop built on it never ends. Use
   `pgrep -x`, or `systemctl --user is-active`.
+- **A fresh shell greets with "Welcome to Fedora" and its tour**, over the app's windows in a
+  picture. `monitors.sh` marks the tour as seen (`org.gnome.shell welcome-dialog-last-shown-version`
+  in the test shell's dconf, written before anything else).
+- **A settings page can be shot the same way**: `--command "" --env AIN_TRY_SETTINGS=widgets:clock
+  --shot page.png`. Options of a widget go under `options` in `--settings`
+  (`{"options":{"overview":{"hidden":["today"]}}}`); a key at the top level is silently ignored.
 - **GNOME Shell opens on its Activities view**, over every window: `Main.overview.hide()` before
   listing windows or taking a picture.
 - **Only stop what you started.** Name units (`vmtest-monitors-*`), keep temp files under `/tmp`
