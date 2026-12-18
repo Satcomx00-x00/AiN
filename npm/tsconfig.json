@@ -15,5 +15,5 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["build.ts", "ain/bin"]
+  "include": ["build.ts", "register.ts", "ain/bin"]
 }

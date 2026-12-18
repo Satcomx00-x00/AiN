@@ -126,9 +126,9 @@ jobs:
       - name: Build, install and launch
         run: | # zizmor: ignore[adhoc-packages]
           bin="$RUNNER_TEMP/bin" out="$RUNNER_TEMP/out" ran="$RUNNER_TEMP/ran"
-          mkdir -p "$bin/linux-x64" "$bin/fedora43" "$bin/fedora44" "$bin/win32-x64"
+          mkdir -p "$bin/linux-x64" "$bin/fedora43" "$bin/fedora44" "$bin/fedora45" "$bin/win32-x64"
           # Stand-ins that write their name and arguments where the checks below look.
-          for app in linux-x64/AiN.AppImage fedora43/ain fedora44/ain; do
+          for app in linux-x64/AiN.AppImage fedora43/ain fedora44/ain fedora45/ain; do
             printf '#!/bin/sh\necho %s "$@" > %s\n' "${app%%/*}" "$ran" > "$bin/$app"
             chmod +x "$bin/$app"
           done
@@ -140,7 +140,7 @@ jobs:
           # The Fedora packages are only ever installed by name.
           jq -e '.optionalDependencies | keys == ["@satcomx00/ain-linux-x64", "@satcomx00/ain-win32-x64"]' \
             "$out/ain/package.json"
-          (cd "$out" && npm pack ./ain-linux-x64 ./ain-fedora44 ./ain)
+          (cd "$out" && npm pack ./ain-linux-x64 ./ain-fedora44 ./ain-fedora45 ./ain)
 
           ran_with() { # <expected output>: what the stand-in app last ran with
             for _ in $(seq 20); do [[ -s "$ran" ]] && break; sleep 0.5; done
@@ -237,7 +237,7 @@ jobs:
           path: lcov.info
           retention-days: 7
 
-  # Fedora 43 and 44 in containers: their own libraries (PipeWire, Wayland, Vulkan) and toolchain,
+  # Fedora 43, 44 and 45 in containers: their own libraries (PipeWire, Wayland, Vulkan) and toolchain,
   # the tests against them, then the .rpm installed with dnf and the installed app launched on a
   # virtual display.
   fedora:
@@ -246,7 +246,7 @@ jobs:
       fail-fast: false
       matrix:
         # The releases the npm packages `@satcomx00/ain-fedora<release>` are built for (release.yml).
-        release: [43, 44]
+        release: [43, 44, 45]
     runs-on: ubuntu-24.04
     container: fedora:${{ matrix.release }}
     steps:

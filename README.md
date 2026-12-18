@@ -189,7 +189,7 @@ Every build is x64. Pick one way to install:
 | Way | Windows | Linux |
 | --- | --- | --- |
 | [Releases](https://github.com/Satcomx00-x00/AiN/releases) | NSIS `-setup.exe` (per-user, no admin) | `.deb`, `.rpm`, `.AppImage` |
-| npm / bun ([details](npm/README.md)) | `@satcomx00/ain` | `@satcomx00/ain` (AppImage), or `@satcomx00/ain-fedora43` / `-fedora44` |
+| npm / bun ([details](npm/README.md)) | `@satcomx00/ain` | `@satcomx00/ain` (AppImage), or `@satcomx00/ain-fedora43` / `-fedora44` / `-fedora45` |
 
 ```sh
 bun i -g @satcomx00/ain   # or: npm i -g @satcomx00/ain
@@ -212,7 +212,7 @@ refuses to start when an installer already put AiN on the machine.
 | `.deb` | Ubuntu 24.04+ or Debian 13+ (built on Ubuntu 24.04), installed with `apt install ./<file>.deb` |
 | `.rpm` | Fedora 40+ or another rpm distro of the same age. `dnf install ./ain-*.rpm` pulls the libraries the app links (ALSA, PipeWire, xkbcommon, Vulkan, fontconfig…) |
 | `.AppImage`, `@satcomx00/ain-linux-x64` | Any distro with glibc 2.39+ (Ubuntu 24.04, Fedora 40, Debian 13 or newer), a Vulkan driver, and FUSE 2 (`libfuse2t64` on Ubuntu/Debian, `fuse-libs` on Fedora) |
-| `@satcomx00/ain-fedora43`, `@satcomx00/ain-fedora44` | That Fedora release. A Workstation install has the libraries the app links; on a minimal one: `sudo dnf install alsa-lib pipewire-libs libxkbcommon-x11 libxcb libwayland-client vulkan-loader fontconfig freetype` |
+| `@satcomx00/ain-fedora43`, `-fedora44`, `-fedora45` | That Fedora release. A Workstation install has the libraries the app links; on a minimal one: `sudo dnf install alsa-lib pipewire-libs libxkbcommon-x11 libxcb libwayland-client vulkan-loader fontconfig freetype` |
 | npm / bun (all) | Node.js 18+ or Bun, for the `ain` command |
 
 On Linux, the tray icon needs a tray: GNOME shows it only with the
@@ -292,7 +292,7 @@ first two variables below; any other can be added to the command, e.g. `make try
 | `AIN_TRY_FIXTURES=<list>` | Debug builds. Puts samples in the running app three seconds after start: `notes` (four notifications from three apps), `heard` (three lines of transcript), `dnd` (checks that a focus keeps notifications quiet and lets them go, prints a line per check, exits 1 if one fails) |
 | `AIN_TRY_SHOT=<file.png>` | Debug builds, Windows. Writes a picture of the overview five seconds after start (with `AIN_TRY_COMMAND=overview.show`), then exits. It is what the window paints: nothing of the screen under it |
 
-The whole test strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43 and 44, all x64), is in
+The whole test strategy, and the systems CI tests on (Windows 11, Ubuntu, Fedora 43, 44 and 45, all x64), is in
 [docs/testing.md](docs/testing.md).
 
 How the code is organized, and how to add a feature: [docs/architecture.md](docs/architecture.md).
@@ -347,7 +347,7 @@ Every push to `main` and every pull request runs:
 
 - commit message linting (commitlint) and the repository's hooks (prek)
 - `rustfmt`, then `clippy -D warnings` and `cargo test` with coverage on Linux and Windows (x64)
-- the tests again on Fedora 43 and 44, in containers, against their own libraries; the `.rpm` built, installed with
+- the tests again on Fedora 43, 44 and 45, in containers, against their own libraries; the `.rpm` built, installed with
   `dnf` and the installed app launched there
 - the packaged app installed and launched on Windows (NSIS installer), and an AppImage built, uploaded as a workflow
   artifact and launched on a virtual display: each must start, show its window and keep running

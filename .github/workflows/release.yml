@@ -280,7 +280,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: [43, 44]
+        release: [43, 44, 45]
     runs-on: ubuntu-24.04
     container: fedora:${{ matrix.release }}
     defaults:
