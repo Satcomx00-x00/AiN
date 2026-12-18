@@ -54,6 +54,22 @@ Publishing is off until the repository variable `NPM_PUBLISH` is `true`.
    secret. npm only lets a package that already exists use trusted publishing, so the first
    release needs this token.
 3. Set `NPM_PUBLISH` to `true` (Settings › Secrets and variables › Actions › Variables) and release.
-4. For each of the six packages, add a trusted publisher on npmjs.com (package › Settings): GitHub
+4. For each of the six packages (or `bun npm/register.ts <package>`, see below), add a trusted publisher on npmjs.com (package › Settings): GitHub
    Actions, repository `Satcomx00-x00/AiN`, workflow `release.yml`. Then delete the `NPM_TOKEN`
    secret. From then on the job publishes through OIDC, with provenance, and no token is stored.
+
+## Adding a platform package (a new Fedora release)
+
+Add it to `PLATFORMS` in [`npm/build.ts`](../npm/build.ts) and to the `release` lists of the Fedora
+jobs in `ci.yml` and `release.yml`. npm only lets a package that already exists use trusted
+publishing, so before the first release that carries it, register it once, from a machine where you
+can log in to npm (2FA on):
+
+```sh
+npm login
+bun npm/register.ts ain-fedora45
+```
+
+[`npm/register.ts`](../npm/register.ts) publishes a `0.0.0` placeholder (tag `placeholder`), then sets
+the package's trusted publisher to `release.yml` of this repository (`npm trust github`, npm 11.15 or
+later). The release then publishes the real version through OIDC: no `NPM_TOKEN` is needed.
