@@ -3,6 +3,11 @@
 All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.29.0](https://github.com/Satcomx00-x00/AiN/compare/v0.28.1..v0.29.0) - 2026-12-18
+
+### Features
+
+- **linux:** Support Fedora 45 ([#103](https://github.com/Satcomx00-x00/AiN/pull/103)) ([d0a9e68](https://github.com/Satcomx00-x00/AiN/commit/d0a9e6855f07fbb73192cb1528c5673a2fe50385))
 ## [0.28.1](https://github.com/Satcomx00-x00/AiN/compare/v0.28.0..v0.28.1) - 2026-12-16
 
 ### Bug fixes
