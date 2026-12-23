@@ -71,7 +71,7 @@ jobs:
       # The commit-stage hooks (prek.toml) on every file: hygiene, spelling, secrets, workflows,
       # shell scripts. The Rust and TypeScript hooks are left to the jobs below, which set up
       # those toolchains anyway.
-      - uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d # v3.1.0
+      - uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
           prek-version: "0.5.5"
           extra-args: --all-files --no-group rust --no-group tooling
