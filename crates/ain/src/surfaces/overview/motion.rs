@@ -16,8 +16,9 @@ pub const LEAVE_FOR: Duration = Duration::from_millis(180);
 pub const CHAT_TURN: usize = 3;
 /// The time between one panel starting to arrive and the next.
 pub const STAGGER: Duration = Duration::from_millis(38);
-/// The most steps a staggered arrival takes: the veil, the bar, then a row of panels at a time.
-pub const STAGES: usize = 6;
+/// The most steps a staggered arrival takes: the veil, the bar, then a row of panels at a time. The
+/// longest column has seven panels (the test below keeps this in step with the panels).
+pub const STAGES: usize = 8;
 
 /// Where an element's arrival stands: the spring's target, and the spring.
 #[derive(Clone, Copy)]
@@ -85,5 +86,16 @@ mod tests {
     fn panels_arrive_one_after_the_other_after_the_veil_and_the_bar() {
         assert_eq!((arrived(0, 2), arrived(2, 2), arrived(5, 2), arrived(5, 6)), (0.0, 1.0, 1.0, 0.0));
         assert!(turn_of_panel(0) > 1 && turn_of_panel(3) <= STAGES);
+    }
+
+    /// A panel whose turn comes after the last stage never arrives: the arrival ends first, and the
+    /// panel stays invisible (the machine and the microphone panels, once, when the column was longer).
+    #[test]
+    fn every_panel_of_a_column_gets_its_turn_before_the_arrival_ends() {
+        use super::super::model::{Side, column};
+        for side in [Side::Left, Side::Right] {
+            let rows = column(side).count();
+            assert!(turn_of_panel(rows - 1) <= STAGES, "{side:?}: {rows} panels, {STAGES} stages");
+        }
     }
 }
